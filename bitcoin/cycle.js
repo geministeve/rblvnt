@@ -94,12 +94,24 @@ function render({date,price,n,z,r,s,dip,history}){
 }
 const key='rblvnt-btc-v1';
 const status=document.querySelector('#status');
-let busy=false;
+function nextCloseLabel(now){
+  const close=new Date(now);
+  close.setUTCHours(24,0,0,0);
+  const options={hour:'numeric',timeZoneName:'short'};
+  if(close.getMinutes())options.minute='2-digit';
+  return 'Daily close · Next update ~'+close.toLocaleTimeString('en-US',options);
+}
+let busy=false,checkTimer;
+function scheduleCheck(){
+  const now=Date.now();
+  clearTimeout(checkTimer);
+  checkTimer=setTimeout(()=>{if(!document.hidden)update()},Math.min(3600000,day-now%day));
+}
 async function update(){
   if(busy)return;
   busy=true;
   const yesterday=iso(Date.now()-day);
-  const message=()=>el('time').dateTime===yesterday?'Daily close':'Delayed data';
+  const message=()=>el('time').dateTime===iso(Date.now()-day)?nextCloseLabel(Date.now()):'Awaiting new data…';
   try{
     try{
       const saved=JSON.parse(localStorage.getItem(key));
@@ -114,8 +126,8 @@ async function update(){
     try{localStorage.setItem(key,JSON.stringify(snapshot))}catch{}
     status.textContent=message();
   }catch{status.textContent='Refresh failed · saved data'}
-  finally{busy=false}
+  finally{busy=false;scheduleCheck()}
 }
 update();
-setInterval(()=>{if(!document.hidden)update()},3600000);
+
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)update()});
