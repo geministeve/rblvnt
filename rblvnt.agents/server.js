@@ -1,33 +1,17 @@
 import { createServer } from 'node:http'
-import metadata from './package.json' with { type: 'json' }
+import { handle, identity } from './worker.js'
 
-export const identity = Object.freeze({ name: metadata.name, version: metadata.version })
 const { name, version } = identity
 
 export function buildServer(log = console.log) {
   const server = createServer({
     requestTimeout: 15000, headersTimeout: 10000, keepAliveTimeout: 5000,
     maxHeaderSize: 16384
-  }, (req, res) => {
-    const id = crypto.randomUUID()
-    const health = req.url.split('?')[0] === '/healthz'
-    const allowed = ['GET', 'HEAD'].includes(req.method)
-    const status = !health ? 404 : !allowed ? 405 : 200
-    const payload = status === 200 ? { service: name, version, status: 'ok' }
-      : { error: health ? 'method_not_allowed' : 'not_found' }
-    const body = JSON.stringify(payload)
-    res.writeHead(status, {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Content-Length': Buffer.byteLength(body),
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-      'X-Request-Id': id,
-      ...(status === 405 ? { Allow: 'GET, HEAD' } : {}),
-      ...(status >= 400 ? { Connection: 'close' } : {})
-    })
-    res.end(req.method === 'HEAD' ? undefined : body)
-    log(JSON.stringify({ time: new Date().toISOString(), id, status,
-      route: health ? 'health' : 'unmatched' }))
+  }, async (req, res) => {
+    const response = handle(req.url.split('?')[0], req.method, log)
+    if (response.status >= 400) res.setHeader('Connection', 'close')
+    res.writeHead(response.status, Object.fromEntries(response.headers))
+    res.end(await response.text())
   })
   return server
 }

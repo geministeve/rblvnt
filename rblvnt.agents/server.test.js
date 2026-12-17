@@ -36,3 +36,18 @@ test('no public MCP, discovery or tool handlers', async t => {
   }
   registerTools({ registerTool() { assert.fail('unexpected tool') } })
 })
+
+import worker, { identity } from './worker.js'
+import metadata from './package.json' with { type: 'json' }
+test('Worker fetch handles probes and no MCP traffic', async () => {
+  assert.deepEqual(identity, { name: metadata.name, version: metadata.version })
+  for (const [path, method, status] of [
+    ['/healthz', 'GET', 200], ['/healthz', 'HEAD', 200],
+    ['/healthz', 'POST', 405], ['/mcp', 'POST', 404], ['/', 'GET', 404]
+  ]) {
+    const res = await worker.fetch(new Request('https://example.org' + path, { method }))
+    assert.equal(res.status, status)
+    if (method === 'HEAD') assert.equal(await res.text(), '')
+    if (method === 'GET' && status === 200) assert.equal((await res.json()).service, identity.name)
+  }
+})
