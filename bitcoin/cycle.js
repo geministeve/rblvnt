@@ -23,16 +23,36 @@ function calculate(series) {
   if(![nupl[end],zscore[end],...spent,...caps].every(Number.isFinite)||caps.some(n=>n<=0)||spent.some(n=>n<=0)) throw Error('Missing on-chain data');
   const sum=a=>a.reduce((x,y)=>x+y,0);
   const ratio=sum(caps.slice(0,5))/sum(caps.slice(5));
+  const prev=bands.map(a=>a[end-1]);
+  const prevRatio=prev.every(v=>Number.isFinite(v)&&v>0)?sum(prev.slice(0,5))/sum(prev.slice(5)):null;
+  const prior={price:prices[end-1],signals:[nupl[end-1],zscore[end-1],prevRatio,sopr[end-1]]};
   const history=[];
   for(let i=end-180;i<=end;i++){
     const avg=n=>sum(prices.slice(i-n+1,i+1))/n;
     const fast=avg(111),slow=2*avg(350);
     history.push({date:dates[i],fast,slow,gap:fast/slow-1});
   }
-  return {date,price:prices[end],n:nupl[end],z:zscore[end],r:ratio,s:spent.at(-1),dip:spent.slice(0,-1).some(v=>v<1),history};
+  return {date,prior,price:prices[end],n:nupl[end],z:zscore[end],r:ratio,s:spent.at(-1),dip:spent.slice(0,-1).some(v=>v<1),history};
 }
 
-function render({date,price,n,z,r,s,dip,history}){
+function reading(node,value,previous,digits,period=''){
+  const format=n=>digits===0?usd(n):n.toFixed(digits);
+  node.textContent=format(value);
+  if(!Number.isFinite(previous))return;
+  const diff=value-previous, magnitude=Math.abs(diff);
+  let amount=format(magnitude);
+  if(diff!==0 && amount===format(0))amount=digits===0?'$'+magnitude.toFixed(2):magnitude.toPrecision(1);
+  const delta=document.createElement('span');
+  delta.className='daily-delta';
+  const label=(diff>0?'+':diff<0?'−':'')+amount;
+  delta.textContent=label+period;
+  delta.title='Change since the previous UTC close ('+format(previous)+')';
+  delta.setAttribute('aria-label',label+' since the previous UTC close');
+  node.append(delta);
+}
+
+function render({date,price,n,z,r,s,dip,history,prior}){
+  comparedDate=prior?date:null;
   const {fast,slow,gap}=history.at(-1);
   const crossed=gap>0 && history.at(-2).gap<=0;
   const warnings=Number(n>.75)+Number(z>=6)+Number(gap>0);
@@ -43,7 +63,7 @@ function render({date,price,n,z,r,s,dip,history}){
   root.style.setProperty('--tone',color);
   el('time').dateTime=date;
   set('time',new Date(date).toLocaleDateString('en-US',{timeZone:'UTC',month:'short',day:'numeric',year:'numeric'})+' UTC');
-  set('.price',usd(price));
+  reading(el('.price'),price,prior?.price,0,' 1d');
   set('h2',['Accumulation','Early recovery','Expansion','Peak risk'][phase]||'Mixed signals');
   set('article>p',[
     'Holders are underwater overall. '+(s<1?'Older coins are moving at a loss.':'Older coins are moving at or above cost.')+(r>=4.5?' The patience ratio supports accumulation.':' The patience ratio is still below 4.5.'),
@@ -74,7 +94,7 @@ function render({date,price,n,z,r,s,dip,history}){
   ];
   [...el('.grid').children].forEach((card,i)=>{
     const v=[n,z,r,s][i],lo=[-.25,-1,0,0][i],hi=[1,9,8,2][i];
-    card.querySelector('em').textContent=v.toFixed([3,2,2,3][i]);
+    reading(card.querySelector('em'),v,prior?.signals[i],[3,2,2,3][i]);
     card.querySelector('.status').textContent=labels[i];
     card.querySelector('.reading').textContent=notes[i]+(v<lo||v>hi?' The marker is at the edge of the scale.':'');
     card.querySelector('.bar').style.setProperty('--x',Math.max(0,Math.min(100,100*(v-lo)/(hi-lo)))+'%');
@@ -82,7 +102,8 @@ function render({date,price,n,z,r,s,dip,history}){
   const change=Math.abs(gap)-Math.abs(history.at(-8).gap);
   set('.pi summary b',crossed?'Crossed today':gap>0?'Above threshold':gap>=-.1?'Approaching':'Below threshold');
   set('.trend',percent(gap)+(gap>0?' above':' below')+' · '+(Math.abs(change)<.0001?'Steady':change<0?'Converging':'Diverging')+' over 7 days');
-  set('.fast',usd(fast));set('.slow',usd(slow));
+  reading(el('.fast'),fast,history.at(-2).fast,0);
+  reading(el('.slow'),slow,history.at(-2).slow,0);
   const values=history.flatMap(v=>[v.fast,v.slow]);
   const min=Math.min(...values),max=Math.max(...values);
   for(const key of ['fast','slow']){
@@ -101,7 +122,7 @@ function nextCloseLabel(now){
   if(close.getMinutes())options.minute='2-digit';
   return 'Daily close · Next update ~'+close.toLocaleTimeString('en-US',options);
 }
-let busy=false,checkTimer;
+let busy=false,checkTimer,comparedDate;
 function scheduleCheck(){
   const now=Date.now();
   clearTimeout(checkTimer);
@@ -117,7 +138,7 @@ async function update(){
       const saved=JSON.parse(localStorage.getItem(key));
       if(saved && saved.date>=el('time').dateTime && saved.date<iso(Date.now()))render(saved);
     }catch{}
-    if(el('time').dateTime===yesterday){status.textContent=message();return}
+    if(el('time').dateTime===yesterday && comparedDate===yesterday){status.textContent=message();return}
     status.textContent='Checking data…';
     const response=await fetch(endpoint,{signal:AbortSignal.timeout(18000),cache:'no-store',referrerPolicy:'no-referrer'});
     if(!response.ok)throw Error('Feed unavailable');
@@ -125,7 +146,7 @@ async function update(){
     render(snapshot);
     try{localStorage.setItem(key,JSON.stringify(snapshot))}catch{}
     status.textContent=message();
-  }catch{status.textContent='Refresh failed · saved data'}
+  }catch{status.textContent=el('time').dateTime===yesterday?message():'Refresh failed · saved data'}
   finally{busy=false;scheduleCheck()}
 }
 update();
