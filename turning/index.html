@@ -57,11 +57,15 @@ header{padding-bottom:16px}b{letter-spacing:-1.3px;font-size:23px}b span{color:#
 small,.mono{font:11px ui-monospace,Consolas,monospace;letter-spacing:1.5px;color:#a3a6ae;text-transform:uppercase}
 .layout{display:grid;grid-template-columns:1.45fr 1fr;align-items:center;gap:4%}
 
+.watch,.watch *,input[type=range],.info,button{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+.grip{position:absolute;width:44px;height:44px;transform:translate(-50%,-50%);border-radius:50%;touch-action:none;cursor:grab}
+input[type=range]{touch-action:pan-y}
+@media(any-pointer:coarse){input[type=range]{height:44px}input[type=range]::-webkit-slider-thumb{width:22px;height:22px;margin-top:-9px}.info:after{inset:-10px}}
 .watch{position:relative;width:100%;max-width:100%;min-width:0}
 #tip{position:absolute;z-index:2;pointer-events:none;white-space:nowrap;padding:10px 15px;background:#141619f7;border:1px solid #414449;border-radius:13px;box-shadow:0 6px 22px #0009}
 #model{color:var(--tone);font-size:12px;font-weight:600;margin-bottom:3px}
 #stage{font-size:17px;letter-spacing:-.3px}
-svg{margin:auto;display:block;width:100%;touch-action:none;user-select:none}svg text{text-anchor:middle;dominant-baseline:central;pointer-events:none}
+svg{margin:auto;display:block;width:100%;touch-action:pan-y pinch-zoom;user-select:none}svg text{text-anchor:middle;dominant-baseline:central;pointer-events:none}
 h1{font-size:clamp(29px,4.1cqw,42px);letter-spacing:-1.65px;margin:0;font-weight:600}
 p{font-size:14px;color:#acafb8;line-height:1.45;margin:6px 0 12px}
 article{padding:14px 0 9px;border-top:1px solid #2a2c30}
@@ -81,13 +85,13 @@ a{color:#bdd6eb}footer{display:block;line-height:1.55}details+details{margin-top
 #signals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.forecast{border:1px solid #303339;border-radius:15px;background:#131519;padding:15px;font-size:14px;color:#e3e4e6;line-height:1.48}.forecast h3{color:var(--tone);font-size:16px;margin:5px 0 10px}.forecast ul{padding-left:17px;margin:0}.forecast li{margin:0 0 9px}.forecast li::marker{color:var(--tone)}.forecast p{border-top:1px solid #323337;padding-top:10px;color:#bcbfc6;margin:12px 0 0}.forecast strong{display:block;color:#eee;margin-bottom:4px}dialog .forecast{margin-top:10px}@container(max-width:800px){#signals{grid-template-columns:1fr}}
 .individual{border-block:1px solid #303136;padding:14px 0}.individual summary{font-size:15px}.individual summary::marker{color:#ff8534}.individual p{margin-bottom:4px}</style>
 <main><header><a href="/#toolbox" style="text-decoration:none;color:inherit"><b>rblvnt<span>.</span></b> &nbsp; / &nbsp; Toolbox</a><small>Fourth Turning</small></header>
-<div class="layout"><div class="watch"><svg viewBox="-245 -245 490 490" role="img" aria-label="Three cycle hands on one dial"></svg><div id="tip" hidden role="tooltip"><div id="model"></div><strong id="stage"></strong></div></div>
+<div class="layout"><div class="watch"><svg viewBox="-245 -245 490 490" role="img" aria-label="Three cycle hands on one dial"></svg><div class="grip" aria-hidden="true" id="grip0"></div><div class="grip" aria-hidden="true" id="grip1"></div><div class="grip" aria-hidden="true" id="grip2"></div><div id="tip" hidden role="tooltip"><div id="model"></div><strong id="stage"></strong></div></div>
 <aside><h1>Convergence</h1><div class="row scaleRow"><span id="scale"></span><button id="mode"></button></div><p id="spread" aria-live="polite"></p>
 ${models.map(([name,c],i)=>`<article style="--c:${c}"><div class="row"><label class="name" for="v${i}">${name}</label><button class="info" id="info${i}" aria-label="About ${name}" aria-haspopup="dialog">i</button><span class="angle" id="a${i}"></span></div><output id="o${i}" for="v${i}"></output><input type="range" min="0" max="359" id="v${i}"></article>`).join('')}
 <div class="row"><button id="align">Preview alignment</button><button id="reset">Reset</button></div></aside></div>
 <dialog aria-labelledby="heading"><div class="row"><strong id="heading"></strong><button id="close" aria-label="Close explanation">×</button></div><div id="guide"></div></dialog>
 
-<footer><details open><summary>How to read the dial</summary><p>Hover over a ring to explore its stages. Drag a ring or move its slider to adjust the hand. Each hand points to a stage, starting at 12 and moving clockwise. The angular spread is the shortest arc containing all three hands.</p>
+<footer><details open><summary>How to read the dial</summary><p>Tap or hover over a ring to see its stage. Drag a round marker or use its slider to change the hand. Swipe anywhere else on the dial to scroll. Each hand points to a stage, starting at 12 and moving clockwise. The angular spread is the shortest arc containing all three hands.</p>
 <p>Orange sits about three quarters through Crisis using the illustrative 2008-2033 window. Green sits 90% through Apathy and blue sits near the end of Democracy. The default reflects a judgment that intimidation can influence decisions while lawful institutions still generally prevail. These are editable judgments. Reset restores this snapshot. The dial does not track live events.</p>
 <p>Switch scales to keep the same stage positions while changing the boundaries. Each revolution represents one model's own sequence. The hands share a starting angle by design. A small spread cannot date a common event.</p>
 </details><details class="individual"><summary>Explore individual cycles</summary><p>Choose a projected end year for the Fourth Turning, then switch between Tytler and Polybius to explore their stages. These original dials use equal arcs. Their settings stay separate from Convergence.</p><cycle-dials></cycle-dials><p>Howe discussed <a href="https://fight.fudgie.org/search/show/pbd/episode/20240717_Wed_EVzmKpw_ges">2032 or 2033</a> and the <a href="https://ceointerviews.ai/interview/3416361/">mid-2030s</a>. The percentage shows elapsed time within your chosen scenario.</p></details><details open><summary>What to watch for next</summary><p id="scope"></p><div id="signals"></div><p>These are suggested indicators for this dial. Look for several changes that persist across events or leadership changes. No single event establishes a transition, and a society can reverse course or skip a stage.</p></details><details class="cases"><summary>Green ring · How long did political access narrow?</summary>
@@ -186,18 +190,20 @@ q('#rome').onchange=e=>{
  draw();save()
 };
 q('#mode').onclick=()=>{values=values.map((v,i)=>remap(i,v,weighted));weighted=!weighted;if(green){const [j,f]=green,l=edge(1,j),u=edge(1,j+1);values[1]=Math.max(Math.ceil(l),Math.min(Math.ceil(u)-1,Math.round(l+f*(u-l))))}demo=false;draw();save()};
+let listKey='',signalKey='';
 function draw(){
 let a=demo?values.map(()=>values[0]):values,sorted=a.slice().sort((x,y)=>x-y),gap=360-Math.max(sorted[1]-sorted[0],sorted[2]-sorted[1],360+sorted[0]-sorted[2]);
 q('#scope').textContent=demo?'Showing the alignment preview. Return to your settings to see your selections.':'Based on the selected hands. Move any hand to explore a different transition.';
-q('#signals').innerHTML=models.map((_,i)=>watchFor(i,indexAt(i,a[i]))).join('');
-q('#rome').value=String(rome);
+const sk=a.map((v,i)=>indexAt(i,v)).join(',');
+if(signalKey!==sk){signalKey=sk;q('#signals').innerHTML=models.map((_,i)=>watchFor(i,indexAt(i,a[i]))).join('');
+}q('#rome').value=String(rome);
 q('#result').textContent=(weighted?'':'Equal arcs active. ')+(rome?rome+' years out of 106 · Dependency spans '+Math.round(160*rome/106)+'° in the experiment.':'The default assigns 25° each to Apathy and Dependency.')+' Current spread '+gap+'°.';
 q('#scale').textContent=weighted?(rome?'Rome · '+rome+' yr test':'Historical estimates'):'Equal stages';
 q('#mode').textContent=weighted?'Use equal arcs':'Use estimates';
-q('#lists').innerHTML=models.map(([name,c,,,st],i)=>'<p style="color:'+c+'">'+name+' · '+(weighted?['median years','political access','case study'][i]:'equal')+'</p><table><tr><th>Stage</th><th>Width</th><th>Share</th></tr>'+st.map((n,j)=>'<tr><td>'+n+'</td><td>'+widthText(i,j)+'</td><td>'+((edge(i,j+1)-edge(i,j))/3.6).toFixed(1)+'%</td></tr>').join('')+'</table>').join('');
+const lk=weighted+'-'+rome;if(lk!==listKey){listKey=lk;q('#lists').innerHTML=models.map(([name,c,,,st],i)=>'<p style="color:'+c+'">'+name+' · '+(weighted?['median years','political access','case study'][i]:'equal')+'</p><table><tr><th>Stage</th><th>Width</th><th>Share</th></tr>'+st.map((n,j)=>'<tr><td>'+n+'</td><td>'+widthText(i,j)+'</td><td>'+((edge(i,j+1)-edge(i,j))/3.6).toFixed(1)+'%</td></tr>').join('')+'</table>').join('');
 
 
-q('#spread').textContent=demo?'Alignment preview · 0° spread':gap?gap+'° spread · Hover to explore. Drag to adjust.':'All three hands align.';
+}q('#spread').textContent=demo?'Alignment preview · 0° spread':gap?gap+'° spread · Tap or hover to explore. Drag a dot to adjust.':'All three hands align.';
 q('#align').textContent=demo?'Return to my settings':'Preview alignment';
 let hands='';
 models.forEach(([name,c,bg,r,st],i)=>{
@@ -206,20 +212,21 @@ for(let j=0;j<st.length;j++){let t=edge(i,j),mid=(t+edge(i,j+1))/2;h+=`<path d="
 if(!i){let p=pt(r,mid);h+=`<text x="${p[0]}" y="${p[1]}" fill="${mid<v?'#381604':'#ffbf88'}" font-size="15" font-weight="bold">${['I','II','III','IV'][j]}</text>`}}
 q('#ring'+i).innerHTML=h;
 hands+=`<g transform="rotate(${v})"><path d="M0 0V-${r}" stroke="#000" stroke-opacity=".68" stroke-width="${12-i*3}" stroke-linecap="round"/><path d="M0 0V-${r}" stroke="${c}" stroke-width="${8-i*2.5}" stroke-linecap="round"/>`+circ(r,0,15,c,'stroke="#08090a" stroke-width="3"')+'<path d="M-6 0H6 M1 -5L6 0L1 5" stroke="#08090a" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/></g>';
+const grip=q('#grip'+i),pos=pt(r,v);
+grip.style.left=(50+pos[0]/4.9)+'%';grip.style.top=(50+pos[1]/4.9)+'%';
 let input=q('#v'+i);input.value=v;input.style.setProperty('--pct',v/359*100+'%');input.setAttribute('aria-valuetext',st[idx]+' '+v+' degrees');
 q('#a'+i).textContent=v+'°';q('#o'+i).textContent=i===2&&idx===4&&v>=edge(i,5)-10?'Late Democracy':st[idx];
 });
 q('#hands').innerHTML=hands+circ(0,0,14,'#08090a','stroke="#dadde2" stroke-width="2"')+circ(0,0,5,'#f7f8fa')
 }
 function coords(e){let p=svg.getBoundingClientRect();return [(e.clientX-p.left)/p.width*490-245,(e.clientY-p.top)/p.height*490-245]}
-function move(e){let [x,y]=coords(e);if(drag<0||Math.hypot(x,y)<20)return;demo=false;if(drag===1)green=null;values[drag]=Math.round(Math.atan2(x,-y)*180/Math.PI+360)%360;draw()}
 
 const tip=q('#tip'),watch=q('.watch');
 function ringAt(e){
  const d=Math.hypot(...coords(e));
  return models.findIndex(m=>Math.abs(d-m[3])<=19.5)
 }
-function hideTip(){tip.hidden=true;svg.style.cursor=''}
+let timer,gesture=null;function hideTip(){clearTimeout(timer);tip.hidden=true;svg.style.cursor=''}
 function inspect(e){
  const i=drag>=0?drag:ringAt(e);
  if(i<0){hideTip();return}
@@ -236,16 +243,51 @@ function inspect(e){
  tip.style.left=Math.max(0,Math.min(box.width-tip.offsetWidth,px-tip.offsetWidth/2))+'px';
  tip.style.top=(py>tip.offsetHeight+gap?py-tip.offsetHeight-gap:py+gap)+'px'
 }
-svg.onpointerdown=e=>{
- drag=ringAt(e);
- if(drag>=0){svg.setPointerCapture(e.pointerId);move(e);inspect(e)}
+function bearing(e){const [x,y]=coords(e);return Math.atan2(x,-y)*180/Math.PI}
+function closestDot(e){
+ const [x,y]=coords(e),scale=svg.getBoundingClientRect().width/490;
+ let best=23,idx=-1;
+ models.forEach((m,i)=>{const [u,v]=pt(m[3],values[demo?0:i]),d=Math.hypot(x-u,y-v)*scale;if(d<best){best=d;idx=i}});
+ return idx
+}
+watch.onselectstart=watch.oncontextmenu=e=>e.preventDefault();
+watch.onpointerdown=e=>{
+ if(gesture||e.isPrimary===false||e.button!==0)return;
+ hideTip();
+ const touch=e.pointerType!=='mouse',dot=closestDot(e);
+ const i=touch?dot:ringAt(e);
+ if(i<0&&ringAt(e)<0)return;
+ gesture={id:e.pointerId,x:e.clientX,y:e.clientY,i,touch,offset:touch&&i>=0?values[demo?0:i]-bearing(e):0,prev:values.slice(),preview:demo,priorGreen:green};
+ watch.setPointerCapture(e.pointerId);
+ if(!touch||i>=0)e.preventDefault();
 };
-svg.onpointermove=e=>{if(drag>=0)move(e);inspect(e)};
-svg.onpointerleave=()=>{if(drag<0)hideTip()};
-svg.onpointerup=svg.onpointercancel=e=>{
- if(drag>=0)save();drag=-1;
- if(e.type==='pointercancel'||e.pointerType==='touch')hideTip();else inspect(e)
+watch.onpointermove=e=>{
+ const g=gesture;
+ if(!g){if(e.pointerType==='mouse')inspect(e);return}
+ if(e.pointerId!==g.id)return;
+ if(Math.hypot(e.clientX-g.x,e.clientY-g.y)>(g.touch?6:2))g.moved=true;
+ if(!g.moved||g.i<0||Math.hypot(...coords(e))<45)return;
+ drag=g.i;demo=false;if(drag===1)green=null;
+ const v=(Math.round(bearing(e)+g.offset)%360+360)%360;
+ if(values[drag]!==v||g.preview){values[drag]=v;draw()}
+ inspect(e)
 };
+watch.onpointerleave=()=>{if(!gesture)hideTip()};
+function finish(e){
+ const g=gesture;if(!g||g.id!==e.pointerId)return;
+ const active=drag>=0;gesture=null;drag=-1;hideTip();
+ if(e.type!=='pointerup'){
+  if(active){values=g.prev;demo=g.preview;green=g.priorGreen;draw()}
+  return
+ }
+ if(active)save();
+ else if(!g.moved&&Math.hypot(e.clientX-g.x,e.clientY-g.y)<8){
+  if(!g.touch&&g.i>=0){demo=false;if(g.i===1)green=null;values[g.i]=(Math.round(bearing(e))+360)%360;draw();save()}
+  inspect(e);if(g.touch)timer=setTimeout(hideTip,2000)
+ }
+ if(!g.touch)inspect(e)
+}
+watch.onpointerup=watch.onpointercancel=watch.onlostpointercapture=finish;
 q('#align').onclick=()=>{demo=!demo;draw()};
 q('#reset').onclick=()=>{demo=false;green=null;applyRome(0);values=original.slice();weighted=true;save();draw()};draw()
 }
@@ -274,7 +316,7 @@ customElements.define('cycle-dials',class extends HTMLElement{
  section{background:linear-gradient(155deg,#191f24,#111619);border:1px solid var(--line);border-radius:20px;padding:clamp(14px,2.4cqw,26px);min-width:0}
  h2{font-size:clamp(20px,2.4cqw,26px);letter-spacing:-.8px;margin:5px 0 0;font-weight:600}
  svg{display:block;width:100%;max-width:455px;aspect-ratio:1;margin:auto;overflow:visible}text{fill:#b4c0c7;text-anchor:middle;dominant-baseline:central;user-select:none}
- .stage{cursor:pointer;outline:none}.stage:hover text,.stage:focus-visible text{fill:white;text-decoration:underline}
+ svg,svg *,button{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none} .stage{touch-action:manipulation;cursor:pointer;outline:none}.stage:hover text,.stage:focus-visible text{fill:white;text-decoration:underline}
  .controls{border-top:1px solid var(--line);padding-top:16px}
  .group{display:flex;background:#0c1115;border:1px solid #30383e;padding:3px;border-radius:10px}
  button{font:inherit;font-size:13px;color:#afbcc3;background:none;border:0;cursor:pointer;padding:8px 11px;border-radius:7px}
