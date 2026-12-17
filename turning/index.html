@@ -1,116 +1,344 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fourth Turning · rblvnt.</title><link rel="icon" href="/favicon.svg?v=2"><link rel="stylesheet" href="/wordmark.css">
-<style>
-*{box-sizing:border-box}body{margin:auto;width:min(94%,1020px);background:#101416;color:#f2f3f1;font:15px Arial,sans-serif;--line:#343e42;--amber:#ffaf56;--mint:#71ddc2;--muted:#adbbbf;color-scheme:dark}header,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:10px}header{height:62px;border-bottom:1px solid var(--line);color:var(--muted)}a{color:inherit;text-decoration:none}a:hover,footer a{color:var(--amber)}small,time{font:11px monospace;letter-spacing:1px;color:var(--muted);text-transform:uppercase}h1{font-size:clamp(30px,5vw,42px);letter-spacing:-1.6px;margin:25px 0 6px}p{margin:0;line-height:1.52;color:#c0cace}main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:22px 0 14px}
-section,article{border:1px solid var(--line);border-radius:16px;padding:20px;background:radial-gradient(ellipse at 50% 32%,#20292d,#171d20 73%);--tone:var(--amber)}
-section+section{--tone:var(--mint)}h2{font-size:20px;letter-spacing:-.6px;margin:5px 0}section small{color:var(--tone)}nav{padding:3px;background:#101416;border-radius:9px;gap:1px}button,select,summary{font:inherit;cursor:pointer;touch-action:manipulation}button,select{border:0;color:var(--muted);border-radius:6px;padding:10px;font:bold 13px Arial;background:transparent}button[aria-pressed=true]{color:var(--tone);background:#293338}button:hover,summary:hover{color:white}button:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--tone,var(--amber))}
-svg{display:block;width:100%;max-width:425px;margin:0 auto;overflow:visible}svg text{fill:var(--muted);font:12px Arial;text-anchor:middle;dominant-baseline:middle}svg .main{fill:white;font:bold 24px Arial;letter-spacing:-1px}svg .long{font:bold 17px Arial;fill:white;letter-spacing:-.6px}svg .cap{font:10px monospace;letter-spacing:1px;fill:var(--tone)}svg .big{font:bold 44px Arial;fill:white;letter-spacing:-2px}
-svg .stage{cursor:pointer}svg .stage:hover text,svg .selected text{fill:var(--tone);font-weight:bold}
-section{display:flex;flex-direction:column}section>p{font-size:14px;margin-top:9px}select{background:#101416;color:var(--tone);min-width:0}section .lower{border-top:1px solid var(--line);padding-top:13px}article{display:grid;grid-template-columns:1fr 2fr;align-items:center;gap:15px}article small{color:var(--mint)}article strong{font-size:18px;display:block;margin-top:5px}details{padding:17px 2px;border-bottom:1px solid var(--line);line-height:1.55}details p{margin:12px 0}footer{color:var(--muted);font-size:13px;margin-bottom:35px}summary{color:#dae1e3}#reset{color:var(--muted);font-weight:400}
-@media(max-width:800px){main{grid-template-columns:1fr;margin-top:14px}section,article{padding:15px}article{grid-template-columns:1fr;gap:7px}body{width:92%;max-width:540px}h1{margin-top:17px}header{height:54px}h2{font-size:18px}button{padding:10px 8px}small,time{font-size:10px}p{font-size:14px}}
-@media(max-width:405px){section>.row:first-child{flex-wrap:wrap}time{letter-spacing:0}}
-#assessment{margin-top:14px;padding:0;border:1px solid #654b31;background:#ffaf5608;border-radius:10px}
-#assessment summary{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;padding:11px 12px;list-style:none;font-size:13px;color:var(--amber)}
-#assessment summary::-webkit-details-marker{display:none}
-#assessment summary span{display:flex;align-items:center;gap:6px}
-#assessment summary i{display:grid;place-items:center;width:18px;height:18px;border:1px solid;border-radius:50%;font:bold 13px Georgia}
-#assessment[open] i{color:#101416;background:var(--amber)}
-#assessment p{font-size:14px;padding:0 12px;margin:0 0 12px}
-#assessment em{font-style:normal;color:var(--mint)}
-.house-arc{pointer-events:none}
-</style></head><body>
-<header><a href="/#toolbox"><b class="rv-mark">rblvnt<span>.</span></b>　/　Toolbox</a><time id="today"></time></header>
-<h1>Fourth Turning</h1>
-<p>How close are we to Neil Howe’s projected end of the crisis? Compare his timeline with your reading of democracy.</p>
-<main>
-<section><div class="row"><div><small>01 / U.S. timeline</small><h2>Crisis era</h2></div><nav aria-label="End year scenario" id="years"><button>2032</button><button>2033</button><button>2035</button></nav></div>
-<svg id="clock" viewBox="0 0 380 274" role="img" aria-label="Elapsed years on the selected timeline"></svg>
-<div class="row lower"><small>Howe’s estimates</small><strong>2032 – mid-2030s</strong></div>
-<p id="timeline"></p></section>
-<section><div class="row"><div><small>02 / Your reading</small><h2>Democracy cycle</h2></div><nav aria-label="Political model" id="models"><button>Tytler</button><button>Polybius</button></nav></div>
-<svg id="wheel" viewBox="0 0 380 274" aria-label="Political stages in clockwise order"></svg>
-<div class="row lower"><label for="stage"><small>Explore a stage</small></label><select id="stage"></select></div>
-<p id="description"></p>
-<details id="assessment"><summary><span>Our assessment <i aria-hidden="true">i</i></span><b>Apathy → Dependency</b></summary>
-<p>Our read on the U.S. is that people can care intensely about politics while doubting their own ability to change things. When participating feels futile, handing decisions to a central authority can start to look appealing.</p>
-<p>That’s why we place the amber dot between these stages. It’s an editorial judgment. <em>Your selection stays green.</em></p></details></section></main>
-<article aria-live="polite"><div><small>Compare the cycles</small><strong id="pair"></strong></div><p id="question"></p></article>
-<footer><details><summary>How the tracker works &amp; sources</summary>
-<p>The amber dial counts calendar years from 2008. William Strauss and Neil Howe developed the four-turning framework. In a <a href="https://fight.fudgie.org/search/show/pbd/episode/20240717_Wed_EVzmKpw_ges">2024 interview at 24:28</a>, Howe put resolution around 2032 or 2033. He later said <a href="https://ceointerviews.ai/interview/3416361/">by the mid-2030s</a>. Here 2035 represents that phrase. The amber band spans those estimates. The white marker follows the calendar. No one has established a deadline or a measured percentage of crisis resolved.</p>
-<p>The popular “Tytler” sequence describes changes in civic attitudes. Its attribution is disputed. <a href="https://www.issues4life.org/pdfs/20090125-thetruthabouttytler.pdf">Earlier versions by H. W. Prentis</a> differ in their stages. The wheel uses a common nine-stage version.</p>
-<p><a href="https://penelope.uchicago.edu/Thayer/E/Roman/Texts/Polybius/6%2A.html">Polybius, Histories VI</a> describes changes in government. His democracy can deteriorate into mob rule before a return to one-man rule. He also describes how mixed institutions can check that drift.</p>
-<p>The green wheel has no dates or automatic U.S. classification. Its equal sections show order only. The questions are prompts for comparison. Selections stay in this browser when storage is available.</p>
-</details><div class="row"><a href="/#toolbox">← Toolbox</a><button id="reset">Reset choices</button></div></footer>
+<html lang="en"><head><link rel="icon" href="/favicon.svg?v=2"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Convergence &amp; individual cycles · Transition signals · rblvnt.</title>
+<style>body{margin:0;background:#070809;min-height:100svh;display:grid;place-items:center}cycle-watch{width:min(100%,1020px)}</style></head><body>
+<cycle-watch></cycle-watch>
+<!-- For reuse, copy the cycle-watch tag and this script. -->
 <script>
-const $=id=>document.getElementById(id), key='rv-turning-v1';
+customElements.define('cycle-watch',class extends HTMLElement{
+connectedCallback(){
+if(this.shadowRoot)return;
+const root=this.attachShadow({mode:'open'}),q=t=>root.querySelector(t);
 const models=[
-[
-['Bondage','Coercion leaves little room for independent civic life.','Can people organize outside the institutions that control them?'],
-['Spiritual faith','A shared belief gives people a reason to act together.','Which shared values are strong enough to bridge political divisions?'],
-['Courage','People accept personal risk for a common cause.','Who is willing to defend freedoms for people they disagree with?'],
-['Liberty','People gain room to govern themselves and limit arbitrary power.','Do emergency powers expire when the emergency ends?'],
-['Abundance','Greater security frees time and resources for other pursuits.','Is prosperity broad enough to sustain trust in the system?'],
-['Selfishness','Private gains begin to crowd out obligations to others.','Who bears the costs of the choices made during the crisis?'],
-['Complacency','People take stable institutions for granted.','Which safeguards still work when leaders test their limits?'],
-['Apathy','People withdraw from public life because participation seems futile.','Does the crisis draw people back into civic life or deepen withdrawal?'],
-['Dependency','People increasingly rely on a central authority for security.','When the crisis recedes, can communities reclaim powers they handed over?']
-],[
-['Kingship','A single leader governs with consent for the common good.','Can the public hold a powerful leader to account during a crisis?'],
-['Tyranny','A ruler uses coercion to protect personal power.','Can officials, courts and citizens challenge the ruler without retaliation?'],
-['Aristocracy','A small group earns authority through service to the public.','How can citizens tell whether an elite still serves the public?'],
-['Oligarchy','A small group directs power toward its own interests.','Do crisis measures spread influence or concentrate it among a few?'],
-['Democracy','Citizens share power under laws and accepted limits.','Will rival groups accept the same rules if they lose power?'],
-['Mob rule','Factions use intimidation or force to override law.','Does public disorder increase demand for a single powerful leader?']
-]];
-let end=2033,model=0,chosen=[-1,-1];
-try{const v=JSON.parse(localStorage.getItem(key));if(v&&[2032,2033,2035].includes(v.end)&&[0,1].includes(v.model)&&models.every((m,i)=>Number.isInteger(v.chosen[i])&&v.chosen[i]>=-1&&v.chosen[i]<m.length)){({end,model,chosen}=v)}}catch{}
-const pt=(a,r,y=137)=>[190+r*Math.sin(a*Math.PI/180),y-r*Math.cos(a*Math.PI/180)];
-const dot=([x,y],r,c)=>'<circle cx="'+x+'" cy="'+y+'" r="'+r+'" fill="'+c+'"/>';
-const label=([x,y],t,c='')=>'<text x="'+x+'" y="'+y+'" class="'+c+'">'+t+'</text>';
-function arc(a,b,r,color,w,y=137){return '<path d="M'+pt(a,r,y)+' A'+r+' '+r+' 0 '+Number(b-a>180)+' 1 '+pt(b,r,y)+'" stroke="'+color+'" stroke-width="'+w+'" fill="none" stroke-linecap="round"/>'}
-function render(){
- const now=new Date(),year=now.getFullYear(),left=end-year;
- $('today').textContent=now.toLocaleDateString('en-US',{year:'numeric',month:'short',day:'numeric'});
- const angle=y=>-126+252*(Math.min(2035,Math.max(2008,y))-2008)/27;
- let g=arc(-126,126,113,'#394348',8,151)+arc(angle(2032),126,113,'#905f31',17,151)+arc(-126,angle(year),113,'#ffaf56',6,151);
- for(let y=2008;y<=2035;y++){
- const a=angle(y);g+=dot(pt(a,98,151),y===end?4:1.5,y===end?'#ffaf56':'#8d999e');
- if([2008,2014,2020,2026,2032,2035].includes(y))g+=label(pt(a,139,151),y);
- }
- const point=pt(angle(year),113,151);
- g+=dot(point,13,'#ffffff26')+dot(point,7,'white')+dot(point,4,'#ffaf56');
- g+=label([190,105],'FROM '+year+' TO '+end,'cap')+label([190,146],Math.abs(left),'big')+label([190,180],left===0?'TARGET YEAR':(Math.abs(left)===1?'YEAR':'YEARS')+(left<0?' PAST':' TO GO'),'cap')+label([190,240],'2008  ·  Crisis begins');
- $('clock').innerHTML=g;
- $('timeline').textContent=(year-2008)+' calendar years since 2008. Select an end year to compare estimates. The white dot marks '+year+'.';
- const list=models[model],index=chosen[model],item=list[index],step=360/list.length;
- let wheel='',options='<option value="-1">Choose a stage</option>';
- list.forEach(([name],i)=>{
- const a=i*step,active=index===i,pos=pt(a,78),[x,y]=pt(a,116);
- const color=active?'#71ddc2':'#526267';
- wheel+='<g class="stage '+(active?'selected':'')+'" data-i="'+i+'">'+arc(a-step/2+5,a+step/2-5,96,'transparent',47)+arc(a-step/2+3,a+step/2-3,78,color,active?11:6)+dot(pos,active?6:4,active?'white':'#97b3b0')+label([x,y],name)+'<rect x="'+(x-36)+'" y="'+(y-17)+'" width="72" height="34" fill="transparent"/></g>';
- options+='<option value="'+i+'">'+name+'</option>';
- });
- $('assessment').hidden=model!==0;
- if(model===0){
-   const from=list.findIndex(([name])=>name==='Apathy')*step,to=from+step;
-   const middle=pt((from+to)/2,90);
-   wheel+='<g class="house-arc" aria-hidden="true">'+
-     arc(from,to,90,'#ffaf5614',16)+arc(from,to,90,'#ffaf562b',9)+arc(from,to,90,'#ffaf56',3)+
-     dot(middle,9,'#1b2124')+'<circle cx="'+middle[0]+'" cy="'+middle[1]+'" r="8" fill="none" stroke="#ffaf56" stroke-width="1.7" stroke-dasharray="1.8 2.4"/>'+dot(middle,4.5,'#ffaf56')+'</g>';
- }
- $('wheel').innerHTML=wheel+label([190,113],item?'YOUR PICK':'CLOCKWISE ↻','cap')+label([190,139],item?item[0]:'Explore',item&&item[0].length>9?'long':'main')+label([190,162],item?'Next · '+list[(index+1)%list.length][0].replace('Spiritual faith','Faith'):'Tap a stage');
- $('stage').innerHTML=options;$('stage').value=index;
- $('description').textContent=item?item[1]:'Which stage fits the U.S. today? Pick one to see what follows in this model.';
- $('pair').textContent=end+'  /  '+(item?item[0]:'Open question');
- $('question').textContent=item?item[2]:'Howe’s crisis could end with stronger institutions or more concentrated power. What would distinguish those outcomes?';
- for(const id of ['years','models'])[...$(id).children].forEach((b,i)=>b.setAttribute('aria-pressed',id==='years'?Number(b.textContent)===end:i===model));
- try{localStorage.setItem(key,JSON.stringify({model,end,chosen}))}catch{}
+ ['Strauss–Howe','#ff8534','#44220f',187,['High','Awakening','Unraveling','Crisis']],
+ ['Tytler','#a6f637','#24370e',148,['Bondage','Faith','Courage','Liberty','Abundance','Selfishness','Complacency','Apathy','Dependency']],
+ ['Polybius','#41d6ff','#0b303d',109,['Kingship','Tyranny','Aristocracy','Oligarchy','Democracy','Mob rule']]
+];
+const historical=[[23,22,21,17],[40,45,35,47.5,47.5,47.5,47.5,25,25],[60,40,60,60,80,60]];
+let weighted=true,rome=0,green=null;
+const base=historical[1].slice();
+function applyRome(n){
+ rome=n;
+ const d=160*n/106,b=(160-d)/3;
+ historical[1]=n?[40,45,35,40,40,b,b,b,d]:base.slice()
 }
-$('years').onclick=e=>{if(e.target.tagName==='BUTTON'){end=Number(e.target.textContent);render()}};
-[...$('models').children].forEach((b,i)=>b.onclick=()=>{model=i;render()});
-$('wheel').onclick=e=>{const node=e.target.closest('[data-i]');if(node){chosen[model]=Number(node.dataset.i);render()}};
-$('stage').onchange=e=>{chosen[model]=Number(e.target.value);render()};
-$('reset').onclick=()=>{$('assessment').open=false;end=2033;model=0;chosen=[-1,-1];render()};
-render();document.addEventListener('visibilitychange',()=>{if(!document.hidden)render()});
+const signals=[[["Younger cohorts openly challenge inherited norms.","Reform movements spread across unrelated institutions.","Public debate shifts from material security to values and identity.","A single protest fades while established norms retain broad support."],["Reform coalitions splinter into competing groups.","Trust in shared institutions falls across repeated surveys.","People increasingly build separate schools, media or civic networks.","Reforms settle into widely accepted rules and cooperation holds."],["Several major disruptions overwhelm routine political fixes.","Rival groups begin mobilizing people and resources on an emergency footing.","Core rules about who governs or pays are reopened.","Ordinary institutions resolve the disruption and emergency measures expire quickly."],["Rivals accept a new set of ground rules, even after losing power.","Emergency mobilization gives way to long-term rebuilding.","Trust in shared institutions rises across groups for several years.","The fighting pauses, but every transfer of power reopens the same basic disputes."]],[["Independent groups rebuild networks of trust.","A shared vision of a different future spreads across communities.","People sustain mutual aid despite restrictions.","Expressions of solidarity disappear when pressure returns."],["Private sympathy becomes public organizing.","People accept personal costs to demand change.","Collective action persists after setbacks.","Support stays largely symbolic when participation gets costly."],["Organizers gain durable rights to speak and assemble.","Ordinary people can replace leaders or overturn decisions.","New rights survive a change in leadership.","New leaders keep the same barriers to public influence."],["Gains in real living standards reach a broad share of households.","More families build savings and own productive assets.","Long-term investment spreads beyond a narrow elite.","Aggregate wealth rises while typical households lose purchasing power."],["Benefits of new policies increasingly accrue to organized insiders.","Groups win exemptions while shifting costs to others.","Shared services deteriorate as influential groups secure private substitutes.","Gains remain broad and oversight reverses preferential deals."],["Routine oversight weakens despite repeated warnings.","Public offices and oversight boards attract fewer challengers.","Temporary exceptions become normal through repeated renewal.","Audits still trigger reform and contested races remain common."],["Fewer decisions respond to sustained public opposition.","Local offices and public forums lose effective authority.","Citizen campaigns struggle to secure hearings or binding votes.","Organized citizens still routinely change policy, even with low turnout."],["Decisions move from elected local bodies to authorities citizens cannot readily replace.","Access to essentials increasingly depends on a single gatekeeper with few practical alternatives.","Appeals, elections and organized opposition repeatedly fail to reverse consequential decisions.","Citizens can still switch providers, win appeals or use elections to change the rules."],["Independent organizations lose the ability to operate.","Dissent carries routine penalties that independent courts cannot remedy.","People lose practical ways to leave, organize or replace rulers.","Protected opposition, meaningful appeals and realistic exit options remain available."]],[["A ruler places loyalists above established law.","Public resources routinely serve the ruler’s personal interests.","Critics lose access to independent review.","Courts and councils can still overrule the leader without retaliation."],["A coalition removes or restrains the personal ruler.","Authority shifts to a council with enforceable limits.","Several leaders share decisions under public rules.","One strongman simply replaces another."],["Officeholding becomes effectively hereditary or restricted to insiders.","Public contracts and exceptions flow repeatedly to ruling families.","Outsiders lose meaningful routes to challenge decisions.","Independent review still exposes abuses and opens offices to outsiders."],["Eligibility to vote or hold office expands in practice.","Ordinary citizens gain binding control over laws or budgets.","Entrenched leaders lose elections and surrender authority.","Formal voting expands while insiders retain an overriding veto."],["Threats or organized violence repeatedly change official decisions.","Officials selectively ignore rulings or election results under crowd pressure.","Opponents lose equal protection when a dominant faction demands it.","Large protests remain peaceful and losing factions accept lawful outcomes."],["Rival factions accept one leader as the final arbiter.","Security forces answer to that leader above competing groups.","Personal authority restores order and gains lasting public acceptance.","Independent institutions restore order while retaining checks on leaders."]]];
+function watchFor(i,j){
+ const [name,color,,,st]=models[i],items=signals[i][j];
+ return '<section class="forecast" style="--tone:'+color+'"><small>'+name+'</small><h3>'+st[j]+' → '+st[(j+1)%st.length]+'</h3><ul>'+items.slice(0,3).map(t=>'<li>'+t+'</li>').join('')+'</ul><p><strong>Evidence against the shift</strong> '+items[3]+'</p></section>'
+}
+const guides=[
+ ['How does the public mood change?','William Strauss and Neil Howe proposed that generations shaped by different childhoods change society as they age. Each full cycle takes roughly a long human lifetime. Orange measures the relative length of four eras in their reading of Anglo-American history.', ['Institutions enjoy public confidence and people rebuild together.','People challenge the values of the established order.','Individual choice gains ground as trust in institutions weakens.','A major threat forces a struggle over how society should be organized.']],
+ ['What happens to civic commitment?','The idea is that people win freedom together, become prosperous and may eventually stop defending that freedom. The familiar Tytler label has a disputed origin. Henning Prentis described an earlier version in 1943. Here the green hand represents how much say ordinary citizens have. At Apathy, their voice carries less weight, for any reason. At Dependency, decisions increasingly rest with others.', ['People have little control over how they are governed.','A shared belief gives people hope that change is possible.','People risk something to challenge those in power.','People gain greater control over their lives and government.','Security and prosperity spread.','Private advantage begins to outweigh the common good.','People assume their freedoms will take care of themselves.','Ordinary people have less influence over public decisions.','People increasingly rely on others to make decisions for them. The theory predicts a return to bondage.']],
+ ['Who rules, and for whose benefit?','Polybius, an ancient Greek historian, imagined power passing from one ruler to a few and then to many. Each arrangement can deteriorate when rulers pursue their own advantage. He thought sharing power across institutions could slow the cycle.', ['One ruler governs for the community.','One ruler uses power for personal gain.','A small group governs for the public good.','A small group protects its own privileges.','Citizens govern through shared rules.','Crowds use force to override rules, opening the door to a single ruler.']]
+];
+function edge(i,j,w=weighted){
+ const a=historical[i],sum=b=>b.reduce((x,y)=>x+y,0);
+ return 360*(w?sum(a.slice(0,j))/sum(a):j/a.length)
+}
+function indexAt(i,v,w=weighted){return historical[i].findIndex((_,j)=>edge(i,j+1,w)>v)}
+function remap(i,v,w){
+ const j=indexAt(i,v,w),start=edge(i,j,w),f=(v-start)/(edge(i,j+1,w)-start);
+ const lo=edge(i,j,!w),hi=edge(i,j+1,!w);
+ return Math.max(Math.ceil(lo),Math.min(Math.ceil(hi)-1,Math.round(lo+f*(hi-lo))))
+}
+function widthText(i,j){
+ const deg=edge(i,j+1)-edge(i,j);
+ return (weighted&&i===0?historical[i][j]+' yr · ':'')+Math.round(deg*10)/10+'°'
+}
+
+const key='rblvnt.convergence.outcomes.1',defaults=[337,316,297];
+let original=defaults.map((v,i)=>remap(i,v,false)),values=original.slice(),demo=false,drag=-1;
+try{let state=JSON.parse(localStorage.getItem(key)),a=state?.values; weighted=state?.weighted!==false;if([31,96].includes(state?.rome))applyRome(state.rome);if(Array.isArray(a)&&a.length===3&&a.every(n=>Number.isInteger(n)&&n>=0&&n<360))values=a}catch{}
+root.innerHTML=`<style>
+:host{display:block;color:#f3f4f6;font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;container-type:inline-size;color-scheme:dark}
+*{box-sizing:border-box}main{background:#0b0c0e;border:1px solid #24262a;border-radius:30px;padding:clamp(16px,4cqw,40px)}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{padding-bottom:16px}b{letter-spacing:-1.3px;font-size:23px}b span{color:#ff8534}
+small,.mono{font:11px ui-monospace,Consolas,monospace;letter-spacing:1.5px;color:#a3a6ae;text-transform:uppercase}
+.layout{display:grid;grid-template-columns:1.45fr 1fr;align-items:center;gap:4%}
+
+.watch{position:relative;width:100%;max-width:100%;min-width:0}
+#tip{position:absolute;z-index:2;pointer-events:none;white-space:nowrap;padding:10px 15px;background:#141619f7;border:1px solid #414449;border-radius:13px;box-shadow:0 6px 22px #0009}
+#model{color:var(--tone);font-size:12px;font-weight:600;margin-bottom:3px}
+#stage{font-size:17px;letter-spacing:-.3px}
+svg{margin:auto;display:block;width:100%;touch-action:none;user-select:none}svg text{text-anchor:middle;dominant-baseline:central;pointer-events:none}
+h1{font-size:clamp(29px,4.1cqw,42px);letter-spacing:-1.65px;margin:0;font-weight:600}
+p{font-size:14px;color:#acafb8;line-height:1.45;margin:6px 0 12px}
+article{padding:14px 0 9px;border-top:1px solid #2a2c30}
+.name{color:var(--c);font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px}
+.name:before{content:'';width:10px;height:10px;border:3px solid;border-radius:50%}
+output{display:block;font-size:21px;letter-spacing:-.5px;font-weight:550;margin:5px 0 0}
+.angle{font:14px monospace;color:var(--c)}
+input{width:100%;margin:0;height:27px;appearance:none;background:transparent;cursor:pointer}
+input::-webkit-slider-runnable-track{background:linear-gradient(90deg,var(--c) var(--pct),#303136 var(--pct));height:4px;border-radius:10px}
+input::-webkit-slider-thumb{appearance:none;background:var(--c);width:14px;height:14px;margin-top:-5px;border-radius:50%;box-shadow:0 0 0 3px #101114}
+input::-moz-range-track{background:#303136;height:4px}input::-moz-range-progress{background:var(--c)}input::-moz-range-thumb{background:var(--c);border:0}
+button{border:0;font:600 14px inherit;font-family:inherit;font-weight:600;cursor:pointer;border-radius:30px;padding:13px 17px;color:#f6f7f8;background:#23252a}button:hover{filter:brightness(1.2)}#align{background:#f3f4f6;color:#111;flex:1}
+footer{margin-top:20px;border-top:1px solid #292b2f;padding-top:16px;color:#aaadb4;font-size:13px}summary{cursor:pointer;color:#e0e1e4}details{width:100%}details p{max-width:760px}
+@container(max-width:740px){main{max-width:490px;margin:auto;border-radius:22px}.layout{display:flex;flex-direction:column;gap:12px}aside{width:100%}header{padding:0}article{padding:10px 0 4px}output{font-size:19px}.watch{max-width:410px}small{font-size:10px}}
+a{color:#bdd6eb}footer{display:block;line-height:1.55}details+details{margin-top:12px}summary{font-weight:600}table{border-collapse:collapse;width:100%;max-width:660px;font-variant-numeric:tabular-nums}td,th{padding:5px 2px;border-bottom:1px solid #282b30;text-align:right}td:first-child,th:first-child{text-align:left}#mode{padding:7px 12px;font-size:12px}#scale{font-size:12px;color:#bfc3ce}.scaleRow{margin:0 0 8px}#tip{max-width:100%;white-space:normal}
+.info{color:var(--c);border:1px solid currentColor;background:none;font:bold 15px Georgia;width:23px;height:23px;padding:0;margin-right:auto;position:relative}.info:after{content:'';position:absolute;inset:-6px}.info:hover{background:#333}.angle{margin-left:auto}dialog{width:min(440px,94vw);max-height:85dvh;overflow:auto;background:#121418;color:#ddd;border:1px solid #3c4147;border-radius:22px;padding:22px;font-size:15px;line-height:1.5}dialog::backdrop{background:#000b}#heading,.here,.cases h3,#result{color:var(--tone,#a6f637)}#close{padding:3px 11px;font-size:22px}dialog h2{font-size:21px;line-height:1.2;color:white}dialog ol{padding-left:21px}dialog li{padding:5px 0;font-size:14px}.bar{display:flex;gap:2px;height:21px;max-width:560px}.bar span{background:#506634;color:white;text-align:center;border-radius:3px;min-width:0}.bar span:last-child{background:#a6f637;color:#17210c;font-weight:bold}.bar span:first-child{background:#37424a}select{display:block;max-width:100%;width:310px;font:inherit;color:white;background:#21242a;padding:10px;border-radius:9px;margin-top:6px}.cases{font-size:14px}
+#signals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.forecast{border:1px solid #303339;border-radius:15px;background:#131519;padding:15px;font-size:14px;color:#e3e4e6;line-height:1.48}.forecast h3{color:var(--tone);font-size:16px;margin:5px 0 10px}.forecast ul{padding-left:17px;margin:0}.forecast li{margin:0 0 9px}.forecast li::marker{color:var(--tone)}.forecast p{border-top:1px solid #323337;padding-top:10px;color:#bcbfc6;margin:12px 0 0}.forecast strong{display:block;color:#eee;margin-bottom:4px}dialog .forecast{margin-top:10px}@container(max-width:800px){#signals{grid-template-columns:1fr}}
+.individual{border-block:1px solid #303136;padding:14px 0}.individual summary{font-size:15px}.individual summary::marker{color:#ff8534}.individual p{margin-bottom:4px}</style>
+<main><header><a href="/#toolbox" style="text-decoration:none;color:inherit"><b>rblvnt<span>.</span></b> &nbsp; / &nbsp; Toolbox</a><small>Fourth Turning</small></header>
+<div class="layout"><div class="watch"><svg viewBox="-245 -245 490 490" role="img" aria-label="Three cycle hands on one dial"></svg><div id="tip" hidden role="tooltip"><div id="model"></div><strong id="stage"></strong></div></div>
+<aside><h1>Convergence</h1><div class="row scaleRow"><span id="scale"></span><button id="mode"></button></div><p id="spread" aria-live="polite"></p>
+${models.map(([name,c],i)=>`<article style="--c:${c}"><div class="row"><label class="name" for="v${i}">${name}</label><button class="info" id="info${i}" aria-label="About ${name}" aria-haspopup="dialog">i</button><span class="angle" id="a${i}"></span></div><output id="o${i}" for="v${i}"></output><input type="range" min="0" max="359" id="v${i}"></article>`).join('')}
+<div class="row"><button id="align">Preview alignment</button><button id="reset">Reset</button></div></aside></div>
+<dialog aria-labelledby="heading"><div class="row"><strong id="heading"></strong><button id="close" aria-label="Close explanation">×</button></div><div id="guide"></div></dialog>
+
+<footer><details open><summary>How to read the dial</summary><p>Hover over a ring to explore its stages. Drag a ring or move its slider to adjust the hand. Each hand points to a stage, starting at 12 and moving clockwise. The angular spread is the shortest arc containing all three hands.</p>
+<p>Orange sits about three quarters through Crisis using the illustrative 2008-2033 window. Green sits 90% through Apathy and blue sits near the end of Democracy. The default reflects a judgment that intimidation can influence decisions while lawful institutions still generally prevail. These are editable judgments. Reset restores this snapshot. The dial does not track live events.</p>
+<p>Switch scales to keep the same stage positions while changing the boundaries. Each revolution represents one model's own sequence. The hands share a starting angle by design. A small spread cannot date a common event.</p>
+</details><details class="individual"><summary>Explore individual cycles</summary><p>Choose a projected end year for the Fourth Turning, then switch between Tytler and Polybius to explore their stages. These original dials use equal arcs. Their settings stay separate from Convergence.</p><cycle-dials></cycle-dials><p>Howe discussed <a href="https://fight.fudgie.org/search/show/pbd/episode/20240717_Wed_EVzmKpw_ges">2032 or 2033</a> and the <a href="https://ceointerviews.ai/interview/3416361/">mid-2030s</a>. The percentage shows elapsed time within your chosen scenario.</p></details><details open><summary>What to watch for next</summary><p id="scope"></p><div id="signals"></div><p>These are suggested indicators for this dial. Look for several changes that persist across events or leadership changes. No single event establishes a transition, and a society can reverse course or skip a stage.</p></details><details class="cases"><summary>Green ring · How long did political access narrow?</summary>
+<p>We chose three landmarks for each society. First, a wider group gains a formal voice. Next, a major restriction takes effect. Finally, power settles into fewer hands. Dates mark institutional changes. They cannot tell us what citizens felt.</p>
+<table><tr><th>Society</th><th>Before</th><th>After</th><th>After / total</th></tr>
+<tr><td>Venice</td><td>125 yr</td><td>26 yr</td><td>17%</td></tr>
+<tr><td>Rome</td><td>205 yr</td><td>55 yr</td><td>21%</td></tr>
+<tr><td>Athens</td><td>97 yr</td><td>89 yr</td><td>48%</td></tr></table>
+<p>The last column counts the entire interval from restriction to consolidation, including recoveries. It measures elapsed time, not uninterrupted decline. These examples were selected because they ended in narrower access. They cannot tell us how often that happens.</p>
+<h3>Venice · 1172 → 1297 → 1323</h3>
+<div class="bar"><span style="flex:125">125</span><span style="flex:26">26</span></div>
+<p>A merchant council emerged, established families began closing entry, and the final closure laws entrenched hereditary membership. The council had always represented a limited population.</p>
+<h3>Rome · 287 → 82 → 27 BCE</h3>
+<div class="bar"><span style="flex:205">205</span><span style="flex:55">55</span></div>
+<p>Plebeian decisions became binding on the whole community. Sulla's dictatorship curtailed the tribunes' powers. Those powers returned in 70 BCE, well before Augustus consolidated personal rule.</p>
+<p><a target="_blank" rel="noopener" href="https://embed.la.utexas.edu/txlatin/wp-content/uploads/sites/5/2020/03/Rome-An-Empires-Story-by-Greg-Woolf-z-lib.org_.pdf#page=47">Plebeian assembly</a> · <a target="_blank" rel="noopener" href="https://web.ics.purdue.edu/~rauhn/Hist_416/Caesar_05/Sulla_dict.htm">Sulla</a> · <a target="_blank" rel="noopener" href="https://www.apus.edu/docs/apus/-/journals/saber-and-scroll-historical-journal/sands-04-02.pdf#page=44">Restoration</a></p>
+<h3>Athens · 508 → 411 → 322 BCE</h3>
+<div class="bar"><span style="flex:97">97</span><span style="flex:89">89</span></div>
+<p>Cleisthenes' reforms broadened participation. An oligarchic coup interrupted democracy. After two recoveries, a property requirement excluded poorer citizens. Most of the highlighted interval was democratic. That makes Athens the weakest example of a steady loss of influence.</p>
+<h3>How this changes the dial</h3>
+<p>We use the middle share, 21%, rounded to about 50° of the 240° from Liberty through Dependency. The other 120° cover Bondage, Faith and Courage as before. The choice to map reduced influence onto Apathy and Dependency is ours. We divide their 50° evenly and give the four preceding stages 47.5° each. These widths are design estimates. No evidence here separates Apathy from Dependency.</p>
+<p>Timing is sensitive to the landmark. Starting Rome's final interval with <a target="_blank" rel="noopener" href="https://dcc.dickinson.edu/sv/cicero-de-imperio/historical-context">political violence in 133 BCE</a> instead of formal restrictions raises Rome's share to 41% and nearly doubles the median-based arc. The earlier grain experiment is available below for comparison.</p></details><details class="cases"><summary>Earlier experiment · Public provision in Rome</summary>
+<p>Can we tell when a society crosses from Apathy into Dependency? We looked for changes in who owned resources, who participated, who relied on public support and who held power. Each bar shows elapsed years within one case. Bar lengths are comparable only within a row.</p>
+<h3>Rome · When does reliance begin?</h3>
+<div class="bar"><span style="flex:10"></span><span style="flex:65">65</span><span style="flex:31">31</span></div>
+<p>133 BCE · Land reform challenged wealthy holders of public land. Ten years later Rome began selling subsidized grain. Another 65 years passed before distributions became free in 58 BCE. Augustus's first settlement followed in 27 BCE, 31 years later.</p>
+<p>That gives us two possible starting dates for public provision. Neither tells us that citizens stopped caring. The grain program itself was suspended between 81 and 73 BCE. These are elapsed intervals, not continuous years of receipt.</p>
+<p><a target="_blank" rel="noopener" href="https://avalon.law.yale.edu/ancient/agrarian_law.asp?l=sem&o=23754&q=yale+bc+property+taxes">Yale · Land</a> · <a target="_blank" rel="noopener" href="https://www.cambridge.org/core/books/abs/famine-and-food-supply-in-the-graecoroman-world/food-and-politics/7798F9B82148377A7CE351AC32B04FD7">Cambridge · Grain</a> · <a target="_blank" rel="noopener" href="https://ocw.mit.edu/courses/21h-132-the-ancient-world-rome-spring-2017/289ea9c5055cd1d64f8650718a0d63a1_MIT21H_132S17_EmprorPlebs.pdf#page=11">MIT · Free rations</a> · <a target="_blank" rel="noopener" href="https://www.metmuseum.org/zh/-/media/files/learn/for-educators/publications-for-educators/roman.pdf#page=30">Met · Augustus</a></p>
+<h3>Athens · Participation can recover</h3>
+<div class="bar"><span style="flex:8"></span><span style="flex:81">81</span></div>
+<p>411-403 BCE · Two oligarchic takeovers and two democratic recoveries occurred within eight years. The restored democracy then lasted 81 years. Jury pay helped offset the cost of serving. In 322 BCE a Macedonian settlement imposed a property qualification that excluded poorer citizens.</p>
+<p>Someone who cannot afford to serve, someone barred from voting and someone uninterested in voting may all stay home. Only the last is evidence of apathy.</p>
+<p><a target="_blank" rel="noopener" href="https://www.cambridge.org/core/books/abs/closing-the-books/athens-in-411-and-403-bc/314154CB611E9EB9AF331ED9D722DB20">Cambridge · Restorations</a> · <a target="_blank" rel="noopener" href="https://www.cambridge.org/core/journals/classical-quarterly/article/abs/rates-of-jury-pay-and-assembly-pay-in-fourthcentury-athens/9674B12AE62AF0E8BB95C20E6C4A131D">Jury pay</a> · <a target="_blank" rel="noopener" href="https://brittlebooks.library.illinois.edu/brittlebooks_open/Books2012-12/demost0001oraofd/demost0001oraofdv00001/demost0001oraofdv00001.pdf#page=46">322 BCE settlement</a></p>
+<h3>Venice · Power can close from above</h3>
+<div class="bar"><span style="flex:125">125</span><span style="flex:26">26</span></div>
+<p>1172 · The Great Council emerged as trade enriched merchants. After 125 years, established families began restricting entry in 1297. A succession of measures over 26 years entrenched hereditary access by 1323. The same elites also restricted lucrative trading opportunities.</p>
+<p>Here we can date political exclusion without assuming that outsiders lost interest. Venice was a merchant republic with limited access from the outset.</p>
+<p><a target="_blank" rel="noopener" href="https://projects.iq.harvard.edu/files/pegroup/files/puga_trefler.pdf#page=3">Harvard · Trade and wealth</a> · <a target="_blank" rel="noopener" href="https://academic.oup.com/qje/article/129/2/753/1868053">Quarterly Journal of Economics · Closure</a></p>
+<h3>Try the Roman dates on the green ring</h3>
+<p>For this older alternative only, give the last four stages their usual combined 160°. Use 133 to 27 BCE as the window. Allocate Dependency its share of those 106 years and divide the rest equally among Selfishness, Complacency and Apathy. This tests the assumption that public grain marks dependency. It cannot establish that assumption or measure those three attitudes.</p>
+<label for="rome">Start of Dependency</label>
+<select id="rome"><option value="0">Default · political access</option><option value="96">123 BCE · subsidized grain</option><option value="31">58 BCE · free grain</option></select>
+<p id="result" aria-live="polite"></p><p>Choosing a date turns on estimated widths. The hand keeps its position within the stage to the nearest available degree. Reset restores the default model.</p></details><details><summary>Stage widths on this scale</summary><div id="lists"></div></details><details><summary style="color:#ff994f">01 &nbsp; Strauss–Howe · Why Crisis shrank</summary>
+<p>Three completed Anglo-American cycles in the 1997 chronology. Each cell counts elapsed years between successive boundaries. Read across from the start year to reconstruct the dates.</p>
+<table><tr><th>Period</th><th>High</th><th>Awake.</th><th>Unrav.</th><th>Crisis</th></tr>
+<tr><td>1704-1794</td><td>23</td><td>19</td><td>27</td><td>21</td></tr>
+<tr><td>1794-1865</td><td>28</td><td>22</td><td>16</td><td>5</td></tr>
+<tr><td>1865-1946</td><td>21</td><td>22</td><td>21</td><td>17</td></tr>
+<tr style="color:#ff994f"><th>Median</th><th>23</th><th>22</th><th>21</th><th>17</th></tr></table>
+<p>Awakenings cluster tightly. Crises vary most. The Civil War pulls the mean Crisis down to 14.3 years. Using medians gives 17 years and a 74° arc. Excluding the Civil War cycle entirely gives 19 years and 80°. The four medians add to 83 years, while the median whole cycle is 81. The authors chose these boundaries retrospectively. The unfinished cycle is excluded.</p>
+<p><a target="_blank" rel="noopener" href="https://www.rexresearch1.com/Books/StraussHowe4Turning.pdf#page=189">Strauss &amp; Howe, The Fourth Turning</a> · <a target="_blank" rel="noopener" href="https://rexresearch1.com/Books/StraussHowe4Turning.pdf#page=119">Historical table</a></p></details>
+<details><summary style="color:#a6f637">02 &nbsp; Tytler · What can we time?</summary>
+<p>The familiar name stays on the dial. The sequence is documented in a 1943 speech by Henning Webb Prentis Jr. His version moves straight from Selfishness to Apathy. We keep Complacency from the later version. Neither supplies a dated nine-stage series.</p>
+<p>One experiment uses organizing as a proxy for Faith and sustained confrontation as a proxy for Courage. The landmarks below mark a starting point, mass confrontation and a political settlement. They cannot measure belief or bravery directly.</p>
+<table><tr><th>Case</th><th>Landmarks</th><th>Years in each</th></tr>
+<tr><td>America</td><td>1763 / 1775 / 1783</td><td>12 + 8</td></tr>
+<tr><td>India</td><td>1885 / 1920 / 1947</td><td>35 + 27</td></tr>
+<tr><td>Poland</td><td>1976 / 1980 / 1989</td><td>4 + 9</td></tr></table>
+<p>America runs from the postwar imperial dispute through armed conflict to peace. India runs from Congress's founding through non-cooperation to independence. Poland runs from the Workers' Defense Committee through Solidarity to the negotiated transition.</p>
+<p>Organizing takes 60%, 56% and 31% of those spans. The median split gives about 45° and 35° within the original 80° pair. Poland reverses the pattern. The remaining 240° use political access as the measure. See the green ring comparison above.</p>
+<p><a target="_blank" rel="noopener" href="https://www.issues4life.org/pdfs/20090125-thetruthabouttytler.pdf#page=5">Attribution history</a> · <a target="_blank" rel="noopener" href="https://www.loc.gov/classroom-materials/united-states-history-primary-source-timeline/american-revolution-1763-1783/">Library of Congress</a> · <a target="_blank" rel="noopener" href="https://www.cambridge.org/core/books/abs/provincial-politics-and-indian-nationalism/indian-national-congress/8C3980FC639429ADF5E7817BEB9F4031">Cambridge</a> · <a target="_blank" rel="noopener" href="https://sai.columbia.edu/content/very-short-history-south-asia-six-key-themes-and-timeline">Columbia</a> · <a target="_blank" rel="noopener" href="https://jcws.hsites.harvard.edu/resources-harvard-university">Harvard</a> · <a target="_blank" rel="noopener" href="https://eng.ipn.gov.pl/en/brief-history-of-poland">Poland</a></p></details>
+<details><summary style="color:#41d6ff">03 &nbsp; Polybius · A test in Athens</summary>
+<p>In Book VI, inherited power and fading memories of abuse drive changes of government. Polybius describes democracy lasting into the founders' grandchildren's generation. He also describes mixed government, which can interrupt the sequence.</p>
+<p>Compare the final continuous stretch of Peisistratid tyranny (about 546-510 BCE, 36 years) with restored Athenian democracy (403-322 BCE, 81 years). The earlier democratic era from 508/7 saw oligarchic interruptions in 411 and 404-403. Democracy returned twice. A forced march into mob rule would miss the actual transitions.</p>
+<p>Round the 36:81 comparison to 1:2 and divide the two stages' original 120° into 40° and 80°. Leave the other four at 60° each. The short Athenian oligarchies make a poor universal guide. Venice's elite closure beginning in 1297 had effects over centuries. Ancient regime labels also differ from Polybius's judgments about whose interests rulers served.</p>
+<p>This is a single-city illustration. Choosing a different democratic starting point changes the ratio substantially. No reliable duration emerged for Mob rule.</p>
+<p><a target="_blank" rel="noopener" href="https://penelope.uchicago.edu/Thayer/E/Roman/Texts/Polybius/6%2A.html">Polybius VI.4-10</a> · <a target="_blank" rel="noopener" href="https://www.cambridge.org/core/services/aop-cambridge-core/content/view/FC4632DC127A3E70E9550868000F940A/9781009340595AR.pdf/Athens_and_Boiotia.pdf?event-type=FTLA#page=17">546 BCE</a> · <a target="_blank" rel="noopener" href="https://www.cambridge.org/core/books/abs/cambridge-ancient-history/tyranny-of-the-pisistratidae/D3D1B04D6E9645E51E94B36C0889F257">End of tyranny</a> · <a target="_blank" rel="noopener" href="https://www.cambridge.org/core/books/abs/closing-the-books/athens-in-411-and-403-bc/314154CB611E9EB9AF331ED9D722DB20">Restorations</a> · <a target="_blank" rel="noopener" href="https://www.gresham.ac.uk/sites/default/files/transcript/2024-03-14-1800_Lane-T.pdf#page=7">Athens chronology</a> · <a target="_blank" rel="noopener" href="https://www.cemfi.es/ftp/wp/1307.pdf#page=2">Venice</a></p></details></footer></main>`;
+
+const svg=q('svg'),pt=(r,a)=>[r*Math.sin(a*Math.PI/180),-r*Math.cos(a*Math.PI/180)];
+const arc=(r,a,b,c,w,attr='')=>`<path d="M${pt(r,a)} A${r} ${r} 0 ${b-a>180?1:0} 1 ${pt(r,b)}" stroke="${c}" stroke-width="${w}" fill="none" ${attr}/>`;
+const circ=(r,a,size,c,attr='')=>`<circle cx="${pt(r,a)[0]}" cy="${pt(r,a)[1]}" r="${size}" fill="${c}" ${attr}/>`;
+let face=circ(0,0,238,'#050607');
+for(let j=0;j<120;j++)face+=`<path d="M${pt(211,j*3)} L${pt(j%5?215:221,j*3)}" stroke="${j%5?'#50545a':'#cccfd4'}" stroke-width="${j%5?1:2}"/>`;
+for(let j=0;j<12;j++)face+=`<text x="${pt(231,j*30)[0]}" y="${pt(231,j*30)[1]}" fill="#bfc2c8" font-family="monospace" font-size="12">${j||12}</text>`;
+models.forEach(([name,c,bg,r,st],i)=>{
+face+=circ(0,0,r,'none',`stroke="${bg}" stroke-width="33"`)+`<g id="ring${i}"></g>`;
+q('#v'+i).oninput=e=>{demo=false;if(i===1)green=null;values[i]=+e.target.value;draw();save()}
+});
+svg.innerHTML=face+'<g id="hands"></g>';
+function save(){try{localStorage.setItem(key,JSON.stringify({values,weighted,rome}))}catch{}}
+const dialog=q('dialog');
+q('#close').onclick=()=>dialog.close();
+models.forEach(([name,c,,,st],i)=>q('#info'+i).onclick=()=>{
+ const [title,intro,defs]=guides[i],j=indexAt(i,values[demo?0:i]);
+ dialog.style.setProperty('--tone',c);q('#heading').textContent=name;
+ q('#guide').innerHTML='<h2>'+title+'</h2><p>'+intro+'</p><strong>What to watch for next</strong>'+watchFor(i,j)+'<ol>'+st.map((n,k)=>'<li class="'+(k===j?'here':'')+'"><strong>'+n+(k===j?' · hand':'')+'</strong> - '+defs[k]+'</li>').join('')+'</ol><p>Wider arcs allow more time for a stage. The hand shows the selected interpretation. It does not predict a date.</p>';
+ dialog.showModal()
+});
+q('#rome').onchange=e=>{
+ if(!green){const j=indexAt(1,values[1]);green=[j,(values[1]-edge(1,j))/(edge(1,j+1)-edge(1,j))]}
+ const [j,f]=green;
+ if(!weighted)values=values.map((v,i)=>remap(i,v,false));
+ weighted=true;demo=false;applyRome(+e.target.value);
+ const l=edge(1,j),u=edge(1,j+1);
+ values[1]=Math.max(Math.ceil(l),Math.min(Math.ceil(u)-1,Math.round(l+f*(u-l))));
+ draw();save()
+};
+q('#mode').onclick=()=>{values=values.map((v,i)=>remap(i,v,weighted));weighted=!weighted;if(green){const [j,f]=green,l=edge(1,j),u=edge(1,j+1);values[1]=Math.max(Math.ceil(l),Math.min(Math.ceil(u)-1,Math.round(l+f*(u-l))))}demo=false;draw();save()};
+function draw(){
+let a=demo?values.map(()=>values[0]):values,sorted=a.slice().sort((x,y)=>x-y),gap=360-Math.max(sorted[1]-sorted[0],sorted[2]-sorted[1],360+sorted[0]-sorted[2]);
+q('#scope').textContent=demo?'Showing the alignment preview. Return to your settings to see your selections.':'Based on the selected hands. Move any hand to explore a different transition.';
+q('#signals').innerHTML=models.map((_,i)=>watchFor(i,indexAt(i,a[i]))).join('');
+q('#rome').value=String(rome);
+q('#result').textContent=(weighted?'':'Equal arcs active. ')+(rome?rome+' years out of 106 · Dependency spans '+Math.round(160*rome/106)+'° in the experiment.':'The default assigns 25° each to Apathy and Dependency.')+' Current spread '+gap+'°.';
+q('#scale').textContent=weighted?(rome?'Rome · '+rome+' yr test':'Historical estimates'):'Equal stages';
+q('#mode').textContent=weighted?'Use equal arcs':'Use estimates';
+q('#lists').innerHTML=models.map(([name,c,,,st],i)=>'<p style="color:'+c+'">'+name+' · '+(weighted?['median years','political access','case study'][i]:'equal')+'</p><table><tr><th>Stage</th><th>Width</th><th>Share</th></tr>'+st.map((n,j)=>'<tr><td>'+n+'</td><td>'+widthText(i,j)+'</td><td>'+((edge(i,j+1)-edge(i,j))/3.6).toFixed(1)+'%</td></tr>').join('')+'</table>').join('');
+
+
+q('#spread').textContent=demo?'Alignment preview · 0° spread':gap?gap+'° spread · Hover to explore. Drag to adjust.':'All three hands align.';
+q('#align').textContent=demo?'Return to my settings':'Preview alignment';
+let hands='';
+models.forEach(([name,c,bg,r,st],i)=>{
+let v=a[i],idx=indexAt(i,v),h=arc(r,0,v||0.01,c,33);
+for(let j=0;j<st.length;j++){let t=edge(i,j),mid=(t+edge(i,j+1))/2;h+=`<path d="M${pt(r-16.6,t)} L${pt(r+16.6,t)}" stroke="#050607" stroke-width="2.5"/>`;
+if(!i){let p=pt(r,mid);h+=`<text x="${p[0]}" y="${p[1]}" fill="${mid<v?'#381604':'#ffbf88'}" font-size="15" font-weight="bold">${['I','II','III','IV'][j]}</text>`}}
+q('#ring'+i).innerHTML=h;
+hands+=`<g transform="rotate(${v})"><path d="M0 0V-${r}" stroke="#000" stroke-opacity=".68" stroke-width="${12-i*3}" stroke-linecap="round"/><path d="M0 0V-${r}" stroke="${c}" stroke-width="${8-i*2.5}" stroke-linecap="round"/>`+circ(r,0,15,c,'stroke="#08090a" stroke-width="3"')+'<path d="M-6 0H6 M1 -5L6 0L1 5" stroke="#08090a" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/></g>';
+let input=q('#v'+i);input.value=v;input.style.setProperty('--pct',v/359*100+'%');input.setAttribute('aria-valuetext',st[idx]+' '+v+' degrees');
+q('#a'+i).textContent=v+'°';q('#o'+i).textContent=i===2&&idx===4&&v>=edge(i,5)-10?'Late Democracy':st[idx];
+});
+q('#hands').innerHTML=hands+circ(0,0,14,'#08090a','stroke="#dadde2" stroke-width="2"')+circ(0,0,5,'#f7f8fa')
+}
+function coords(e){let p=svg.getBoundingClientRect();return [(e.clientX-p.left)/p.width*490-245,(e.clientY-p.top)/p.height*490-245]}
+function move(e){let [x,y]=coords(e);if(drag<0||Math.hypot(x,y)<20)return;demo=false;if(drag===1)green=null;values[drag]=Math.round(Math.atan2(x,-y)*180/Math.PI+360)%360;draw()}
+
+const tip=q('#tip'),watch=q('.watch');
+function ringAt(e){
+ const d=Math.hypot(...coords(e));
+ return models.findIndex(m=>Math.abs(d-m[3])<=19.5)
+}
+function hideTip(){tip.hidden=true;svg.style.cursor=''}
+function inspect(e){
+ const i=drag>=0?drag:ringAt(e);
+ if(i<0){hideTip();return}
+ const [x,y]=coords(e),[name,color,,r,stages]=models[i];
+ const angle=drag>=0?values[i]:(Math.atan2(x,-y)*180/Math.PI+360)%360;
+ const j=indexAt(i,angle);
+ svg.style.cursor=drag>=0?'grabbing':'grab';
+ tip.style.setProperty('--tone',color);
+ q('#model').textContent=name+' · '+(j+1)+' / '+stages.length;
+ q('#stage').textContent=stages[j]+' · '+widthText(i,j);
+ tip.hidden=false;
+ const box=watch.getBoundingClientRect(),px=e.clientX-box.left,py=e.clientY-box.top;
+ const gap=e.pointerType==='touch'?50:18;
+ tip.style.left=Math.max(0,Math.min(box.width-tip.offsetWidth,px-tip.offsetWidth/2))+'px';
+ tip.style.top=(py>tip.offsetHeight+gap?py-tip.offsetHeight-gap:py+gap)+'px'
+}
+svg.onpointerdown=e=>{
+ drag=ringAt(e);
+ if(drag>=0){svg.setPointerCapture(e.pointerId);move(e);inspect(e)}
+};
+svg.onpointermove=e=>{if(drag>=0)move(e);inspect(e)};
+svg.onpointerleave=()=>{if(drag<0)hideTip()};
+svg.onpointerup=svg.onpointercancel=e=>{
+ if(drag>=0)save();drag=-1;
+ if(e.type==='pointercancel'||e.pointerType==='touch')hideTip();else inspect(e)
+};
+q('#align').onclick=()=>{demo=!demo;draw()};
+q('#reset').onclick=()=>{demo=false;green=null;applyRome(0);values=original.slice();weighted=true;save();draw()};draw()
+}
+});
+</script>
+<script>
+customElements.define('cycle-dials',class extends HTMLElement{
+ connectedCallback(){
+ if(this.shadowRoot)return;
+ const root=this.attachShadow({mode:'open'}), q=s=>root.querySelector(s);
+ const stages={
+ Tytler:['Bondage','Faith','Courage','Liberty','Abundance','Selfishness','Complacency','Apathy','Dependency'],
+ Polybius:['Kingship','Tyranny','Aristocracy','Oligarchy','Democracy','Mob rule']};
+ const notes={
+ Tytler:['Coercion limits individual and civic freedom.','Shared convictions give people a reason to organize.','People take personal risks to win greater freedom.','Citizens exercise new freedoms and govern themselves.','Prosperity spreads as institutions stabilize.','Private gain takes priority over shared interests.','People begin to take hard-won freedoms for granted.','People disengage because they doubt their participation matters.','People increasingly rely on institutions to make decisions for them.'],
+ Polybius:['One ruler governs for the common good.','A ruler uses power for personal advantage.','A small group governs in the public interest.','A ruling minority protects its own interests.','Citizens share power under common laws.','Crowd pressure displaces legal restraints.']};
+ const key='rblvnt.cycles.v1',s={end:2033,model:'Tytler',Tytler:7,Polybius:4};
+ try{let a=JSON.parse(localStorage.getItem(key));if(!a){const old=JSON.parse(localStorage.getItem("rv-turning-v1"));if(old)a={end:old.end,model:old.model===1?"Polybius":"Tytler",Tytler:old.chosen?.[0],Polybius:old.chosen?.[1]}}if(a){if([2032,2033,2035].includes(a.end))s.end=a.end;if(Object.keys(stages).includes(a.model))s.model=a.model;for(let m in stages)if(Number.isInteger(a[m])&&stages[m][a[m]])s[m]=a[m]}}catch{}
+ root.innerHTML=`<style>
+ :host{display:block;color:#eef1ee;font:15px system-ui,sans-serif;--orange:#ff944d;--mint:#70e6b5;--line:#30383e;color-scheme:dark;container-type:inline-size}
+ *{box-sizing:border-box}main{padding:12px 0;background:transparent;border-radius:20px}
+ header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:10px}
+ header{margin:0 3px 22px}b{font-size:23px;letter-spacing:-1.4px}b span{color:var(--orange)}
+ small,time,.tag{font:11px ui-monospace,Consolas,monospace;color:#abb6bd;letter-spacing:1.3px;text-transform:uppercase}
+ .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+ section{background:linear-gradient(155deg,#191f24,#111619);border:1px solid var(--line);border-radius:20px;padding:clamp(14px,2.4cqw,26px);min-width:0}
+ h2{font-size:clamp(20px,2.4cqw,26px);letter-spacing:-.8px;margin:5px 0 0;font-weight:600}
+ svg{display:block;width:100%;max-width:455px;aspect-ratio:1;margin:auto;overflow:visible}text{fill:#b4c0c7;text-anchor:middle;dominant-baseline:central;user-select:none}
+ .stage{cursor:pointer;outline:none}.stage:hover text,.stage:focus-visible text{fill:white;text-decoration:underline}
+ .controls{border-top:1px solid var(--line);padding-top:16px}
+ .group{display:flex;background:#0c1115;border:1px solid #30383e;padding:3px;border-radius:10px}
+ button{font:inherit;font-size:13px;color:#afbcc3;background:none;border:0;cursor:pointer;padding:8px 11px;border-radius:7px}
+ button[aria-pressed=true]{background:#303940;color:white;box-shadow:0 1px 4px #0006}button:hover{color:white}
+ .caption{color:#adbac1;font-size:13px;line-height:1.55;margin:15px 0 0;min-height:3.1em}
+ .legend{display:flex;gap:8px;align-items:center;font-size:13px;min-height:32px}
+ .legend:before{content:'';width:16px;height:3px;border-radius:4px;background:currentColor}
+ details{margin-top:13px;color:#ffc064;font-size:13px}summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px;min-height:32px}summary::-webkit-details-marker{display:none}
+ summary:after{content:'i';display:grid;place-items:center;border:1px solid;border-radius:50%;font:italic bold 12px Georgia;width:16px;height:16px}
+ p{color:#b5c0c6;line-height:1.55}footer{flex-wrap:wrap;margin:14px 3px 0;color:#95a2ab;font-size:12px}
+ @container(max-width:760px){.grid{grid-template-columns:1fr}main{max-width:520px;margin:auto}button{padding:8px}section{padding:12px}header{margin-bottom:14px}}
+ @container(max-width:410px){.controls{flex-wrap:wrap}small,time{font-size:10px}}
+ </style><main><header><small>Independent settings</small><time></time></header>
+ <div class="grid"><section><small style="color:var(--orange)">01 / Time</small><h2>The Fourth Turning</h2>
+ <svg id="clock" viewBox="-210 -210 420 420" role="img"></svg>
+ <div class="row controls"><small>Projected end</small><div class="group" id="years"></div></div>
+ <div class="caption" id="forecast" aria-live="polite"></div><div class="legend" style="color:var(--orange)">Elapsed since 2008</div></section>
+ <section><small id="civicTag">02 / Judgment</small><h2 id="civicTitle">Tytler cycle</h2>
+ <svg id="civic" viewBox="-210 -210 420 420" aria-label="Choose a stage"></svg>
+ <div class="row controls"><small>Model</small><div class="group" id="models"></div></div>
+ <div class="caption" id="note" aria-live="polite"></div>
+ <details><summary><span class="legend legendCivic">Apathy \u2192 Dependency</span></summary><p>When people stop participating, they may leave more decisions to institutions. That's the reasoning behind the amber arc. It marks one possible transition. Your green marker can sit anywhere on the dial.</p></details></section></div>
+ <footer><span>Select any stage on the civic dial.</span><button id="reset">Reset individual dials</button></footer></main>`;
+ const orange='#ff8534',amber='#ffc064';
+ const pt=(r,a)=>[r*Math.sin(a*Math.PI/180),-r*Math.cos(a*Math.PI/180)];
+ const arc=(r,a,b,c,w)=>`<path d="M${pt(r,a)} A${r} ${r} 0 ${b-a>180?1:0} 1 ${pt(r,b)}" stroke="${c}" stroke-width="${w}" fill="none"/>`;
+ const label=(x,y,t,size=13,c='#b4c0c7',weight=500)=>`<text x="${x}" y="${y}" style="font-size:${size}px;fill:${c};font-weight:${weight}">${t}</text>`;
+ const dot=(r,a,c)=>`<circle cx="${pt(r,a)[0]}" cy="${pt(r,a)[1]}" r="11" fill="${c}" opacity=".17"/><circle cx="${pt(r,a)[0]}" cy="${pt(r,a)[1]}" r="6.5" stroke="#13181b" stroke-width="2" fill="${c}"/>`;
+ function face(){let h='<circle r="106" fill="#101519" stroke="#30383e"/>';for(let i=0;i<120;i++)h+=`<path d="M${pt(110,i*3)} L${pt(i%5?114:120,i*3)}" stroke="${i%5?'#465159':'#89969e'}"/>`;return h}
+ function options(id,items,v){q(id).innerHTML=items.map(x=>`<button aria-pressed="${x===v}">${x}</button>`).join('')}
+ function render(){
+ const now=new Date(),yr=now.getFullYear(),f=Math.max(0,Math.min(1,(now-new Date(2008,0,1))/(new Date(s.end,0,1)-new Date(2008,0,1))));
+ q('time').textContent=now.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
+ let h=face();
+ ['High','Awakening','Unraveling','Crisis'].forEach((name,i)=>{
+ let a=i*90,c=i===3?orange:'#c0c9ce';
+ h+=arc(131,a+1,a+89,i===3?'#603c29':'#46525a',12)+label(...pt(158,a+45),['I','II','III','IV'][i],12,c)+label(...pt(158,a+45).map((v,j)=>j?v+19:v),name,15,c,600)
+ });
+ h+=arc(131,271,271+88*f,orange,12)+dot(131,271+88*f,orange)+label(0,-48,'IV  /  CRISIS',13,orange,650)+label(0,-4,Math.round(f*100)+'%',51,'white',600)+label(0,38,'2008 \u2014 '+s.end,15)+label(0,61,'PROJECTED SPAN',10);
+ q('#clock').innerHTML=h;q('#clock').setAttribute('aria-label','Crisis, '+Math.round(f*100)+'% of projected interval elapsed');
+ q('#forecast').textContent='About '+Math.max(0,s.end-yr)+' years to the '+s.end+' estimate. The date is a scenario in the Strauss\u2013Howe framework.';
+ let m=s.model,green=m==='Tytler'?'#a6f637':'#41d6ff',i=s[m],list=stages[m],step=360/list.length;
+ q('#civicTitle').textContent=m+' cycle';q('#civicTag').style.color=green;h=face()+label(0,-39,'YOUR CALL',11,green,650)+label(0,0,list[i],list[i].length>9?25:30,'white',600)+label(0,39,'Stage '+(i+1)+' of '+list.length,14);
+ if(m==='Tytler')h+=arc(145,280,320,amber,4);
+ list.forEach((name,j)=>{
+ let a=j*step,on=j===i,[x,y]=pt(174,a),w=Math.min(name.length*7.35,2*(207-Math.abs(x)));
+ h+=`<g class="stage" data-stage="${j}" role="button" tabindex="0" aria-pressed="${on}" aria-label="${name}">`+arc(131,a-step/2+1,a+step/2-1,on?green:'#46525a',10)+(on?dot(131,a,green):'')+label(x,y,name,13.5,on?green:'#c3cdd2',on?700:500).replace('<text ',`<text textLength="${w}" lengthAdjust="spacingAndGlyphs" `)+arc(159,a-step/2,a+step/2,'transparent',81)+'</g>'
+ });
+ q('#civic').innerHTML=h;q('#note').textContent=notes[m][i];q('.legendCivic').textContent=m==='Tytler'?'Apathy \u2192 Dependency':'Democracy \u2192 Mob rule';q('details').style.color=m==='Tytler'?amber:green;q('details p').textContent=m==='Tytler'?'When people lose influence over public decisions, they may come to rely on others to make choices for them. The amber arc marks that possible shift.':'Watch for repeated cases where intimidation overrides lawful decisions.';
+ options('#years',[2032,2033,2035],s.end);options('#models',Object.keys(stages),m);
+ try{localStorage.setItem(key,JSON.stringify(s))}catch{}
+ }
+ root.onclick=e=>{
+ let g=e.target.closest('[data-stage]'),b=e.target.closest('button');
+ if(g)s[s.model]=+g.dataset.stage;
+ else if(b?.id==='reset'){Object.assign(s,{model:'Tytler',end:2033,Tytler:7,Polybius:4});q('details').open=false}
+ else if(b?.parentNode.id==='years')s.end=+b.textContent;
+ else if(b?.parentNode.id==='models')s.model=b.textContent;
+ else return;
+ let target=g?'[data-stage="'+s[s.model]+'"]':b.id?'#reset':'#'+b.parentNode.id+' [aria-pressed=true]';render();q(target).focus({preventScroll:true})
+ };
+ root.onkeydown=e=>{if(e.target.matches('[data-stage]')&&['Enter',' '].includes(e.key)){e.preventDefault();e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}))}};
+ render()
+ }
+});
 </script></body></html>
+
