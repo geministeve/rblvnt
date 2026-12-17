@@ -10,6 +10,15 @@ svg .stage{cursor:pointer}svg .stage:hover text,svg .selected text{fill:var(--to
 section{display:flex;flex-direction:column}section>p{font-size:14px;margin-top:9px}select{background:#101416;color:var(--tone);min-width:0}section .lower{border-top:1px solid var(--line);padding-top:13px}article{display:grid;grid-template-columns:1fr 2fr;align-items:center;gap:15px}article small{color:var(--mint)}article strong{font-size:18px;display:block;margin-top:5px}details{padding:17px 2px;border-bottom:1px solid var(--line);line-height:1.55}details p{margin:12px 0}footer{color:var(--muted);font-size:13px;margin-bottom:35px}summary{color:#dae1e3}#reset{color:var(--muted);font-weight:400}
 @media(max-width:800px){main{grid-template-columns:1fr;margin-top:14px}section,article{padding:15px}article{grid-template-columns:1fr;gap:7px}body{width:92%;max-width:540px}h1{margin-top:17px}header{height:54px}h2{font-size:18px}button{padding:10px 8px}small,time{font-size:10px}p{font-size:14px}}
 @media(max-width:405px){section>.row:first-child{flex-wrap:wrap}time{letter-spacing:0}}
+#assessment{margin-top:14px;padding:0;border:1px solid #654b31;background:#ffaf5608;border-radius:10px}
+#assessment summary{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;padding:11px 12px;list-style:none;font-size:13px;color:var(--amber)}
+#assessment summary::-webkit-details-marker{display:none}
+#assessment summary span{display:flex;align-items:center;gap:6px}
+#assessment summary i{display:grid;place-items:center;width:18px;height:18px;border:1px solid;border-radius:50%;font:bold 13px Georgia}
+#assessment[open] i{color:#101416;background:var(--amber)}
+#assessment p{font-size:14px;padding:0 12px;margin:0 0 12px}
+#assessment em{font-style:normal;color:var(--mint)}
+.house-arc{pointer-events:none}
 </style></head><body>
 <header><a href="/#toolbox"><b class="rv-mark">rblvnt<span>.</span></b>　/　Toolbox</a><time id="today"></time></header>
 <h1>Fourth Turning</h1>
@@ -22,7 +31,10 @@ section{display:flex;flex-direction:column}section>p{font-size:14px;margin-top:9
 <section><div class="row"><div><small>02 / Your reading</small><h2>Democracy cycle</h2></div><nav aria-label="Political model" id="models"><button>Tytler</button><button>Polybius</button></nav></div>
 <svg id="wheel" viewBox="0 0 380 274" aria-label="Political stages in clockwise order"></svg>
 <div class="row lower"><label for="stage"><small>Explore a stage</small></label><select id="stage"></select></div>
-<p id="description"></p></section></main>
+<p id="description"></p>
+<details id="assessment"><summary><span>Our assessment <i aria-hidden="true">i</i></span><b>Apathy → Dependency</b></summary>
+<p>Our read on the U.S. is that people can care intensely about politics while doubting their own ability to change things. When participating feels futile, handing decisions to a central authority can start to look appealing.</p>
+<p>That’s why we place the amber dot between these stages. It’s an editorial judgment. <em>Your selection stays green.</em></p></details></section></main>
 <article aria-live="polite"><div><small>Compare the cycles</small><strong id="pair"></strong></div><p id="question"></p></article>
 <footer><details><summary>How the tracker works &amp; sources</summary>
 <p>The amber dial counts calendar years from 2008. William Strauss and Neil Howe developed the four-turning framework. In a <a href="https://fight.fudgie.org/search/show/pbd/episode/20240717_Wed_EVzmKpw_ges">2024 interview at 24:28</a>, Howe put resolution around 2032 or 2033. He later said <a href="https://ceointerviews.ai/interview/3416361/">by the mid-2030s</a>. Here 2035 represents that phrase. The amber band spans those estimates. The white marker follows the calendar. No one has established a deadline or a measured percentage of crisis resolved.</p>
@@ -79,6 +91,14 @@ function render(){
  wheel+='<g class="stage '+(active?'selected':'')+'" data-i="'+i+'">'+arc(a-step/2+5,a+step/2-5,96,'transparent',47)+arc(a-step/2+3,a+step/2-3,78,color,active?11:6)+dot(pos,active?6:4,active?'white':'#97b3b0')+label([x,y],name)+'<rect x="'+(x-36)+'" y="'+(y-17)+'" width="72" height="34" fill="transparent"/></g>';
  options+='<option value="'+i+'">'+name+'</option>';
  });
+ $('assessment').hidden=model!==0;
+ if(model===0){
+   const from=list.findIndex(([name])=>name==='Apathy')*step,to=from+step;
+   const middle=pt((from+to)/2,90);
+   wheel+='<g class="house-arc" aria-hidden="true">'+
+     arc(from,to,90,'#ffaf5614',16)+arc(from,to,90,'#ffaf562b',9)+arc(from,to,90,'#ffaf56',3)+
+     dot(middle,9,'#1b2124')+'<circle cx="'+middle[0]+'" cy="'+middle[1]+'" r="8" fill="none" stroke="#ffaf56" stroke-width="1.7" stroke-dasharray="1.8 2.4"/>'+dot(middle,4.5,'#ffaf56')+'</g>';
+ }
  $('wheel').innerHTML=wheel+label([190,113],item?'YOUR PICK':'CLOCKWISE ↻','cap')+label([190,139],item?item[0]:'Explore',item&&item[0].length>9?'long':'main')+label([190,162],item?'Next · '+list[(index+1)%list.length][0].replace('Spiritual faith','Faith'):'Tap a stage');
  $('stage').innerHTML=options;$('stage').value=index;
  $('description').textContent=item?item[1]:'Which stage fits the U.S. today? Pick one to see what follows in this model.';
@@ -91,6 +111,6 @@ $('years').onclick=e=>{if(e.target.tagName==='BUTTON'){end=Number(e.target.textC
 [...$('models').children].forEach((b,i)=>b.onclick=()=>{model=i;render()});
 $('wheel').onclick=e=>{const node=e.target.closest('[data-i]');if(node){chosen[model]=Number(node.dataset.i);render()}};
 $('stage').onchange=e=>{chosen[model]=Number(e.target.value);render()};
-$('reset').onclick=()=>{end=2033;model=0;chosen=[-1,-1];render()};
+$('reset').onclick=()=>{$('assessment').open=false;end=2033;model=0;chosen=[-1,-1];render()};
 render();document.addEventListener('visibilitychange',()=>{if(!document.hidden)render()});
 </script></body></html>
