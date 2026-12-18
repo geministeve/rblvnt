@@ -41,7 +41,7 @@ function draw(d){
  for(let id of ['tools','chart','recent','clients','countries'])el(id).replaceChildren()
  let peak=Math.max(0,...d.hours.map(x=>x.n)),hour=Math.floor(now/3600000)
  put('peak','Peak · '+fmt(peak))
- for(let h=hour-24;h<=hour;h--){
+ for(let h=hour-24;h<=hour;h++){
   let v=d.hours.find(x=>x.h===h)?.n||0,b=add(el('chart'),'bar')
   b.style.height=(peak?100*v/peak:0)+'%';if(!v)b.style.background='#3a4952'
   b.title=new Date(h*3600000).toLocaleString()+' · '+v+' calls';b.setAttribute('aria-label',b.title)
