@@ -17,6 +17,12 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
 #feedback .row{flex-wrap:wrap}
 #feedback :focus-visible{outline:2px solid var(--mint);outline-offset:3px}
 @media(max-width:580px){#feedback form{grid-template-columns:1fr}}
+#tips{margin-top:14px;scroll-margin:18px}
+#tips .row{flex-wrap:wrap}
+#tips code{font-size:clamp(15px,3.6vw,18px);user-select:all;overflow-wrap:anywhere}
+#tips .address{margin-top:14px;border-top:1px solid var(--line);padding-top:14px}
+#tips button{min-height:44px}
+#tips svg{vertical-align:-3px;margin-right:6px;color:var(--hot)}
 </style></head><body><main>
 <header><a href="/" class="brand">rblvnt<b>.</b></a><a href="/#toolbox">← Toolbox</a></header>
 <div class="intro"><div><div class="tag">MCP · Last 24 hours</div><h1>Agent Observatory<em>.</em></h1></div><div id="status" class="status stale" role="status">Connecting…</div></div>
@@ -43,6 +49,12 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
 <p class="wide" id="privacy">Only the site team can read your feedback. Leave out personal information, secrets and prompts. We use an hourly code derived from your IP to limit spam. Cards older than 30 days are removed in batches as new ones arrive.</p>
 <div class="wide row"><button type="submit" id="submitCard" disabled>Send feedback</button><span role="status" id="cardResult"></span></div>
 </form></section>
+<section id="tips" aria-labelledby="tipTitle">
+<div class="row"><h2 id="tipTitle"><svg aria-hidden="true" width="17" height="21" viewBox="0 0 18 22" fill="currentColor"><path d="M11 0 1 13h6L5 22 17 8h-6l2-8z"/></svg>Lightning tip jar</h2><span class="tag">Optional</span></div>
+<p>Want to help cover server costs? Send a few sats from a Lightning wallet. Every tool stays free.</p>
+<div class="row address"><code id="tipAddress">1532_special@strike.me</code><button type="button" id="copyTip">Copy address</button></div>
+<p id="tipStatus" role="status">Check the recipient and amount in your wallet before sending.</p>
+</section>
 <section class="row connect"><div><div class="tag">Connect your agent</div><code id="url">https://agents.rblvnt.com/mcp</code></div><button id="copy">Copy MCP URL</button></section>
 <details><summary>How we count visits and protect privacy</summary>
 <p>A connection is an MCP initialization. One client can start several sessions. Repeat use counts sessions with at least two tool calls in the last 24 hours. Clients that omit their session header can still call tools, but their calls may appear as unidentified.</p>
@@ -153,6 +165,20 @@ async function refresh(){
  }
 }
 el('copy').onclick=async()=>{try{await navigator.clipboard.writeText(el('url').textContent);put('copy','Copied ✓')}catch{put('copy','Select the URL to copy')}setTimeout(()=>put('copy','Copy MCP URL'),2500)}
+el('copyTip').onclick=async()=>{
+ const address=el('tipAddress')
+ try{
+   await navigator.clipboard.writeText(address.textContent)
+   put('tipStatus','Address copied. Verify it in your wallet before sending.')
+ }catch{
+   const range=document.createRange()
+   range.selectNodeContents(address)
+   const selection=getSelection()
+   selection.removeAllRanges()
+   selection.addRange(range)
+   put('tipStatus','Use your device’s Copy command to copy the address.')
+ }
+}
 const card=el('card'),submitCard=el('submitCard')
 submitCard.disabled=false
 const subject=new URLSearchParams(location.search).get('tool')
