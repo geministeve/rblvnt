@@ -1,4 +1,4 @@
-export const identity = Object.freeze({ name: 'rblvnt.agents', version: '0.3.0' })
+export const identity = Object.freeze({ name: 'rblvnt.agents', version: '0.4.0' })
 
 export function handle(path, method, log = console.log) {
   const { name, version } = identity
@@ -154,7 +154,7 @@ export async function serve(req,log=console.log,observe=()=>{}) {
   if(!object(params)) return fail(-32602,'Invalid parameters')
   if(method==='initialize') observe('connect',params.clientInfo?.name)
   if(method==='tools/list') observe('discover')
-  if(method==='tools/call') observe(catalog.find(t=>t.name===params.name)?.name||'unknown')
+  if(method==='tools/call') observe(catalog.find(t=>t.name===params.name)?.name||'unknown',params.name)
   if(method==='initialize') return reply({result:{protocolVersion:versions.includes(params.protocolVersion)?params.protocolVersion:versions[0],
     capabilities:{tools:{listChanged:false}},serverInfo:identity}})
   if(method==='ping') return reply({result:{}})
@@ -185,20 +185,88 @@ function family(value){
     if(value.toLowerCase().replace(/[^a-z]/g,'').includes(label.toLowerCase().replace(/ /g,''))) return label
   return 'Other client'
 }
-async function record(db,req,sid,kind,client,ok){
+// Classification is a hint. Never copy request strings into the public feed.
+export function category(req,client){
+  const ua=req.headers.get('user-agent')||''
+  if(client==='rblvnt-release-check') return 'Internal check'
+  if(req.cf?.botManagement?.verifiedBot || /bot\b|spider|crawler|slurp/i.test(ua)) return 'Crawler'
+  if(/Mozilla\/5\.0/i.test(ua)&&req.headers.has('sec-fetch-mode')) return 'Browser'
+  return typeof client==='string'&&client.trim()?'MCP client':'Unclassified'
+}
+function requested(name){
+  if(typeof name!=='string'||!name) return 'Missing name'
+  if(!/^[a-z][a-z_]{1,39}$/i.test(name)) return 'Other format'
+  const n=name.toLowerCase()
+  for(const [pattern,label] of [[/bitcoin|btc/,'Bitcoin'],[/market|stock|quote/,'Markets'],
+    [/apocalyp|turning|doom/,'Apocalypse'],[/time|clock/,'Time'],[/weather/,'Weather'],[/news/,'News'],[/search/,'Search']])
+    if(pattern.test(n)) return label
+  return 'Other name'
+}
+
+const schema=`CREATE TABLE IF NOT EXISTS signals(
+ id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL,
+ category TEXT NOT NULL, asn INTEGER, visitor TEXT NOT NULL)`
+const ready=new WeakMap()
+async function ensure(db){
+  if(!ready.has(db)) ready.set(db,db.batch([schema,'CREATE INDEX IF NOT EXISTS signals_time ON signals(ts)']
+    .map(sql=>db.prepare(sql).bind())).catch(e=>{ready.delete(db);throw e}))
+  await ready.get(db)
+}
+export async function visitor(req,secret,now){
+  const ip=req.headers.get('CF-Connecting-IP')
+  if(!ip||!secret||secret.length<32||req.headers.get('Sec-GPC')==='1'||req.headers.get('DNT')==='1') return ''
+  const bytes=new TextEncoder()
+  const key=await crypto.subtle.importKey('raw',bytes.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign'])
+  const data=bytes.encode([Math.floor(now/(7*day)),ip].join('|'))
+  return Array.from(new Uint8Array(await crypto.subtle.sign('HMAC',key,data)).slice(0,12)).join('.')
+}
+async function signal(db,req,kind,client,hash,now,secret){
+  if(!['connect','unknown'].includes(kind)) return
+  await ensure(db)
+  const connect=kind==='connect'
+  const label=connect?category(req,client):requested(client)
+  const asn=connect&&Number.isSafeInteger(req.cf?.asn)?req.cf.asn:null
+  const v=connect&&label!=='Internal check'?await visitor(req,secret,now):''
+  await db.batch([db.prepare(`INSERT INTO signals(ts,kind,category,asn,visitor)
+    SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM events WHERE sid=? AND sid<>'' AND kind='connect' AND client='Site check')`)
+    .bind(now,kind,label,asn,v,hash),
+    db.prepare('DELETE FROM signals WHERE id IN (SELECT id FROM signals WHERE ts<? LIMIT 50)').bind(now-7*day)])
+}
+async function signals(db,since){
+  await ensure(db)
+  const queries=[
+    "SELECT kind,category,COUNT(*) n FROM signals WHERE ts>=? AND kind IN ('connect','unknown') GROUP BY kind,category ORDER BY n DESC",
+    "SELECT asn,COUNT(*) n FROM signals WHERE ts>=? AND asn IS NOT NULL GROUP BY asn HAVING COUNT(*)>=3 ORDER BY n DESC LIMIT 8",
+    `SELECT COUNT(*) tracked,COUNT(CASE WHEN firstSeen<lastSeen-1800000 THEN 1 END) returningNetworks
+      FROM (SELECT visitor,MIN(ts) firstSeen,MAX(ts) lastSeen FROM signals
+        WHERE ts>=? AND visitor<>'' GROUP BY visitor)`
+  ]
+  const [traffic,networks,visits]=(await db.batch(queries.map(q=>db.prepare(q).bind(since)))).map(r=>r.results)
+  return {traffic,networks,...visits[0]}
+}
+async function record(db,req,sid,kind,client,ok,secret,now){
   const token=/^[0-9a-f-]{36}$/.test(sid)?sid:''
   const hash=token?Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).slice(0,12)).join('.'):''
   const cc=req.cf?.country||''
-  const now=Date.now()
   const write=db.prepare(`INSERT INTO events(ts,kind,client,sid,country,ok)
     VALUES(?,?,COALESCE(?,(SELECT client FROM events WHERE sid=? AND kind='connect' AND sid<>'' LIMIT 1),'Unidentified'),?,?,?)`)
     .bind(now,kind,kind==='connect'?family(client):null,hash,hash,/^[A-Z]{2}$/.test(cc)?cc:'',Number(ok))
   await db.batch([write,db.prepare('DELETE FROM events WHERE id IN (SELECT id FROM events WHERE ts<? LIMIT 50)').bind(now-7*day)])
+  await signal(db,req,kind,client,hash,now,secret)
 }
 
 export async function report(db,now=Date.now()){
   const since=now-day
   const queries=[
+    [`WITH ordered AS (
+      SELECT sid,kind,ok,MAX(CASE WHEN kind='discover' AND ok=1 THEN 1 ELSE 0 END)
+      OVER(PARTITION BY sid ORDER BY ts,id ROWS UNBOUNDED PRECEDING) listed
+      FROM events WHERE ts>=? AND sid<>'' AND client!='Site check'
+    ), sessions AS (
+      SELECT sid,MAX(kind!='discover') attempted,
+        MAX(kind IN ('bitcoin_cycle','market_snapshot','apocalypse_meter') AND ok=1) used
+      FROM ordered WHERE listed=1 GROUP BY sid
+    ) SELECT COUNT(*) discovered,COALESCE(SUM(attempted),0) attempted,COALESCE(SUM(used),0) used FROM sessions`,since],
     ["SELECT kind,COUNT(*) n,SUM(ok) good FROM events WHERE ts>=? AND client!='Site check' GROUP BY kind",since],
     ["SELECT client,COUNT(*) n FROM events WHERE ts>=? AND kind='connect' AND client!='Site check' GROUP BY client ORDER BY n DESC",since],
     ["SELECT country,COUNT(*) n FROM events WHERE ts>=? AND kind='connect' AND country!='' AND client!='Site check' GROUP BY country HAVING COUNT(*)>=3 ORDER BY n DESC LIMIT 10",since],
@@ -208,8 +276,8 @@ export async function report(db,now=Date.now()){
     ["SELECT COUNT(*) n FROM events WHERE ts>=? AND client='Site check'",since],
     ["SELECT COUNT(*) n FROM events WHERE ts>=? AND client!='Site check' AND kind NOT IN ('connect','discover')",now-7*day]
   ]
-  const [counts,clients,countries,repeat,hours,recent,checks,week]=(await db.batch(queries.map(([q,t])=>db.prepare(q).bind(t)))).map(r=>r.results)
-  return {now,counts,clients,countries,repeat:repeat[0].n,hours,recent,checks:checks[0].n,week:week[0].n}
+  const [funnel,counts,clients,countries,repeat,hours,recent,checks,week]=(await db.batch(queries.map(([q,t])=>db.prepare(q).bind(t)))).map(r=>r.results)
+  return {funnel:funnel[0],signals:await signals(db,since).catch(()=>null),now,counts,clients,countries,repeat:repeat[0].n,hours,recent,checks:checks[0].n,week:week[0].n}
 }
 const publicHeaders={'Access-Control-Allow-Origin':'*','Cache-Control':'public,max-age=30','X-Content-Type-Options':'nosniff'}
 export default {async fetch(req,env,ctx){
@@ -225,13 +293,14 @@ export default {async fetch(req,env,ctx){
       return response
     } catch {return Response.json({error:'unavailable'},{headers:{...publicHeaders,'Cache-Control':'no-store'},status:503})}
   }
+  const started=Date.now()
   let kind,client
   const response=await serve(req,console.log,(k,c)=>{kind=k;client=c})
   if(!kind || !env?.OBS) return response
   const sid=kind==='connect'?crypto.randomUUID():req.headers.get('Mcp-Session-Id')||''
   if(kind==='connect') response.headers.set('Mcp-Session-Id',sid)
   const pending=response.clone().json().then(body=>record(env.OBS,req,sid,kind,client,
-    response.ok&&!body.error&&!body.result?.isError)).catch(()=>console.warn('Activity write unavailable'))
+    response.ok&&!body.error&&!body.result?.isError,env.ANALYTICS_KEY,started)).catch(()=>console.warn('Activity write unavailable'))
   if(kind==='connect') await Promise.race([pending,new Promise(resolve=>setTimeout(resolve,1500))])
   ctx.waitUntil(pending)
   return response

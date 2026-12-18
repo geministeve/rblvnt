@@ -16,3 +16,14 @@ Tool logs include only the tool name, success and elapsed milliseconds. No durab
 
 ## 0.3.0 Observatory
 Bind OBS to the dedicated D1 database initialized with schema.sql. GET /activity returns aggregate activity and the latest 12 events rounded to the minute. Use the primary Worker origin. The public page is /observatory/ on the main branch. Counts exclude sessions self-labeled rblvnt-release-check. The MCP session header is optional. A random ID is issued on initialization, and only its hash is stored. This is attribution, never authentication. No raw client strings, IPs, session tokens, request arguments or user content are written to D1. Connection counts are not distinct people. Country counts use edge locations of callers with at least three connections from that country. Data is limited to the last seven days, with physical cleanup in batches on new writes. Activity writes are best effort. If D1 is unavailable the dashboard reports failure and tools remain usable.
+
+
+## 0.4.0 Discovery and traffic
+
+/activity adds funnel.discovered, attempted and used. Each linked session counts once within the last day. Only attempts following discovery qualify. Success requires a known data tool. Missing session IDs are excluded. Conversion measures observed order, so concurrent requests may be ambiguous.
+
+The optional signals table and time index initialize on demand. Its failure leaves the core report available. Traffic labels are hints from MCP initialization, not identities. Browser headers cannot establish a human operator. ASN totals require three observations. Unknown requests keep only a predefined category. Internal checks retain their previous exclusion.
+
+Address matching defaults off. To enable it, configure ANALYTICS_KEY as a Worker secret with at least 32 random characters after publishing the privacy notice. GPC and DNT opt out. A rotating seven-day HMAC window bounds linkage. A return means two initializations over 30 minutes apart in the last day from the same address within one window. Proxies, shared networks and dynamic addresses distort results. Signal rows expire from reports and are removed in batches on writes after seven days. The public feed exposes only aggregates for these signals.
+
+Release the standalone worker.js with the existing OBS binding. Verify /healthz, /activity and all MCP tools. Rollback needs no schema changes.
