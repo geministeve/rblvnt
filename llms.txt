@@ -3,6 +3,7 @@
 > Public, read-only Model Context Protocol tools for Bitcoin cycle indicators, US markets and historical cycle models. No login or API key. Use Streamable HTTP at https://agents.rblvnt.com/mcp.
 
 ## Connect
+- [AI catalog](https://rblvnt.com/.well-known/ai-catalog.json) and [MCP server card](https://agents.rblvnt.com/mcp/server-card) for discovery.
 - [Setup and example prompts](https://rblvnt.com/agents/): Claude Code, Codex and VS Code.
 - [Live tool definitions](https://agents.rblvnt.com/): JSON catalog with input schemas.
 - [Registry metadata](https://rblvnt.com/server.json): Remote MCP server descriptor.

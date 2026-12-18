@@ -3,7 +3,7 @@
   "name": "com.rblvnt/agents",
   "title": "rblvnt. Agents",
   "description": "Bitcoin cycle, US markets and historical models with optional feedback and Lightning tip information.",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "websiteUrl": "https://rblvnt.com/agents/",
   "repository": {"url":"https://github.com/rebelventures/rblvnt","source":"github"},
   "remotes": [{"type":"streamable-http","url":"https://agents.rblvnt.com/mcp"}]
