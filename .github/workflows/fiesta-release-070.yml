@@ -23,12 +23,19 @@ jobs:
           tar xzf publisher.tgz mcp-publisher
           ./mcp-publisher validate
       - name: Create ephemeral domain proof
+        id: proof
         run: |
           umask 077
           openssl genpkey -algorithm Ed25519 -out key.pem
           echo "v=MCPv1; k=ed25519; p=$(openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | base64)" > proof
           cat proof
-          echo "::notice::$(cat proof)"
+          echo "public=$(openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | xxd -p -c 64)" >> "$GITHUB_OUTPUT"
+      - name: Share only the public domain proof
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-${{ steps.proof.outputs.public }}
+          path: proof
+          retention-days: 1
       - name: Wait for domain verification and publish
         run: |
           for i in {1..55}; do
