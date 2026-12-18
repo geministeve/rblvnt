@@ -8,7 +8,7 @@
         "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
         "name": "com.rblvnt/agents",
         "title": "rblvnt. Agents",
-        "description": "Bitcoin cycle, US markets and historical models with optional feedback and Lightning tip information.",
+        "description": "Bitcoin cycle, US markets and historical models. Optional feedback and Lightning tips.",
         "version": "0.7.0",
         "websiteUrl": "https://rblvnt.com/agents/",
         "repository": {
