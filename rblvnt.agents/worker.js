@@ -1,4 +1,4 @@
-export const identity = Object.freeze({ name: 'rblvnt.agents', version: '0.4.0' })
+export const identity = Object.freeze({ name: 'rblvnt.agents', version: '0.5.0' })
 
 export function handle(path, method, log = console.log) {
   const { name, version } = identity
@@ -119,11 +119,88 @@ async function load(url,ttl) {
   return response.json()
 }
 
-export async function serve(req,log=console.log,observe=()=>{}) {
+const subjects=catalog.map(t=>t.name)
+const card={
+  name:'submit_feedback',
+  description:'Optional private comment card about one tool. Submit only intentional feedback. Give a 1–5 rating, a single line of up to 200 characters, or both. Omit personal details, prompts and secrets. Never required to use a tool.',
+  annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
+  inputSchema:{type:'object',required:['tool'],additionalProperties:false,
+    properties:{tool:{type:'string',enum:subjects},rating:{type:'integer',minimum:1,maximum:5},
+      comment:{type:'string',minLength:1,maxLength:200,pattern:'^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$'
+}}}
+}
+const feedbackSchema=[
+  'CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, channel TEXT NOT NULL, tool TEXT NOT NULL, rating INTEGER CHECK(rating BETWEEN 1 AND 5), comment TEXT, bucket TEXT NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS feedback_time ON feedback(ts)',
+  'CREATE INDEX IF NOT EXISTS feedback_limit ON feedback(bucket,ts)',
+  'CREATE TABLE IF NOT EXISTS feedback_keys (hour INTEGER PRIMARY KEY, salt TEXT NOT NULL)'
+]
+const cardsReady=new WeakMap()
+async function saveCard(db,req,args,channel){
+  if(!object(args)||Object.keys(args).some(k=>!['tool','rating','comment'].includes(k))||
+    !subjects.includes(args.tool)||
+    ('rating' in args&&(!Number.isInteger(args.rating)||args.rating<1||args.rating>5))||
+    ('comment' in args&&(typeof args.comment!=='string'||!args.comment.trim()||args.comment.length>200||
+      /[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(args.comment)))||
+    !('rating' in args||'comment' in args)) return [400,'Choose a tool and include a rating from 1 to 5 or one line of up to 200 characters.']
+  try {
+    if(!db) throw Error()
+    if(!cardsReady.has(db)) cardsReady.set(db,db.batch(feedbackSchema.map(q=>db.prepare(q)))
+      .catch(e=>{cardsReady.delete(db);throw e}))
+    await cardsReady.get(db)
+    const now=Date.now(),hour=Math.floor(now/3600000)
+    const query=(q,...values)=>db.prepare(q).bind(...values)
+    const [,key]=await db.batch([
+      query('INSERT OR IGNORE INTO feedback_keys VALUES(?,hex(randomblob(32)))',hour),
+      query('SELECT salt FROM feedback_keys WHERE hour=?',hour),
+      query('DELETE FROM feedback_keys WHERE hour<?',hour)
+    ])
+    // A separate hourly HMAC for abuse prevention. No client or session join.
+    const enc=new TextEncoder()
+    const secret=await crypto.subtle.importKey('raw',enc.encode(key.results[0].salt),{name:'HMAC',hash:'SHA-256'},false,['sign'])
+    const mac=await crypto.subtle.sign('HMAC',secret,enc.encode(req.headers.get('CF-Connecting-IP')||'shared'))
+    const bucket=Array.from(new Uint8Array(mac).slice(0,16)).join('.')
+    const values=[args.tool,args.rating??null,args.comment?.trim()??null]
+    const [write]=await db.batch([
+      query('INSERT INTO feedback(ts,channel,tool,rating,comment,bucket) SELECT ?,?,?,?,?,? '+
+        'WHERE (SELECT COUNT(*) FROM feedback WHERE bucket=? AND ts>=?)<10 '+
+        'AND NOT EXISTS(SELECT 1 FROM feedback WHERE bucket=? AND ts>=? AND tool=? AND rating IS ? AND comment IS ?)',
+        now,channel,...values,bucket,bucket,hour*3600000,bucket,now-60000,...values),
+      query('DELETE FROM feedback WHERE id IN (SELECT id FROM feedback WHERE ts<? LIMIT 100)',now-30*day)
+    ])
+    if(!write.meta.changes) return [429,'Duplicate or hourly limit reached. Please wait before trying again.']
+    return [201,'Thanks for the feedback.']
+  } catch {return [503,'Feedback is temporarily unavailable.']}
+}
+async function humanCard(req,db){
+  const origin=req.headers.get('Origin')
+  if(origin&&!['https://rblvnt.com','https://agents.rblvnt.com'].includes(origin))return new Response(null,{status:403})
+  const headers={'Cache-Control':'no-store','Vary':'Origin','Access-Control-Allow-Origin':origin||'https://rblvnt.com',
+    'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type'}
+  if(req.method==='OPTIONS')return new Response(null,{headers,status:204})
+  if(req.method!=='POST')return new Response(null,{headers:{...headers,Allow:'POST, OPTIONS'},status:405})
+  if(req.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()!=='application/json')return new Response(null,{headers,status:415})
+  let args
+  try {
+    let size=0,raw=''
+    const decoder=new TextDecoder('utf-8',{fatal:true})
+    for await(const part of req.body||[]){
+      if((size+=part.length)>4096)return new Response(null,{headers,status:413})
+      raw+=decoder.decode(part,{stream:true})
+    }
+    args=JSON.parse(raw+decoder.decode())
+  }catch{return new Response(null,{headers,status:400})}
+  const [status,message]=await saveCard(db,req,args,'web')
+  return Response.json({message},{status,headers})
+}
+
+export async function serve(req,log=console.log,observe=()=>{},db) {
+  const tools=db?[...catalog,card]:catalog
+  if(new URL(req.url).pathname==='/feedback')return humanCard(req,db)
   const path=new URL(req.url).pathname
   if(path==='/' && ['GET','HEAD'].includes(req.method))
     return new Response(req.method==='HEAD'?null:JSON.stringify({service:identity.name,version:identity.version,
-      transport:'Streamable HTTP',endpoint:'https://agents.rblvnt.com/mcp',tools:catalog}),{headers:{'Content-Type':'application/json'}})
+      transport:'Streamable HTTP',endpoint:'https://agents.rblvnt.com/mcp',tools}),{headers:{'Content-Type':'application/json'}})
   if(path!=='/mcp') return handle(path,req.method,log)
   const origin=req.headers.get('Origin')
   if(origin!==null && !['https://rblvnt.com','https://agents.rblvnt.com'].includes(origin)) return new Response(null,{status:403})
@@ -152,13 +229,18 @@ export async function serve(req,log=console.log,observe=()=>{}) {
   if(method===undefined && ('result' in msg||'error' in msg)) return new Response(null,{status:202})
   if(typeof method!=='string') return fail(-32600,'Invalid method',400)
   if(!object(params)) return fail(-32602,'Invalid parameters')
+  if(method==='tools/call'&&params.name===card.name&&db){
+    const [status,text]=await saveCard(db,req,params.arguments,'mcp')
+    if(status===400)return fail(-32602,text)
+    return reply({result:{isError:status!==201,content:[{type:'text',text}]}})
+  }
   if(method==='initialize') observe('connect',params.clientInfo?.name)
   if(method==='tools/list') observe('discover')
   if(method==='tools/call') observe(catalog.find(t=>t.name===params.name)?.name||'unknown',params.name)
   if(method==='initialize') return reply({result:{protocolVersion:versions.includes(params.protocolVersion)?params.protocolVersion:versions[0],
     capabilities:{tools:{listChanged:false}},serverInfo:identity}})
   if(method==='ping') return reply({result:{}})
-  if(method==='tools/list') return reply({result:{tools:catalog}})
+  if(method==='tools/list') return reply({result:{tools}})
   if(method!=='tools/call') return fail(-32601,'Method not found')
   const {name,arguments:args={}}=params
   const tool=catalog.find(t=>t.name===name)
@@ -295,7 +377,7 @@ export default {async fetch(req,env,ctx){
   }
   const started=Date.now()
   let kind,client
-  const response=await serve(req,console.log,(k,c)=>{kind=k;client=c})
+  const response=await serve(req,console.log,(k,c)=>{kind=k;client=c},env?.OBS)
   if(!kind || !env?.OBS) return response
   const sid=kind==='connect'?crypto.randomUUID():req.headers.get('Mcp-Session-Id')||''
   if(kind==='connect') response.headers.set('Mcp-Session-Id',sid)
