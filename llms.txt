@@ -15,5 +15,6 @@
 - [apocalypse_meter](https://rblvnt.com/turning/): No arguments. Illustrative Fourth Turning, Tytler and Polybius assumptions. No measured threat level or forecast.
 
 ## Optional
+- [submit_feedback](https://rblvnt.com/observatory/#feedback) writes a private comment card. Only submit intentional feedback. Include tool and either rating (integer 1–5), comment (one line up to 200 characters), or both. Omit prompts and personal information.
 - [Toolbox](https://rblvnt.com/#toolbox): Human-facing tools, including the GMT watch setter, sky calendar and military equipment lookup.
 - [Sitemap](https://rblvnt.com/sitemap.xml)
