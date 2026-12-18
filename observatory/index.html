@@ -7,6 +7,16 @@ header,aside,.row,.intro,footer{display:flex;align-items:center;justify-content:
 small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin:0;letter-spacing:-.04em}h1{font-size:clamp(34px,5vw,54px);line-height:1.1}h2{font-size:19px;letter-spacing:-.025em}label,.tag,time,.mono{font:12px/1.6 ui-monospace,monospace;font-variant-numeric:tabular-nums}.tag,label{text-transform:uppercase;letter-spacing:.09em;color:var(--dim)}.tag{color:var(--hot)}.intro{padding:30px 0 22px}.status{white-space:nowrap;color:var(--mint);font:12px monospace}.status:before{content:"";display:inline-block;background:currentColor;width:7px;height:7px;border-radius:50%;margin-right:8px}.stale{color:var(--hot)}
 .grid,.stats{display:grid;gap:14px;grid-template-columns:1.65fr 1fr}.stats{grid-template-columns:repeat(4,1fr);margin:0 0 14px}section,article{padding:20px;background:#131a1f;border:1px solid var(--line);border-radius:13px;min-width:0}article strong{display:block;font-size:34px;line-height:1.3;letter-spacing:-1px;font-variant-numeric:tabular-nums}article:first-child strong{color:var(--hot)}.stack{display:grid;gap:14px;align-content:start;min-width:0}.chart{height:122px;background:repeating-linear-gradient(to top,var(--line) 0px,transparent 1px,transparent 30px);display:flex;gap:4px;align-items:end;position:relative;margin:12px 0 5px}.bar{flex:1;background:var(--hot);border-radius:3px 3px 0 0;min-height:3px}.empty{padding:30px 8px;color:var(--dim);text-align:center;font-size:14px}.chart .empty{position:absolute;inset:12px 0;pointer-events:none}.line{padding:12px 0;border-bottom:1px solid var(--line);font-size:14px}.line:last-child{border:0}.meter{background:#27333a;height:5px;margin:8px 0 14px;border-radius:6px}.meter div{height:100%;background:var(--hot);border-radius:6px}.tool{margin-top:15px}.num{font:14px monospace}.event{display:grid;grid-template-columns:1.15fr 1.4fr auto;align-items:center;gap:8px}.good{color:var(--mint)}.bad{color:#ff9b88}.right{text-align:right}time{display:block;color:var(--dim);font-size:11px}.connect{margin:14px 0;flex-wrap:wrap}.connect code{color:#e5ebef;overflow-wrap:anywhere}button{cursor:pointer;color:var(--hot);border:1px solid #795235;background:#30251c;border-radius:8px;padding:9px 14px;font-weight:600}button:hover{background:#50331d}summary{cursor:pointer;color:#ccd4d9;font-size:14px}details{margin:20px 0;max-width:82ch}details p{margin:10px 0}footer{border-top:1px solid var(--line);padding-top:15px;flex-wrap:wrap}#err{color:var(--hot)}
 @media(max-width:730px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}.grid,.stats,.stack{gap:10px}section,article{padding:14px}article strong{font-size:30px}label{font-size:10px}.intro{align-items:start;flex-direction:column;padding:22px 0 16px}.event{font-size:12px}.chart{gap:3px}.event time{font-size:10px}.connect code{font-size:12px}.row{flex-wrap:wrap}header{height:60px}}
+#feedback{margin-top:14px;scroll-margin:18px}
+#feedback form{display:grid;grid-template-columns:1fr 1fr;gap:15px;margin:16px 0 0}
+#feedback select,#feedback input{display:block;width:100%;min-width:0;background:#0b1013;color:inherit;border:1px solid #49565d;border-radius:8px;font:16px system-ui;padding:10px;margin-top:5px}
+#feedback label{display:block;min-width:0}
+#feedback .wide{grid-column:1/-1}
+#feedback button{background:var(--hot);color:#101417;flex-shrink:0}
+#feedback button:disabled{opacity:.65}
+#feedback .row{flex-wrap:wrap}
+#feedback :focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+@media(max-width:580px){#feedback form{grid-template-columns:1fr}}
 </style></head><body><main>
 <header><a href="/" class="brand">rblvnt<b>.</b></a><a href="/#toolbox">← Toolbox</a></header>
 <div class="intro"><div><div class="tag">MCP · Last 24 hours</div><h1>Agent Observatory<em>.</em></h1></div><div id="status" class="status stale" role="status">Connecting…</div></div>
@@ -23,6 +33,16 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
 <section><h2>Client software</h2><p>Self-reported at connection</p><div id="clients"></div></section>
 <section><h2>Connection origins</h2><p>Countries with 3+ connections</p><div id="countries"></div></section>
 </div></div>
+<section id="feedback">
+<div class="row"><h2>Tool feedback</h2><span class="tag">Optional</span></div>
+<p>What worked? What would you change? Send a rating, a short note or both.</p>
+<form id="card">
+<label>Tool<select name="tool" required><option value="">Choose a tool</option><option value="bitcoin_cycle">Bitcoin Cycle</option><option value="market_snapshot">Market Snapshot</option><option value="apocalypse_meter">Apocalypse Meter</option></select></label>
+<label>Rating<select name="rating"><option value="">Skip rating</option><option value="1">1 · Not useful</option><option value="2">2 · Slightly useful</option><option value="3">3 · Somewhat useful</option><option value="4">4 · Useful</option><option value="5">5 · Very useful</option></select></label>
+<label class="wide">Comment · 200 characters max<input name="comment" maxlength="200" autocomplete="off" placeholder="One thing we could improve" aria-describedby="privacy"></label>
+<p class="wide" id="privacy">Only the site team can read your feedback. Leave out personal information, secrets and prompts. We use an hourly code derived from your IP to limit spam. Cards older than 30 days are removed in batches as new ones arrive.</p>
+<div class="wide row"><button type="submit" id="submitCard" disabled>Send feedback</button><span role="status" id="cardResult"></span></div>
+</form></section>
 <section class="row connect"><div><div class="tag">Connect your agent</div><code id="url">https://agents.rblvnt.com/mcp</code></div><button id="copy">Copy MCP URL</button></section>
 <details><summary>How we count visits and protect privacy</summary>
 <p>A connection is an MCP initialization. One client can start several sessions. Repeat use counts sessions with at least two tool calls in the last 24 hours. Clients that omit their session header can still call tools, but their calls may appear as unidentified.</p>
@@ -133,5 +153,35 @@ async function refresh(){
  }
 }
 el('copy').onclick=async()=>{try{await navigator.clipboard.writeText(el('url').textContent);put('copy','Copied ✓')}catch{put('copy','Select the URL to copy')}setTimeout(()=>put('copy','Copy MCP URL'),2500)}
+const card=el('card'),submitCard=el('submitCard')
+submitCard.disabled=false
+const subject=new URLSearchParams(location.search).get('tool')
+if(['bitcoin_cycle','market_snapshot','apocalypse_meter'].includes(subject))card.elements.tool.value=subject
+card.addEventListener('input',()=>put('cardResult',''))
+card.onsubmit=async event=>{
+ event.preventDefault()
+ if(submitCard.disabled)return
+ const {tool,rating,comment}=Object.fromEntries(new FormData(card))
+ const data={tool}
+ if(rating)data.rating=Number(rating)
+ if(comment.trim())data.comment=comment.trim()
+ const result=el('cardResult')
+ result.className='bad'
+ if(!data.rating&&!data.comment){result.textContent='Add a rating or a comment first.';return}
+ submitCard.disabled=true
+ result.textContent='Sending…'
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000)
+ try{
+   const r=await fetch(new URL('/feedback',feeds[1]),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),credentials:'omit',referrerPolicy:'no-referrer',signal:controller.signal})
+   if(r.status===201){
+     result.className='good'
+     result.textContent='Thanks! Your feedback was received.'
+     if(JSON.stringify(Object.fromEntries(new FormData(card)))===JSON.stringify({tool,rating,comment}))card.reset()
+   }else if(r.status===429)result.textContent='Duplicate or hourly limit reached. Try again later.'
+   else if(r.status===400)result.textContent='Check your rating and use one line for your comment.'
+   else throw Error()
+ }catch{result.textContent='Could not confirm delivery. Your entry is still here.'}
+ finally{clearTimeout(timeout);submitCard.disabled=false}
+}
 refresh();document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})
 </script></body></html>
