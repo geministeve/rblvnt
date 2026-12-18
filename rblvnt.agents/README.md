@@ -43,3 +43,25 @@ Treat all comments as untrusted text. Tables initialize on demand. Feedback uses
 ## 0.6.0 Optional Lightning tips
 
 The read-only get_tip_info tool accepts no arguments. GET /tips returns the same public Lightning address. These paths never request invoices, contact a wallet or transfer funds. They do not count as product calls, conversions or receipts. The three data tools remain free. Update the address on both the Worker and Observatory when changing recipients.
+
+## Private cost recovery
+
+Run recovery.sql once in the Observatory D1 console. It contains no financial records. The Worker exposes no ledger endpoints. Review with:
+
+    SELECT * FROM recovery_monthly ORDER BY month DESC;
+
+Use UTC cash dates, integer US cents and net sats. Enter only verified, attributable receipts and project expenses. Use unique opaque references. Never put real entries, payment hashes, invoices or personal data in GitHub. A lookup or address copy has no financial value. A shared wallet may receive unrelated payments.
+
+Bind these templates privately or replace the placeholders in the authenticated D1 console:
+
+    INSERT INTO recovery_entries(ref,entry_day,kind,usd_cents) VALUES(?1,?2,'cost',?3);
+    INSERT INTO recovery_entries(ref,entry_day,kind,sats,usd_cents) VALUES(?1,?2,'tip',?3,?4);
+
+Use the settled USD equivalent at receipt time. Leave an unknown valuation NULL. After independently reconciling each side through a UTC date, including verified zero totals, record its review. Replace only review rows using their generated references:
+
+    INSERT OR REPLACE INTO recovery_entries(ref,entry_day,kind)
+    SELECT 'review-cost-'||substr(?1,1,7),?1,'cost_review';
+    INSERT OR REPLACE INTO recovery_entries(ref,entry_day,kind)
+    SELECT 'review-tip-'||substr(?1,1,7),?1,'tip_review';
+
+Insertions invalidate the corresponding review. Before editing or removing existing entries, remove both review rows for the affected months and reconcile again afterward. The monthly view reports net cents and percentage only through matching review dates. Recovery is settled tip cents divided by costs, times 100. Zero costs leave that percentage undefined. This is a manual reconciliation ledger. No wallet access or automatic billing import is configured.
