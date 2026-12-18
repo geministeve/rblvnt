@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "at": "2026-12-18T19:20:48.960Z",
+  "feeds": 6,
+  "total": 6,
+  "evidence": [
+    {
+      "side": "counter",
+      "signal": "Cross-party action",
+      "reason": "Lawmakers working across party lines can still reach decisions.",
+      "title": "US Senate passes farm bill, sending bipartisan legislation to Trump's desk",
+      "publisher": "Reuters on MSN",
+      "url": "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jSFSl",
+      "published": "2026-12-18T10:25:48.000Z"
+    },
+    {
+      "side": "support",
+      "signal": "Threats to public officials",
+      "reason": "Intimidation can interfere with independent public decisions.",
+      "title": "Ilhan Omar Claims Milwaukee Mosque Gunman Sent Her Death Threats and Urges 'Protections' for Muslim Americans",
+      "publisher": "International Business Times UK",
+      "url": "https://www.ibtimes.co.uk/ilhan-omar-milwaukee-mosque-shooting-threats-1839599",
+      "published": "2026-12-18T07:18:00.000Z"
+    },
+    {
+      "side": "counter",
+      "signal": "Funding secured",
+      "reason": "A funding deal shows institutions can still resolve a standoff.",
+      "title": "US Congress averts government shutdown; House passes Farm Bill",
+      "publisher": "SeafoodSource",
+      "url": "https://www.seafoodsource.com/news/us-congress-averts-government-shutdown-house-passes-farm-bill",
+      "published": "2026-12-14T11:19:00.000Z"
+    },
+    {
+      "side": "support",
+      "signal": "Funding pressure",
+      "reason": "An unresolved funding deadline or impasse puts pressure on routine government operations.",
+      "title": "Congress approves 3-month funding patch, ending shutdown threat",
+      "publisher": "Politico on MSN",
+      "url": "https://www.msn.com/en-us/news/other/congress-approves-3-month-funding-patch-ending-shutdown-threat/ar-AA2jnCYh",
+      "published": "2026-12-11T17:57:49.000Z"
+    }
+  ],
+  "change": null,
+  "history": [
+    {
+      "at": "2026-12-18T19:20:48.960Z",
+      "support": 2,
+      "counter": 2,
+      "signals": [
+        "Cross-party action",
+        "Funding pressure",
+        "Funding secured",
+        "Threats to public officials"
+      ],
+      "feeds": 6
+    }
+  ]
+}
