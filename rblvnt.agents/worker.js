@@ -1,4 +1,4 @@
-export const identity = Object.freeze({ name: 'rblvnt.agents', version: '0.1.0' })
+export const identity = Object.freeze({ name: 'rblvnt.agents', version: '0.2.0' })
 
 export function handle(path, method, log = console.log) {
   const { name, version } = identity
@@ -23,8 +23,154 @@ export function handle(path, method, log = console.log) {
   })
 }
 
-export default {
-  fetch(request) {
-    return handle(new URL(request.url).pathname, request.method)
+const endpoint = 'https://bitview.space/api/series/bulk?series=date,price,nupl,mvrv_z,lth_sopr_24h,age_6m_to_9m_realized_cap,age_9m_to_1y_realized_cap,age_1y_to_18m_realized_cap,age_18m_to_2y_realized_cap,age_2y_to_3y_realized_cap,age_1d_to_1w_realized_cap,age_1w_to_1m_realized_cap,age_1m_to_2m_realized_cap,age_2m_to_3m_realized_cap&index=day1&start=-720';
+const day = 86400000;
+const iso = t => new Date(t).toISOString().slice(0,10);
+function calculate(series) {
+  if (!Array.isArray(series) || series.length!==14 || series.some(s=>s.start!==series[0].start || s.index!=='day1'|| !Array.isArray(s.data)||s.data.length!==series[0].data.length)) throw Error('Mismatched series');
+  const [dates,prices,nupl,zscore,sopr,...bands]=series.map(s=>s.data);
+  const end=dates.findLastIndex(d=>d<iso(Date.now()));
+  const date=dates[end];
+  const stamp=Date.parse(date);
+  if(end<530 || !Number.isFinite(stamp) || date!==iso(stamp)) throw Error('Incomplete history');
+  for(let i=end-530;i<=end;i++){
+    if(dates[i]!==iso(stamp-(end-i)*day) || !Number.isFinite(prices[i]) || prices[i]<=0) throw Error('Missing daily price');
+  }
+  const caps=bands.map(a=>a[end]);
+  const spent=sopr.slice(end-29,end+1);
+  if(![nupl[end],zscore[end],...spent,...caps].every(Number.isFinite)||caps.some(n=>n<=0)||spent.some(n=>n<=0)) throw Error('Missing on-chain data');
+  const sum=a=>a.reduce((x,y)=>x+y,0);
+  const ratio=sum(caps.slice(0,5))/sum(caps.slice(5));
+  const prev=bands.map(a=>a[end-1]);
+  const prevRatio=prev.every(v=>Number.isFinite(v)&&v>0)?sum(prev.slice(0,5))/sum(prev.slice(5)):null;
+  const prior={price:prices[end-1],signals:[nupl[end-1],zscore[end-1],prevRatio,sopr[end-1]]};
+  const history=[];
+  for(let i=end-180;i<=end;i++){
+    const avg=n=>sum(prices.slice(i-n+1,i+1))/n;
+    const fast=avg(111),slow=2*avg(350);
+    history.push({date:dates[i],fast,slow,gap:fast/slow-1});
+  }
+  return {date,prior,price:prices[end],n:nupl[end],z:zscore[end],r:ratio,s:spent.at(-1),dip:spent.slice(0,-1).some(v=>v<1),history};
+}
+
+// Keep phase thresholds aligned with /bitcoin/cycle.js.
+function bitcoin(series) {
+  const {date,price,n,z,r,s,dip,history,prior}=calculate(series)
+  const {fast,slow,gap}=history.at(-1);
+  const crossed=gap>0 && history.at(-2).gap<=0;
+  const warnings=Number(n>.75)+Number(z>=6)+Number(gap>0);
+  const recovery=n>=0&&n<=.5&&z<=2&&r>=4.5&&s>1&&dip;
+  const low=n<0&&z<=2;
+  const phase=warnings>=2?3:low?0:recovery?1:n>=.5&&z>2?2:-1;
+  return {
+    source:endpoint, page:'https://rblvnt.com/bitcoin/', utcClose:date,
+    behindLatestClose:date!==iso(Date.now()-day),
+    usd:price, changeUsd:price-prior.price, changePercent:100*(price/prior.price-1),
+    nupl:n, mvrvZ:z, lthSopr24h:s, realizedCapRatio6m3yOver1d3m:r,
+    piCycle:{ma111:fast,doubleMa350:slow,gapPercent:100*gap,crossedAbove:crossed},
+    phase:['Accumulation','Early recovery','Expansion','Peak risk'][phase]||'Mixed signals',
+    peakWarnings:warnings,
+    interpretation:[
+      'Negative NUPL with MVRV Z at or below 2.',
+      'Modest valuation, ratio at least 4.5 and long-term spending back in profit after a loss day.',
+      'NUPL at least 0.5 and MVRV Z above 2 with fewer than two peak warnings.',
+      'At least two of NUPL above 0.75, MVRV Z at least 6 or Pi gap positive.'
+    ][phase]||'No phase rule matched.',
+    caveat:'Illustrative daily classification. The age-band ratio is a custom measure, not standard RHODL.'
   }
 }
+
+const markets='https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/markets?mode='
+function snapshot(data,mode) {
+  const expected=mode==='cash100'?['^DJI','^GSPC','^NDX']:['YM=F','ES=F','NQ=F']
+  if(data.mode!==mode) throw Error()
+  const quotes=expected.map(symbol=>{
+    const q=data.quotes.find(item=>item.symbol===symbol)
+    if(!q || ![q.at,q.price,q.previous,q.change,q.percent].every(Number.isFinite) || q.price<=0) throw Error()
+    return {symbol,price:q.price,previous:q.previous,change:q.change,percent:q.percent,
+      asOf:new Date(q.at).toISOString(),olderThan15Minutes:Date.now()-q.at>900000}
+  })
+  return {quotes,mode,source:markets+mode,provider:'Yahoo Finance',page:'https://rblvnt.com/terminal/',
+    caveat:'May be delayed or reflect a prior session. Check each timestamp.'}
+}
+
+function meter() {
+  const now=Date.now(), start=Date.UTC(2008,0), end=Date.UTC(2033,0)
+  return {source:'https://rblvnt.com/turning/',asOf:iso(now),
+    fourthTurning:{stage:'Crisis',startYear:2008,assumedEndYear:2033,
+      windowElapsedPercent:Math.round(100*Math.min(1,Math.max(0,(now-start)/(end-start))))},
+    tytler:'Late Apathy toward Dependency',polybius:'Late Democracy toward Mob Rule',
+    caveat:'Illustrative site defaults. Only elapsed time is calculated. Civic positions are subjective, not measured risks or predictions.'}
+}
+
+const catalog=[
+  ['bitcoin_cycle','Latest completed UTC Bitcoin close, change, valuation, spending, Pi Cycle and phase rules.'],
+  ['market_snapshot','Dow, S&P 500 and Nasdaq-100 quotes with changes and timestamps. Defaults to cash indices. Select futures for US index futures.'],
+  ['apocalypse_meter','Explain the illustrative Fourth Turning, Tytler and Polybius dial defaults. Not a live threat assessment.']
+].map(([name,description])=>({name,description,annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:name!=='apocalypse_meter'},
+  inputSchema:{type:'object',additionalProperties:false,properties:name==='market_snapshot'?
+    {market:{type:'string',enum:['cash','futures'],default:'cash'}}:{}}}))
+
+const versions=['2025-11-25','2025-06-18','2025-03-26']
+const object=x=>x!==null && typeof x==='object' && !Array.isArray(x)
+async function load(url,ttl) {
+  const response=await fetch(url,{signal:AbortSignal.timeout(12000),cf:{cacheEverything:true,cacheTtl:ttl}})
+  if(!response.ok) throw Error()
+  return response.json()
+}
+
+export async function serve(req,log=console.log) {
+  const path=new URL(req.url).pathname
+  if(path==='/' && ['GET','HEAD'].includes(req.method))
+    return new Response(req.method==='HEAD'?null:JSON.stringify({service:identity.name,version:identity.version,
+      transport:'Streamable HTTP',endpoint:'https://agents.rblvnt.com/mcp',tools:catalog}),{headers:{'Content-Type':'application/json'}})
+  if(path!=='/mcp') return handle(path,req.method,log)
+  const origin=req.headers.get('Origin')
+  if(origin!==null && !['https://rblvnt.com','https://agents.rblvnt.com'].includes(origin)) return new Response(null,{status:403})
+  if(req.method!=='POST') return new Response(null,{status:405,headers:{Allow:'POST'}})
+  const protocol=req.headers.get('MCP-Protocol-Version')
+  if(protocol!==null && !versions.includes(protocol)) return new Response(null,{status:400})
+  if(req.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()!=='application/json') return new Response(null,{status:415})
+  let id=null, msg
+  const reply=(body,status=200)=>Response.json({jsonrpc:'2.0',id,...body},{status,headers:{'Cache-Control':'no-store'}})
+  const fail=(code,message,status)=>reply({error:{code,message}},status)
+  try {
+    let size=0,raw=''
+    const decoder=new TextDecoder()
+    for await(const chunk of req.body||[]) {
+      size+=chunk.length
+      if(size>16384) return new Response(null,{status:413})
+      raw+=decoder.decode(chunk,{stream:true})
+    }
+    msg=JSON.parse(raw+decoder.decode())
+  } catch {return fail(-32700,'Parse error',400)}
+  if(!object(msg)||msg.jsonrpc!=='2.0') return fail(-32600,'Invalid request',400)
+  const {method,params={}}=msg
+  if(!('id' in msg)&&typeof method==='string') return new Response(null,{status:202})
+  if(!(typeof msg.id==='string'||Number.isSafeInteger(msg.id))) return fail(-32600,'Invalid id',400)
+  id=msg.id
+  if(method===undefined && ('result' in msg||'error' in msg)) return new Response(null,{status:202})
+  if(typeof method!=='string') return fail(-32600,'Invalid method',400)
+  if(!object(params)) return fail(-32602,'Invalid parameters')
+  if(method==='initialize') return reply({result:{protocolVersion:versions.includes(params.protocolVersion)?params.protocolVersion:versions[0],
+    capabilities:{tools:{listChanged:false}},serverInfo:identity}})
+  if(method==='ping') return reply({result:{}})
+  if(method==='tools/list') return reply({result:{tools:catalog}})
+  if(method!=='tools/call') return fail(-32601,'Method not found')
+  const {name,arguments:args={}}=params
+  const tool=catalog.find(t=>t.name===name)
+  if(!tool || !object(args) || Object.keys(args).some(k=>k!=='market'||!tool.inputSchema.properties.market?.enum.includes(args[k])))
+    return fail(-32602,'Unknown tool or invalid arguments')
+  const mode=args.market==='futures'?'futures':'cash100'
+  const start=Date.now()
+  try {
+    const data=name==='bitcoin_cycle'?bitcoin(await load(endpoint,900)):
+      name==='market_snapshot'?snapshot(await load(markets+mode,60),mode):meter()
+    log(JSON.stringify({tool:name,ok:true,ms:Date.now()-start}))
+    return reply({result:{structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]}})
+  } catch {
+    log(JSON.stringify({tool:name,ok:false,ms:Date.now()-start}))
+    return reply({result:{isError:true,content:[{type:'text',text:'Source unavailable or incomplete. Retry later.'}]}})
+  }
+}
+export default {fetch(request){return serve(request)}}

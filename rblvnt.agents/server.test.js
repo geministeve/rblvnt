@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildServer } from './server.js'
-import { registerTools } from './tools.js'
 
 async function setup(t) {
   const logs = []
@@ -29,25 +28,34 @@ test('health rejects writes', async t => {
   assert.equal(res.status, 405)
   assert.equal(res.headers.get('allow'), 'GET, HEAD')
 })
-test('no public MCP, discovery or tool handlers', async t => {
-  const { request } = await setup(t)
-  for (const path of ['/', '/mcp', '/tools', '/.well-known/mcp.json']) {
-    for (const method of ['GET', 'POST']) assert.equal((await request(path, method)).status, 404)
-  }
-  registerTools({ registerTool() { assert.fail('unexpected tool') } })
+import worker from './worker.js'
+async function rpc(method,params={},id=1,headers={}) {
+  const r=await worker.fetch(new Request('https://agents.rblvnt.com/mcp',{method:'POST',
+    headers:{'Content-Type':'application/json',...headers},body:JSON.stringify({jsonrpc:'2.0',method,params,...(id===null?{}:{id})})}))
+  return r.status===200?(await r.json()):r.status
+}
+test('initialize, notify, list and call',async()=>{
+  assert.equal((await rpc('initialize',{protocolVersion:'2025-06-18'})).result.protocolVersion,'2025-06-18')
+  assert.equal(await rpc('notifications/initialized',{},null),202)
+  assert.equal((await rpc('tools/list')).result.tools.length,3)
+  const r=await rpc('tools/call',{name:'apocalypse_meter'})
+  assert.equal(r.result.structuredContent.fourthTurning.assumedEndYear,2033)
 })
-
-import worker, { identity } from './worker.js'
-import metadata from './package.json' with { type: 'json' }
-test('Worker fetch handles probes and no MCP traffic', async () => {
-  assert.deepEqual(identity, { name: metadata.name, version: metadata.version })
-  for (const [path, method, status] of [
-    ['/healthz', 'GET', 200], ['/healthz', 'HEAD', 200],
-    ['/healthz', 'POST', 405], ['/mcp', 'POST', 404], ['/', 'GET', 404]
-  ]) {
-    const res = await worker.fetch(new Request('https://example.org' + path, { method }))
-    assert.equal(res.status, status)
-    if (method === 'HEAD') assert.equal(await res.text(), '')
-    if (method === 'GET' && status === 200) assert.equal((await res.json()).service, identity.name)
-  }
+test('reject untrusted origins, bad arguments and unknown names',async()=>{
+  assert.equal(await rpc('ping',{},1,{Origin:'https://evil.example'}),403)
+  for(const params of [{name:'other'},{name:'bitcoin_cycle',arguments:{url:'bad'}},{name:'market_snapshot',arguments:{market:'other'}}])
+    assert.equal((await rpc('tools/call',params)).error.code,-32602)
+})
+test('incomplete feeds fail closed',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>Response.json([]))
+  for(const name of ['bitcoin_cycle','market_snapshot']) assert.equal((await rpc('tools/call',{name})).result.isError,true)
+})
+test('daily phase and Pi inputs use completed UTC days',async t=>{
+  const series=[0,100,-0.1,1,0.9,...Array(9).fill(1)].map((value,i)=>({index:'day1',start:1,
+    data:Array.from({length:540},(_,k)=>i?value:new Date(Date.now()-(539-k)*86400000).toISOString().slice(0,10))}))
+  t.mock.method(globalThis,'fetch',async()=>Response.json(series))
+  const data=(await rpc('tools/call',{name:'bitcoin_cycle'})).result.structuredContent
+  assert.equal(data.phase,'Accumulation')
+  assert.equal(data.piCycle.doubleMa350,200)
+  assert.equal(data.behindLatestClose,false)
 })

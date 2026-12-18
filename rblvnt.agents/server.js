@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { handle, identity } from './worker.js'
+import { serve, identity } from './worker.js'
 
 const { name, version } = identity
 
@@ -8,7 +8,7 @@ export function buildServer(log = console.log) {
     requestTimeout: 15000, headersTimeout: 10000, keepAliveTimeout: 5000,
     maxHeaderSize: 16384
   }, async (req, res) => {
-    const response = handle(req.url.split('?')[0], req.method, log)
+    const response = await serve(new Request('http://localhost'+req.url,{method:req.method,headers:req.headers,...(['GET','HEAD'].includes(req.method)?{}:{body:req,duplex:'half'})}),log)
     if (response.status >= 400) res.setHeader('Connection', 'close')
     res.writeHead(response.status, Object.fromEntries(response.headers))
     res.end(await response.text())
@@ -29,3 +29,4 @@ if (import.meta.main) {
   process.once('SIGTERM', shutdown)
   process.once('SIGINT', shutdown)
 }
+
