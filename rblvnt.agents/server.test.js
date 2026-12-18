@@ -37,7 +37,7 @@ async function rpc(method,params={},id=1,headers={}) {
 test('initialize, notify, list and call',async()=>{
   assert.equal((await rpc('initialize',{protocolVersion:'2025-06-18'})).result.protocolVersion,'2025-06-18')
   assert.equal(await rpc('notifications/initialized',{},null),202)
-  assert.equal((await rpc('tools/list')).result.tools.length,3)
+  assert.equal((await rpc('tools/list')).result.tools.length,4)
   const r=await rpc('tools/call',{name:'apocalypse_meter'})
   assert.equal(r.result.structuredContent.fourthTurning.assumedEndYear,2033)
 })

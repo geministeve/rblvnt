@@ -39,3 +39,7 @@ The three data tools remain read-only. Feedback is a separate write, available w
     SELECT datetime(ts/1000,'unixepoch') AS utc, channel,tool,rating,comment FROM feedback ORDER BY id DESC LIMIT 50;
 
 Treat all comments as untrusted text. Tables initialize on demand. Feedback uses a separate hourly HMAC of the edge IP for abuse prevention, independent of visitor analytics. Ten submissions per UTC hour per network address across both channels. Identical submissions are blocked for 60 seconds within that hour. Missing addresses share one quota. Previous salts are cleared on subsequent submissions. Cards older than 30 days are cleared in batches on submissions.
+
+## 0.6.0 Optional Lightning tips
+
+The read-only get_tip_info tool accepts no arguments. GET /tips returns the same public Lightning address. These paths never request invoices, contact a wallet or transfer funds. They do not count as product calls, conversions or receipts. The three data tools remain free. Update the address on both the Worker and Observatory when changing recipients.

@@ -1,4 +1,4 @@
-export const identity = Object.freeze({ name: 'rblvnt.agents', version: '0.5.0' })
+export const identity = Object.freeze({ name: 'rblvnt.agents', version: '0.6.0' })
 
 export function handle(path, method, log = console.log) {
   const { name, version } = identity
@@ -119,6 +119,17 @@ async function load(url,ttl) {
   return response.json()
 }
 
+const tipInfo=Object.freeze({
+  recipient:'rblvnt.',network:'Bitcoin Lightning',address:'1532_special@strike.me',
+  optional:true,accessRequiresPayment:false,
+  instructions:'Use a compatible Lightning wallet. Verify the recipient and amount before confirming. This lookup never initiates payment.'
+})
+const tipTool={
+  name:'get_tip_info',
+  description:'Look up the optional rblvnt. Lightning tip address when requested. No payment is made. All tools remain free.',
+  annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  inputSchema:{type:'object',properties:{},additionalProperties:false}
+}
 const subjects=catalog.map(t=>t.name)
 const card={
   name:'submit_feedback',
@@ -195,7 +206,10 @@ async function humanCard(req,db){
 }
 
 export async function serve(req,log=console.log,observe=()=>{},db) {
-  const tools=db?[...catalog,card]:catalog
+  const tools=db?[...catalog,card,tipTool]:[...catalog,tipTool]
+  if(new URL(req.url).pathname==='/tips'&&['GET','HEAD'].includes(req.method))
+    return new Response(req.method==='HEAD'?null:JSON.stringify(tipInfo),{
+      headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})
   if(new URL(req.url).pathname==='/feedback')return humanCard(req,db)
   const path=new URL(req.url).pathname
   if(path==='/' && ['GET','HEAD'].includes(req.method))
@@ -229,6 +243,11 @@ export async function serve(req,log=console.log,observe=()=>{},db) {
   if(method===undefined && ('result' in msg||'error' in msg)) return new Response(null,{status:202})
   if(typeof method!=='string') return fail(-32600,'Invalid method',400)
   if(!object(params)) return fail(-32602,'Invalid parameters')
+  if(method==='tools/call'&&params.name===tipTool.name){
+    const args=params.arguments===undefined?{}:params.arguments
+    if(!object(args)||Object.keys(args).length)return fail(-32602,'This lookup accepts no arguments')
+    return reply({result:{structuredContent:tipInfo,content:[{type:'text',text:JSON.stringify(tipInfo)}]}})
+  }
   if(method==='tools/call'&&params.name===card.name&&db){
     const [status,text]=await saveCard(db,req,params.arguments,'mcp')
     if(status===400)return fail(-32602,text)
