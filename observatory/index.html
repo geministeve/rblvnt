@@ -17,12 +17,17 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
 <section><div class="row"><h2>Recent activity</h2><small>Last 7 days · Local time</small></div><div id="recent"></div></section>
 </div><div class="stack">
 <section><h2>Tool usage</h2><div id="tools"></div><aside><span>Tool list requests</span><span id="list">—</span></aside></section>
+<section id="journey" hidden><div class="row"><h2>Discovery to use</h2><b class="good" id="converted"></b></div>
+<p>Sessions in the last 24 hours</p><div id="stages"></div></section>
+<section id="signals" hidden><h2>Traffic signals</h2><p>Estimated from MCP connections</p><div id="sources"></div><p id="returns"></p><div id="missing"></div></section>
 <section><h2>Client software</h2><p>Self-reported at connection</p><div id="clients"></div></section>
 <section><h2>Connection origins</h2><p>Countries with 3+ connections</p><div id="countries"></div></section>
 </div></div>
 <section class="row connect"><div><div class="tag">Connect your agent</div><code id="url">https://agents.rblvnt.com/mcp</code></div><button id="copy">Copy MCP URL</button></section>
 <details><summary>How we count visits and protect privacy</summary>
 <p>A connection is an MCP initialization. One client can start several sessions. Repeat use counts sessions with at least two tool calls in the last 24 hours. Clients that omit their session header can still call tools, but their calls may appear as unidentified.</p>
+<p>Conversion counts sessions that listed tools and then successfully called a listed tool in the same 24 hours. Attempts include errors. Sessions without a session ID are excluded. Calls before listing do not qualify.</p>
+<p>Browser, crawler and MCP labels are estimates based on request headers and client reports. A browser may be automated. Network numbers (ASNs) appear after three connections. Unknown names are grouped by topic. If enabled, a weekly keyed IP hash estimates repeat network addresses at least 30 minutes apart. Shared or changing addresses distort this count. GPC and DNT disable address matching.</p>
 <p>Clients supply their own names. We display broad software families and cannot verify who operates them. A connection may originate from a cloud server. We only show countries in aggregate.</p>
 <p>Calls include rejected tool names and failed requests. Page views and health probes do not count. The Observatory stores event times, categories, session hashes, country codes and outcomes. It does not store raw IPs, client names, prompts or tool arguments. Older records are cleared on subsequent writes. Logging is best effort.</p>
 <p id="checks"></p></details>
@@ -37,6 +42,24 @@ function draw(d){
  const calls=counts.filter(x=>!['connect','discover'].includes(x.kind)),total=calls.reduce((a,x)=>a+x.n,0),good=calls.reduce((a,x)=>a+x.good,0)
  put('total',fmt(total));put('visits',fmt(n('connect')));put('repeat',fmt(d.repeat));put('rate',total?(100*good/total).toFixed(1)+'%':'—')
  put('fails','Failed calls · '+fmt(total-good));put('week','Last 7 days · '+fmt(d.week));put('list',fmt(n('discover')))
+ const line=(id,label,value)=>{const row=add(el(id),'line row');add(row,'',label);add(row,'num',fmt(value))}
+ const f=d.funnel,s=d.signals
+ el('journey').hidden=!f
+ el('signals').hidden=!s
+ for(const id of ['stages','sources','missing'])el(id).replaceChildren()
+ if(f){
+   put('converted',f.discovered?(100*f.used/f.discovered).toFixed(1)+'%':'—')
+   line('stages','Listed tools',f.discovered)
+   line('stages','Attempted a call',f.attempted)
+   line('stages','Used a tool successfully',f.used)
+ }
+ if(s){
+   for(const x of s.traffic.filter(x=>x.kind==='connect'))line('sources',x.category,x.n)
+   if(!el('sources').childElementCount)add(el('sources'),'empty','Waiting for classified connections.')
+   for(const x of s.networks)line('sources','AS'+x.asn,x.n)
+   put('returns',s.tracked?fmt(s.returningNetworks)+' of '+fmt(s.tracked)+' network addresses returned after 30+ minutes.':'')
+   for(const x of s.traffic.filter(x=>x.kind==='unknown'))line('missing','Unrecognized · '+x.category,x.n)
+ }
  put('checks','Excluded in the last 24 hours · '+fmt(d.checks)+' events labeled as site checks.')
  for(let id of ['tools','chart','recent','clients','countries'])el(id).replaceChildren()
  let peak=Math.max(0,...d.hours.map(x=>x.n)),hour=Math.floor(now/3600000)
