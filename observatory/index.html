@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Observatory · rblvnt.</title><meta name="description" content="See which MCP clients connect to rblvnt, what they use and when they return within a session.">
+<link rel="icon" href="/favicon.svg"><style>
+*{box-sizing:border-box}body{margin:0;color:#f4f5f3;background:#0b1013;font:15px/1.5 system-ui,sans-serif;--line:#2b343a;--dim:#a0afb8;--hot:#ffa35c;--mint:#72e5c0}main{width:min(1100px,92%);margin:auto;padding-bottom:50px}
+header,aside,.row,.intro,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}header{height:72px;border-bottom:1px solid var(--line)}a{color:inherit;text-decoration:none}a:hover{color:var(--hot)}.brand{font-size:27px;font-weight:800;letter-spacing:-1.3px}.brand b,em{color:var(--hot);font-style:normal}
+small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin:0;letter-spacing:-.04em}h1{font-size:clamp(34px,5vw,54px);line-height:1.1}h2{font-size:19px;letter-spacing:-.025em}label,.tag,time,.mono{font:12px/1.6 ui-monospace,monospace;font-variant-numeric:tabular-nums}.tag,label{text-transform:uppercase;letter-spacing:.09em;color:var(--dim)}.tag{color:var(--hot)}.intro{padding:30px 0 22px}.status{white-space:nowrap;color:var(--mint);font:12px monospace}.status:before{content:"";display:inline-block;background:currentColor;width:7px;height:7px;border-radius:50%;margin-right:8px}.stale{color:var(--hot)}
+.grid,.stats{display:grid;gap:14px;grid-template-columns:1.65fr 1fr}.stats{grid-template-columns:repeat(4,1fr);margin:0 0 14px}section,article{padding:20px;background:#131a1f;border:1px solid var(--line);border-radius:13px;min-width:0}article strong{display:block;font-size:34px;line-height:1.3;letter-spacing:-1px;font-variant-numeric:tabular-nums}article:first-child strong{color:var(--hot)}.stack{display:grid;gap:14px;align-content:start;min-width:0}.chart{height:122px;background:repeating-linear-gradient(to top,var(--line) 0px,transparent 1px,transparent 30px);display:flex;gap:4px;align-items:end;position:relative;margin:12px 0 5px}.bar{flex:1;background:var(--hot);border-radius:3px 3px 0 0;min-height:3px}.empty{padding:30px 8px;color:var(--dim);text-align:center;font-size:14px}.chart .empty{position:absolute;inset:12px 0;pointer-events:none}.line{padding:12px 0;border-bottom:1px solid var(--line);font-size:14px}.line:last-child{border:0}.meter{background:#27333a;height:5px;margin:8px 0 14px;border-radius:6px}.meter div{height:100%;background:var(--hot);border-radius:6px}.tool{margin-top:15px}.num{font:14px monospace}.event{display:grid;grid-template-columns:1.15fr 1.4fr auto;align-items:center;gap:8px}.good{color:var(--mint)}.bad{color:#ff9b88}.right{text-align:right}time{display:block;color:var(--dim);font-size:11px}.connect{margin:14px 0;flex-wrap:wrap}.connect code{color:#e5ebef;overflow-wrap:anywhere}button{cursor:pointer;color:var(--hot);border:1px solid #795235;background:#30251c;border-radius:8px;padding:9px 14px;font-weight:600}button:hover{background:#50331d}summary{cursor:pointer;color:#ccd4d9;font-size:14px}details{margin:20px 0;max-width:82ch}details p{margin:10px 0}footer{border-top:1px solid var(--line);padding-top:15px;flex-wrap:wrap}#err{color:var(--hot)}
+@media(max-width:730px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}.grid,.stats,.stack{gap:10px}section,article{padding:14px}article strong{font-size:30px}label{font-size:10px}.intro{align-items:start;flex-direction:column;padding:22px 0 16px}.event{font-size:12px}.chart{gap:3px}.event time{font-size:10px}.connect code{font-size:12px}.row{flex-wrap:wrap}header{height:60px}}
+</style></head><body><main>
+<header><a href="/" class="brand">rblvnt<b>.</b></a><a href="/#toolbox">← Toolbox</a></header>
+<div class="intro"><div><div class="tag">MCP · Last 24 hours</div><h1>Agent Observatory<em>.</em></h1></div><div id="status" class="status stale" role="status">Connecting…</div></div>
+<p id="err"></p><noscript>Enable JavaScript to load activity.</noscript>
+<div class="stats"><article><label>Tool calls</label><strong id="total">—</strong><small id="week">Last 7 days · —</small></article><article><label>Connections</label><strong id="visits">—</strong><small>Session starts</small></article><article><label>Repeat use</label><strong id="repeat">—</strong><small>Sessions with 2+ calls</small></article><article><label>Success rate</label><strong id="rate">—</strong><small id="fails">Failed calls · —</small></article></div>
+<div class="grid"><div class="stack">
+<section><div class="row"><h2>Tool calls by hour</h2><small id="peak"></small></div><div id="chart" class="chart"></div><aside><span>24h ago</span><span>12h ago</span><span>Now</span></aside></section>
+<section><div class="row"><h2>Recent activity</h2><small>Last 7 days · Local time</small></div><div id="recent"></div></section>
+</div><div class="stack">
+<section><h2>Tool usage</h2><div id="tools"></div><aside><span>Tool list requests</span><span id="list">—</span></aside></section>
+<section><h2>Client software</h2><p>Self-reported at connection</p><div id="clients"></div></section>
+<section><h2>Connection origins</h2><p>Countries with 3+ connections</p><div id="countries"></div></section>
+</div></div>
+<section class="row connect"><div><div class="tag">Connect your agent</div><code id="url">https://agents.rblvnt.com/mcp</code></div><button id="copy">Copy MCP URL</button></section>
+<details><summary>How we count visits and protect privacy</summary>
+<p>A connection is an MCP initialization. One client can start several sessions. Repeat use counts sessions with at least two tool calls in the last 24 hours. Clients that omit their session header can still call tools, but their calls may appear as unidentified.</p>
+<p>Clients supply their own names. We display broad software families and cannot verify who operates them. A connection may originate from a cloud server. We only show countries in aggregate.</p>
+<p>Calls include rejected tool names and failed requests. Page views and health probes do not count. The Observatory stores event times, categories, session hashes, country codes and outcomes. It does not store raw IPs, client names, prompts or tool arguments. Older records are cleared on subsequent writes. Logging is best effort.</p>
+<p id="checks"></p></details>
+<footer><span>Refreshes every minute · Last 7 days retained for display</span><a href="https://agents.rblvnt.com/">Tool directory ↗</a></footer>
+</main><script>
+const el=id=>document.getElementById(id),put=(id,x)=>el(id).textContent=x
+const labels={connect:'Connected',discover:'Listed tools',bitcoin_cycle:'Bitcoin Cycle',market_snapshot:'Market Snapshot',apocalypse_meter:'Apocalypse Meter',unknown:'Unknown tool'}
+function add(parent,cls,text='',tag='div'){let x=document.createElement(tag);x.className=cls;x.textContent=text;parent.append(x);return x}
+const fmt=n=>n.toLocaleString()
+function draw(d){
+ const {now,counts}=d, n=k=>counts.find(x=>x.kind===k)?.n||0
+ const calls=counts.filter(x=>!['connect','discover'].includes(x.kind)),total=calls.reduce((a,x)=>a+x.n,0),good=calls.reduce((a,x)=>a+x.good,0)
+ put('total',fmt(total));put('visits',fmt(n('connect')));put('repeat',fmt(d.repeat));put('rate',total?(100*good/total).toFixed(1)+'%':'—')
+ put('fails','Failed calls · '+fmt(total-good));put('week','Last 7 days · '+fmt(d.week));put('list',fmt(n('discover')))
+ put('checks','Excluded in the last 24 hours · '+fmt(d.checks)+' events labeled as site checks.')
+ for(let id of ['tools','chart','recent','clients','countries'])el(id).replaceChildren()
+ let peak=Math.max(0,...d.hours.map(x=>x.n)),hour=Math.floor(now/3600000)
+ put('peak','Peak · '+fmt(peak))
+ for(let h=hour-24;h<=hour;h--){
+  let v=d.hours.find(x=>x.h===h)?.n||0,b=add(el('chart'),'bar')
+  b.style.height=(peak?100*v/peak:0)+'%';if(!v)b.style.background='#3a4952'
+  b.title=new Date(h*3600000).toLocaleString()+' · '+v+' calls';b.setAttribute('aria-label',b.title)
+ }
+ if(!total)add(el('chart'),'empty','No tool calls in the last 24 hours.')
+ for(let k of ['bitcoin_cycle','market_snapshot','apocalypse_meter',...(n('unknown')?['unknown']:[])].sort((a,b)=>n(b)-n(a))){
+  let row=add(el('tools'),'row tool');add(row,'',labels[k]);add(row,'num',fmt(n(k)));add(add(el('tools'),'meter'),'').style.width=(100*n(k)/(total||1))+'%'
+ }
+ if(!d.recent.length)add(el('recent'),'empty','Waiting for the first MCP connection.')
+ for(let e of d.recent){
+  let row=add(el('recent'),'line event');add(row,'',e.client);add(row,'',labels[e.kind]);let end=add(row,'right');add(end,e.ok?'good':'bad',e.ok?'OK':'Failed');add(end,'',new Date(e.ts).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}),'time')
+ }
+ let regions=new Intl.DisplayNames(['en'],{type:'region'})
+ for(let id of ['clients','countries']){
+  if(!d[id].length)add(el(id),'empty',id==='clients'?'No client connections yet.':'No country has reached the threshold.')
+  for(let x of d[id]){let row=add(el(id),'line row');add(row,'',x.client||regions.of(x.country));add(row,'num',fmt(x.n))}
+ }
+ put('status','Updated '+new Date(now).toLocaleTimeString());el('status').classList.remove('stale');put('err','')
+}
+async function refresh(){
+ try{let r=await fetch('https://agents.rblvnt.com/activity',{signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error();draw(await r.json())}
+ catch{el('status').classList.add('stale');put('err','Activity unavailable. Any figures shown are from the last successful update. Retrying in one minute.');if(el('status').textContent.startsWith('Connecting'))put('status','Offline')}
+}
+el('copy').onclick=async()=>{try{await navigator.clipboard.writeText(el('url').textContent);put('copy','Copied ✓')}catch{put('copy','Select the URL to copy')}setTimeout(()=>put('copy','Copy MCP URL'),2500)}
+refresh();setInterval(()=>{if(!document.hidden)refresh()},60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})
+</script></body></html>
