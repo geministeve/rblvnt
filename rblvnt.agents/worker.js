@@ -1,4 +1,4 @@
-export const identity = Object.freeze({ name: 'rblvnt.agents', version: '0.2.0' })
+export const identity = Object.freeze({ name: 'rblvnt.agents', version: '0.3.0' })
 
 export function handle(path, method, log = console.log) {
   const { name, version } = identity
@@ -119,7 +119,7 @@ async function load(url,ttl) {
   return response.json()
 }
 
-export async function serve(req,log=console.log) {
+export async function serve(req,log=console.log,observe=()=>{}) {
   const path=new URL(req.url).pathname
   if(path==='/' && ['GET','HEAD'].includes(req.method))
     return new Response(req.method==='HEAD'?null:JSON.stringify({service:identity.name,version:identity.version,
@@ -152,6 +152,9 @@ export async function serve(req,log=console.log) {
   if(method===undefined && ('result' in msg||'error' in msg)) return new Response(null,{status:202})
   if(typeof method!=='string') return fail(-32600,'Invalid method',400)
   if(!object(params)) return fail(-32602,'Invalid parameters')
+  if(method==='initialize') observe('connect',params.clientInfo?.name)
+  if(method==='tools/list') observe('discover')
+  if(method==='tools/call') observe(catalog.find(t=>t.name===params.name)?.name||'unknown')
   if(method==='initialize') return reply({result:{protocolVersion:versions.includes(params.protocolVersion)?params.protocolVersion:versions[0],
     capabilities:{tools:{listChanged:false}},serverInfo:identity}})
   if(method==='ping') return reply({result:{}})
@@ -173,4 +176,63 @@ export async function serve(req,log=console.log) {
     return reply({result:{isError:true,content:[{type:'text',text:'Source unavailable or incomplete. Retry later.'}]}})
   }
 }
-export default {fetch(request){return serve(request)}}
+
+// Only broad software families can reach public output. Never store raw labels.
+function family(value){
+  if(typeof value!=='string') return 'Unidentified'
+  if(value==='rblvnt-release-check') return 'Site check'
+  for(const label of ['Claude','ChatGPT','OpenAI','Codex','Cursor','Gemini','VS Code','Cline','Copilot','Windsurf','Goose','MCP Inspector','LM Studio','AnythingLLM'])
+    if(value.toLowerCase().replace(/[^a-z]/g,'').includes(label.toLowerCase().replace(/ /g,''))) return label
+  return 'Other client'
+}
+async function record(db,req,sid,kind,client,ok){
+  const token=/^[0-9a-f-]{36}$/.test(sid)?sid:''
+  const hash=token?Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).slice(0,12)).join('.'):''
+  const cc=req.cf?.country||''
+  const now=Date.now()
+  const write=db.prepare(`INSERT INTO events(ts,kind,client,sid,country,ok)
+    VALUES(?,?,COALESCE(?,(SELECT client FROM events WHERE sid=? AND kind='connect' AND sid<>'' LIMIT 1),'Unidentified'),?,?,?)`)
+    .bind(now,kind,kind==='connect'?family(client):null,hash,hash,/^[A-Z]{2}$/.test(cc)?cc:'',Number(ok))
+  await db.batch([write,db.prepare('DELETE FROM events WHERE id IN (SELECT id FROM events WHERE ts<? LIMIT 50)').bind(now-7*day)])
+}
+
+export async function report(db,now=Date.now()){
+  const since=now-day
+  const queries=[
+    ["SELECT kind,COUNT(*) n,SUM(ok) good FROM events WHERE ts>=? AND client!='Site check' GROUP BY kind",since],
+    ["SELECT client,COUNT(*) n FROM events WHERE ts>=? AND kind='connect' AND client!='Site check' GROUP BY client ORDER BY n DESC",since],
+    ["SELECT country,COUNT(*) n FROM events WHERE ts>=? AND kind='connect' AND country!='' AND client!='Site check' GROUP BY country HAVING COUNT(*)>=3 ORDER BY n DESC LIMIT 10",since],
+    ["SELECT COUNT(*) n FROM (SELECT sid FROM events WHERE ts>=? AND client!='Site check' AND sid!='' AND kind NOT IN ('connect','discover') GROUP BY sid HAVING COUNT(*)>=2)",since],
+    ["SELECT CAST(ts/3600000 AS INTEGER) h,COUNT(*) n FROM events WHERE ts>=? AND client!='Site check' AND kind NOT IN ('connect','discover') GROUP BY h",since],
+    ["SELECT CAST(ts/60000 AS INTEGER)*60000 ts,kind,client,ok FROM events WHERE ts>=? AND client!='Site check' ORDER BY ts DESC,id DESC LIMIT 12",now-7*day],
+    ["SELECT COUNT(*) n FROM events WHERE ts>=? AND client='Site check'",since],
+    ["SELECT COUNT(*) n FROM events WHERE ts>=? AND client!='Site check' AND kind NOT IN ('connect','discover')",now-7*day]
+  ]
+  const [counts,clients,countries,repeat,hours,recent,checks,week]=(await db.batch(queries.map(([q,t])=>db.prepare(q).bind(t)))).map(r=>r.results)
+  return {now,counts,clients,countries,repeat:repeat[0].n,hours,recent,checks:checks[0].n,week:week[0].n}
+}
+const publicHeaders={'Access-Control-Allow-Origin':'*','Cache-Control':'public,max-age=30','X-Content-Type-Options':'nosniff'}
+export default {async fetch(req,env,ctx){
+  const path=new URL(req.url).pathname
+  if(path==='/activity' && req.method==='GET'){
+    const cache=globalThis.caches?.default
+    const key=new Request(new URL('/activity',req.url))
+    try {
+      const hit=await cache?.match(key)
+      if(hit) return hit
+      const response=Response.json(await report(env.OBS),{headers:publicHeaders})
+      if(cache) ctx.waitUntil(cache.put(key,response.clone()))
+      return response
+    } catch {return Response.json({error:'unavailable'},{headers:{...publicHeaders,'Cache-Control':'no-store'},status:503})}
+  }
+  let kind,client
+  const response=await serve(req,console.log,(k,c)=>{kind=k;client=c})
+  if(!kind || !env?.OBS) return response
+  const sid=kind==='connect'?crypto.randomUUID():req.headers.get('Mcp-Session-Id')||''
+  if(kind==='connect') response.headers.set('Mcp-Session-Id',sid)
+  const pending=response.clone().json().then(body=>record(env.OBS,req,sid,kind,client,
+    response.ok&&!body.error&&!body.result?.isError)).catch(()=>console.warn('Activity write unavailable'))
+  if(kind==='connect') await Promise.race([pending,new Promise(resolve=>setTimeout(resolve,1500))])
+  ctx.waitUntil(pending)
+  return response
+}}
