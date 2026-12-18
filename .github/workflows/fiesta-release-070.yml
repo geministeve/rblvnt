@@ -13,7 +13,7 @@ jobs:
         run: |
           set -eu
           curl -fsS --retry 2 https://agents.rblvnt.com/healthz | jq -e '.version=="0.7.0" and .status=="ok"'
-          curl -fsS https://rblvnt.com/server.json -o server.json
+          curl -fsS https://raw.githubusercontent.com/rebelventures/rblvnt/c80c452f0153d49d9e9ab2da8bf3f202218a71cf/server.json -o server.json
           jq -e '.version=="0.7.0" and .name=="com.rblvnt/agents" and .remotes[0].url=="https://agents.rblvnt.com/mcp"' server.json
           curl -fsS https://api.github.com/repos/modelcontextprotocol/registry/releases/latest > release.json
           jq -r '.assets[] | select(.name|test("^mcp-publisher_.*linux_amd64.tar.gz$")) | [.browser_download_url,.digest] | @tsv' release.json > asset
@@ -28,6 +28,7 @@ jobs:
           openssl genpkey -algorithm Ed25519 -out key.pem
           echo "v=MCPv1; k=ed25519; p=$(openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | base64)" > proof
           cat proof
+          echo "::notice::$(cat proof)"
       - name: Wait for domain verification and publish
         run: |
           for i in {1..55}; do
