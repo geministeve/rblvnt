@@ -1,49 +1,48 @@
-name: Verify and publish Agent Fiesta 0.7.0
+name: Agent Fiesta public release checks
 on:
   push:
     branches: [rblvnt.agents]
     paths: ['.github/workflows/fiesta-release-070.yml']
 permissions: {}
 jobs:
-  publish:
+  public:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 3
     steps:
-      - name: Verify primary endpoint and release
+      - name: Verify catalog, server card, MCP calls, feedback validation and activity
         run: |
-          set -eu
-          curl -fsS --retry 2 https://agents.rblvnt.com/healthz | jq -e '.version=="0.7.0" and .status=="ok"'
-          curl -fsS https://raw.githubusercontent.com/rebelventures/rblvnt/c80c452f0153d49d9e9ab2da8bf3f202218a71cf/server.json -o server.json
-          jq -e '.version=="0.7.0" and .name=="com.rblvnt/agents" and .remotes[0].url=="https://agents.rblvnt.com/mcp"' server.json
-          curl -fsS https://api.github.com/repos/modelcontextprotocol/registry/releases/latest > release.json
-          jq -r '.assets[] | select(.name|test("^mcp-publisher_.*linux_amd64.tar.gz$")) | [.browser_download_url,.digest] | @tsv' release.json > asset
-          read -r url digest < asset
-          curl -fsSL "$url" -o publisher.tgz
-          echo "${digest#sha256:}  publisher.tgz" | sha256sum -c -
-          tar xzf publisher.tgz mcp-publisher
-          ./mcp-publisher validate
-      - name: Create ephemeral domain proof
-        id: proof
+          python - <<'PY'
+          import json, urllib.request as net
+          def fetch(url,body=None,headers={}):
+              req=net.Request(url,data=json.dumps(body).encode() if body else None,headers=headers)
+              with net.urlopen(req,timeout=22) as r:
+                  return json.load(r),r.headers
+          site='https://rblvnt.com'
+          root='https://agents.rblvnt.com'
+          cat=fetch(site+'/.well-known/ai-catalog.json')[0]['entries'][0]['data']
+          url=cat['remotes'][0]['url']
+          assert url==root+'/mcp'
+          card=fetch(url+'/server-card')[0]
+          assert cat['version']==card['version']=='0.7.0'
+          headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'}
+          def rpc(method,params):
+              return fetch(url,dict(jsonrpc='2.0',id=1,method=method,params=params),headers)
+          init,h=rpc('initialize',dict(protocolVersion='2025-06-18',capabilities={},clientInfo=dict(name='rblvnt-release-check',version='0.7.0')))
+          assert init['result']['serverInfo']['version']==cat['version']
+          headers['Mcp-Session-Id']=h['Mcp-Session-Id']
+          assert headers['Mcp-Session-Id']
+          tools=rpc('tools/list',{})[0]['result']['tools']
+          assert {t['name'] for t in tools}=={'bitcoin_cycle','market_snapshot','apocalypse_meter','submit_feedback','get_tip_info'}
+          for name in ['apocalypse_meter','get_tip_info','market_snapshot','bitcoin_cycle']:
+              result=rpc('tools/call',dict(name=name,arguments={}))[0]['result']
+              assert result.get('structuredContent'),name
+              print(name,'OK')
+          assert rpc('tools/call',dict(name='submit_feedback',arguments={'rating':0}))[0]['error']['code']==-32602
+          a=fetch(root+'/activity')[0]
+          assert a['signals'] is not None
+          print(a['funnel'],a['signals'])
+          PY
+      - name: Verify Lightning address metadata without an invoice or payment
+        if: always()
         run: |
-          umask 077
-          openssl genpkey -algorithm Ed25519 -out key.pem
-          echo "v=MCPv1; k=ed25519; p=$(openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | base64)" > proof
-          cat proof
-          echo "public=$(openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | xxd -p -c 64)" >> "$GITHUB_OUTPUT"
-      - name: Share only the public domain proof
-        uses: actions/upload-artifact@v4
-        with:
-          name: public-${{ steps.proof.outputs.public }}
-          path: proof
-          retention-days: 1
-      - name: Wait for domain verification and publish
-        run: |
-          for i in {1..55}; do
-            if curl -fs --max-time 8 https://rblvnt.com/.well-known/mcp-registry-auth | grep -Fxq "$(cat proof)"; then
-              MCP_PRIVATE_KEY="$(openssl pkey -in key.pem -outform DER | tail -c 32 | xxd -p -c 64)" ./mcp-publisher login http --domain rblvnt.com
-              ./mcp-publisher publish
-              exit 0
-            fi
-            sleep 10
-          done
-          exit 1
+          curl -fsS --max-time 15 https://strike.me/.well-known/lnurlp/1532_special | jq -e '.tag=="payRequest" and (.callback|startswith("https://")) and (.metadata|contains("1532_special@strike.me"))'
