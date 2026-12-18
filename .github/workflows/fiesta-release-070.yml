@@ -11,10 +11,11 @@ jobs:
     steps:
       - name: Verify catalog, server card, MCP calls, feedback validation and activity
         run: |
+          curl -sS -o /dev/null -w 'Server card HTTP %{http_code}\n' https://agents.rblvnt.com/mcp/server-card
           python - <<'PY'
           import json, urllib.request as net
           def fetch(url,body=None,headers={}):
-              req=net.Request(url,data=json.dumps(body).encode() if body else None,headers=headers)
+              req=net.Request(url,data=json.dumps(body).encode() if body else None,headers={"User-Agent":"rblvnt-release-check/0.7.0 (+https://rblvnt.com/agents/)",**headers})
               with net.urlopen(req,timeout=22) as r:
                   return json.load(r),r.headers
           site='https://rblvnt.com'
@@ -22,7 +23,7 @@ jobs:
           cat=fetch(site+'/.well-known/ai-catalog.json')[0]['entries'][0]['data']
           url=cat['remotes'][0]['url']
           assert url==root+'/mcp'
-          card=fetch(url+'/server-card')[0]
+          card=fetch(url+'/server-card',headers={'Accept':'application/mcp-server-card+json'})[0]
           assert cat['version']==card['version']=='0.7.0'
           headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'}
           def rpc(method,params):
