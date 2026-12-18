@@ -1,0 +1,41 @@
+name: Verify and publish Agent Fiesta 0.7.0
+on:
+  push:
+    branches: [rblvnt.agents]
+    paths: ['.github/workflows/fiesta-release-070.yml']
+permissions: {}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Verify primary endpoint and release
+        run: |
+          set -eu
+          curl -fsS --retry 2 https://agents.rblvnt.com/healthz | jq -e '.version=="0.7.0" and .status=="ok"'
+          curl -fsS https://rblvnt.com/server.json -o server.json
+          jq -e '.version=="0.7.0" and .name=="com.rblvnt/agents" and .remotes[0].url=="https://agents.rblvnt.com/mcp"' server.json
+          curl -fsS https://api.github.com/repos/modelcontextprotocol/registry/releases/latest > release.json
+          jq -r '.assets[] | select(.name|test("^mcp-publisher_.*linux_amd64.tar.gz$")) | [.browser_download_url,.digest] | @tsv' release.json > asset
+          read -r url digest < asset
+          curl -fsSL "$url" -o publisher.tgz
+          echo "${digest#sha256:}  publisher.tgz" | sha256sum -c -
+          tar xzf publisher.tgz mcp-publisher
+          ./mcp-publisher validate
+      - name: Create ephemeral domain proof
+        run: |
+          umask 077
+          openssl genpkey -algorithm Ed25519 -out key.pem
+          echo "v=MCPv1; k=ed25519; p=$(openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | base64)" > proof
+          cat proof
+      - name: Wait for domain verification and publish
+        run: |
+          for i in {1..55}; do
+            if curl -fs --max-time 8 https://rblvnt.com/.well-known/mcp-registry-auth | grep -Fxq "$(cat proof)"; then
+              MCP_PRIVATE_KEY="$(openssl pkey -in key.pem -outform DER | tail -c 32 | xxd -p -c 64)" ./mcp-publisher login http --domain rblvnt.com
+              ./mcp-publisher publish
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
