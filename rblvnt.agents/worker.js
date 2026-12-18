@@ -1,4 +1,4 @@
-export const identity = Object.freeze({ name: 'rblvnt.agents', version: '0.6.0' })
+export const identity = Object.freeze({ name: 'rblvnt.agents', version: '0.7.0' })
 
 export function handle(path, method, log = console.log) {
   const { name, version } = identity
@@ -206,6 +206,20 @@ async function humanCard(req,db){
 }
 
 export async function serve(req,log=console.log,observe=()=>{},db) {
+  const route=new URL(req.url).pathname
+  if(['/.well-known/ai-catalog.json','/mcp/server-card'].includes(route)){
+    if(!['GET','HEAD'].includes(req.method)) return new Response(null,{status:405,headers:{Allow:'GET, HEAD'}})
+    const catalogRoute=route.endsWith('.json')
+    const metadata=catalogRoute?{"specVersion":"1.0","entries":[{"identifier":"urn:air:rblvnt.com:mcp:agents","type":"application/mcp-server-card+json","url":"https://agents.rblvnt.com/mcp/server-card"}]}:{
+      $schema:'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json',
+      name:'com.rblvnt/agents',version:identity.version,title:'rblvnt. Agents',
+      description:'Bitcoin cycle, US markets and historical models with optional feedback and Lightning tip information.',websiteUrl:'https://rblvnt.com/agents/',
+      repository:{url:'https://github.com/rebelventures/rblvnt',source:'github'},
+      remotes:[{type:'streamable-http',url:'https://agents.rblvnt.com/mcp',supportedProtocolVersions:versions}]
+    }
+    return new Response(req.method==='HEAD'?null:JSON.stringify(metadata),{headers:{
+      ...publicHeaders,'Content-Type':catalogRoute?'application/json':'application/mcp-server-card+json'}})
+  }
   const tools=db?[...catalog,card,tipTool]:[...catalog,tipTool]
   if(new URL(req.url).pathname==='/tips'&&['GET','HEAD'].includes(req.method))
     return new Response(req.method==='HEAD'?null:JSON.stringify(tipInfo),{
@@ -309,7 +323,7 @@ const schema=`CREATE TABLE IF NOT EXISTS signals(
  category TEXT NOT NULL, asn INTEGER, visitor TEXT NOT NULL)`
 const ready=new WeakMap()
 async function ensure(db){
-  if(!ready.has(db)) ready.set(db,db.batch([schema,'CREATE INDEX IF NOT EXISTS signals_time ON signals(ts)']
+  if(!ready.has(db)) ready.set(db,db.batch([schema,'CREATE TABLE IF NOT EXISTS network_key (period INTEGER PRIMARY KEY, salt TEXT NOT NULL)','CREATE INDEX IF NOT EXISTS signals_time ON signals(ts)']
     .map(sql=>db.prepare(sql).bind())).catch(e=>{ready.delete(db);throw e}))
   await ready.get(db)
 }
@@ -321,13 +335,24 @@ export async function visitor(req,secret,now){
   const data=bytes.encode([Math.floor(now/(7*day)),ip].join('|'))
   return Array.from(new Uint8Array(await crypto.subtle.sign('HMAC',key,data)).slice(0,12)).join('.')
 }
+async function networkTag(db,req,secret,now){
+  if(!req.headers.get('CF-Connecting-IP')||req.headers.get('Sec-GPC')==='1'||req.headers.get('DNT')==='1')return ''
+  if(secret!==undefined)return visitor(req,secret,now)
+  const period=Math.floor(now/(7*day))
+  const [,row]=await db.batch([
+    db.prepare('INSERT OR IGNORE INTO network_key VALUES(?,hex(randomblob(32)))').bind(period),
+    db.prepare('SELECT salt FROM network_key WHERE period=?').bind(period),
+    db.prepare('DELETE FROM network_key WHERE period<?').bind(period)
+  ])
+  return visitor(req,row.results[0].salt,now)
+}
 async function signal(db,req,kind,client,hash,now,secret){
   if(!['connect','unknown'].includes(kind)) return
   await ensure(db)
   const connect=kind==='connect'
   const label=connect?category(req,client):requested(client)
   const asn=connect&&Number.isSafeInteger(req.cf?.asn)?req.cf.asn:null
-  const v=connect&&label!=='Internal check'?await visitor(req,secret,now):''
+  const v=connect&&label!=='Internal check'?await networkTag(db,req,secret,now).catch(()=>''):''
   await db.batch([db.prepare(`INSERT INTO signals(ts,kind,category,asn,visitor)
     SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM events WHERE sid=? AND sid<>'' AND kind='connect' AND client='Site check')`)
     .bind(now,kind,label,asn,v,hash),
@@ -338,7 +363,7 @@ async function signals(db,since){
   const queries=[
     "SELECT kind,category,COUNT(*) n FROM signals WHERE ts>=? AND kind IN ('connect','unknown') GROUP BY kind,category ORDER BY n DESC",
     "SELECT asn,COUNT(*) n FROM signals WHERE ts>=? AND asn IS NOT NULL GROUP BY asn HAVING COUNT(*)>=3 ORDER BY n DESC LIMIT 8",
-    `SELECT COUNT(*) tracked,COUNT(CASE WHEN firstSeen<lastSeen-1800000 THEN 1 END) returningNetworks
+    `SELECT COUNT(*) tracked,COUNT(CASE WHEN firstSeen<=lastSeen-1800000 THEN 1 END) returningNetworks
       FROM (SELECT visitor,MIN(ts) firstSeen,MAX(ts) lastSeen FROM signals
         WHERE ts>=? AND visitor<>'' GROUP BY visitor)`
   ]

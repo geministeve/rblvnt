@@ -24,7 +24,7 @@ Bind OBS to the dedicated D1 database initialized with schema.sql. GET /activity
 
 The optional signals table and time index initialize on demand. Its failure leaves the core report available. Traffic labels are hints from MCP initialization, not identities. Browser headers cannot establish a human operator. ASN totals require three observations. Unknown requests keep only a predefined category. Internal checks retain their previous exclusion.
 
-Address matching defaults off. To enable it, configure ANALYTICS_KEY as a Worker secret with at least 32 random characters after publishing the privacy notice. GPC and DNT opt out. A rotating seven-day HMAC window bounds linkage. A return means two initializations over 30 minutes apart in the last day from the same address within one window. Proxies, shared networks and dynamic addresses distort results. Signal rows expire from reports and are removed in batches on writes after seven days. The public feed exposes only aggregates for these signals.
+As of 0.7.0, weekly matching uses a random D1 key unless overridden with ANALYTICS_KEY. Set ANALYTICS_KEY to 'off' to disable matching. GPC and DNT opt out. A rotating seven-day HMAC window bounds linkage. A return means two initializations at least 30 minutes apart in the last day from the same address within one window. Proxies, shared networks and dynamic addresses distort results. Signal rows expire from reports and are removed in batches on writes after seven days. The public feed exposes only aggregates for these signals.
 
 Release the standalone worker.js with the existing OBS binding. Verify /healthz, /activity and all MCP tools. Rollback needs no schema changes.
 
@@ -65,3 +65,9 @@ Use the settled USD equivalent at receipt time. Leave an unknown valuation NULL.
     SELECT 'review-tip-'||substr(?1,1,7),?1,'tip_review';
 
 Insertions invalidate the corresponding review. Before editing or removing existing entries, remove both review rows for the affected months and reconcile again afterward. The monthly view reports net cents and percentage only through matching review dates. Recovery is settled tip cents divided by costs, times 100. Zero costs leave that percentage undefined. This is a manual reconciliation ledger. No wallet access or automatic billing import is configured.
+
+## 0.7.0 Discovery and returning networks
+
+GET /.well-known/ai-catalog.json links to GET /mcp/server-card. This experimental discovery route uses the MCP server card media type. Tool listings still come from tools/list. Neither metadata route counts as a session. Keep the main site catalog and server.json in sync with the Worker release.
+
+Each eligible initialization uses an HMAC of the edge address and its seven-day window. The D1 network_key table generates a random 32-byte key and expires previous keys on the next eligible initialization. This key is separate from feedback rate limiting. The Worker skips internal checks, GPC, DNT and missing addresses. Stored tags are pseudonymous. Totals count distinct tagged addresses within their key windows. Key rotation can split a network in two and shared networks can merge multiple clients. No historic backfill.

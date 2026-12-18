@@ -69,3 +69,55 @@ test('traffic hints, key rotation, visitor opt out and missing configuration',as
  req.headers.set('Sec-GPC','1')
  assert.equal(await visitor(req,key,0),'')
 })
+
+test('weekly anonymous matching, inclusive threshold, privacy controls and key cleanup',async t=>{
+ const db=new DatabaseSync(':memory:')
+ db.exec(readFileSync('schema.sql','utf8'))
+ const OBS={prepare:q=>({bind:(...values)=>()=>({results:db.prepare(q).all(...values)})}),batch:async stmts=>stmts.map(s=>s())}
+ let now=7*86400000
+ t.mock.method(Date,'now',()=>now)
+ async function connect(ip,headers={},name='client'){
+   let pending
+   await worker.fetch(new Request('https://agents.rblvnt.com/mcp',{method:'POST',
+     headers:{'Content-Type':'application/json','CF-Connecting-IP':ip,...headers},
+     body:JSON.stringify({jsonrpc:'2.0',method:'initialize',params:{clientInfo:{name}},id:1})}),{OBS},{waitUntil:p=>pending=p})
+   await pending
+ }
+ const ip='192.0.2.19'
+ await connect(ip)
+ await connect('192.0.2.20',{'Sec-GPC':'1'})
+ await connect('192.0.2.21',{DNT:'1'})
+ await connect('192.0.2.22',{},'rblvnt-release-check')
+ const first=db.prepare("SELECT visitor FROM signals WHERE visitor<>''").get().visitor
+ assert.ok(first)
+ assert.equal((await report(OBS)).signals.tracked,1)
+ now+=1799999
+ await connect(ip)
+ assert.equal((await report(OBS)).signals.returningNetworks,0)
+ now++
+ await connect(ip)
+ const data=await report(OBS)
+ assert.equal(data.signals.returningNetworks,1)
+ assert.ok(!JSON.stringify(data).includes(first))
+ assert.ok(!JSON.stringify(db.prepare('SELECT * FROM signals').all()).includes(ip))
+ now+=7*86400000
+ await connect(ip)
+ assert.notEqual(db.prepare('SELECT visitor FROM signals ORDER BY id DESC LIMIT 1').get().visitor,first)
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM network_key').get().n,1)
+ assert.equal((await report(OBS)).signals.returningNetworks,0)
+})
+test('domain discovery leads to the correct live transport and server version',async()=>{
+ const get=(path,method='GET')=>worker.fetch(new Request('https://agents.rblvnt.com'+path,{method}))
+ const catalog=await (await get('/.well-known/ai-catalog.json')).json()
+ const link=catalog.entries[0]
+ const path=new URL(link.url).pathname
+ assert.equal(path,'/mcp/server-card')
+ const res=await get(path)
+ assert.equal(res.headers.get('content-type'),link.type)
+ const card=await res.json()
+ assert.equal(card.version,(await (await get('/')).json()).version)
+ assert.equal(card.remotes[0].url+'/server-card',link.url)
+ assert.ok(card.remotes[0].supportedProtocolVersions.includes('2025-06-18'))
+ assert.equal(await (await get(path,'HEAD')).text(),'')
+ assert.equal((await get(path,'POST')).status,405)
+})
