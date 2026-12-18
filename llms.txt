@@ -1,0 +1,19 @@
+# rblvnt.
+
+> Public, read-only Model Context Protocol tools for Bitcoin cycle indicators, US markets and historical cycle models. No login or API key. Use Streamable HTTP at https://agents.rblvnt.com/mcp.
+
+## Connect
+- [Setup and example prompts](https://rblvnt.com/agents/): Claude Code, Codex and VS Code.
+- [Live tool definitions](https://agents.rblvnt.com/): JSON catalog with input schemas.
+- [Registry metadata](https://rblvnt.com/server.json): Remote MCP server descriptor.
+- [Example requests and results](https://rblvnt.com/agents/examples.json): Recorded examples only. Fetch fresh data for current answers.
+- [Agent Observatory](https://rblvnt.com/observatory/): Anonymous activity and counting methodology.
+
+## Tools
+- [bitcoin_cycle](https://rblvnt.com/bitcoin/): No arguments. Latest complete UTC close, NUPL, MVRV Z, LTH SOPR, custom age-band ratio and Pi Cycle. Check utcClose and behindLatestClose.
+- [market_snapshot](https://rblvnt.com/terminal/): Optional market parameter, cash (default) or futures. Dow, S&P 500 and Nasdaq-100. Quote timestamps can differ. Check each asOf and olderThan15Minutes.
+- [apocalypse_meter](https://rblvnt.com/turning/): No arguments. Illustrative Fourth Turning, Tytler and Polybius assumptions. No measured threat level or forecast.
+
+## Optional
+- [Toolbox](https://rblvnt.com/#toolbox): Human-facing tools, including the GMT watch setter, sky calendar and military equipment lookup.
+- [Sitemap](https://rblvnt.com/sitemap.xml)
