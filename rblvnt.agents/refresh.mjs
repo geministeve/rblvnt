@@ -4,18 +4,18 @@ import {pathToFileURL} from 'node:url'
 const day=86400000
 const searches=['US political violence threats lawmakers','US government shutdown','Congress bipartisan bill passes','bipartisan agreement','threats against federal judges','US Congress gridlock funding']
 const rules=[
- ['counter','Funding secured',/\b(?:averts?|averted|avoids?|avoided|ends?|ended|prevents?|prevented)\b.{0,45}\bshutdown\b|\bshutdown\b.{0,25}\b(?:averted|avoided|ends|ended|prevented)\b/i,'A funding deal shows institutions can still resolve a standoff.'],
+ ['counter','Funding secured',/\b(?:averts?|averted|averting|avoids?|avoided|avoiding|ends?|ended|ending|prevents?|prevented|preventing)\b.{0,45}\bshutdown\b|\bshutdown\b.{0,25}\b(?:averted|avoided|ends|ended|prevented)\b/i,'A funding deal shows institutions can still resolve a standoff.'],
  ['counter','Cross-party action',/\bbipartisan\b/i,'Lawmakers working across party lines can still reach decisions.'],
  ['support','Threats to public officials',/death threats?|kill list|threats? (?:against|to)|threaten(?:s|ed|ing)? to kill|bomb threat/i,'Intimidation can interfere with independent public decisions.'],
  ['support','Funding pressure',/shutdown (?:deadline|looms|threat|risk|begins|enters|continues)|(?:government|funding) (?:stalemate|deadlock|impasse)|(?:funding|spending) (?:bill|deal) (?:fails|stalls)|gridlock/i,'An unresolved funding deadline or impasse puts pressure on routine government operations.']
 ]
 export function classify(title){
- if(/opinion:|[|] opinion|editorial:|[?]|fact check|poll finds|poll shows|vows|poised to|could avert|aims to|tries to|push to|hopes to|fails? to (?:avert|avoid)|may avert|no (?:deal|agreement|threat)|false threat|hoax/i.test(title))return
+ if(/to avert|to avoid|to prevent|opinion:|[|] opinion|editorial:|[?]|fact check|poll finds|poll shows|vows|poised to|could avert|aims to|tries to|push to|hopes to|fails? to (?:avert|avoid)|may avert|no (?:deal|agreement|threat)|false threat|hoax/i.test(title))return
  for(const [side,signal,re,reason] of rules){
    if(!re.test(title))continue
    if(signal==='Cross-party action'&&(!/pass(?:es|ed)?|announces?|reach(?:es|ed)?|signs?|approves?|clears?|adopts?/i.test(title)||!/bill|legislation|agreement|deal/i.test(title)||/fail|reject|block|stall|oppos|refus|veto|seeks?|unlikely/i.test(title)))continue
    if(signal==='Threats to public officials'&&!/judges?|lawmakers?|senator|congress|election workers?|representative|justice[s]?|officials?|governor|ilhan omar|\brep\.|\bsen\./i.test(title))continue
-   if(signal==='Funding pressure'&&/averted|avoided|resolved/i.test(title))continue
+   if(signal==='Funding pressure'&&/avert|avoid|resolv|ending|approves?|passes|eases|lifts|prevents/i.test(title))continue
    return {side,signal,reason}
  }
 }
