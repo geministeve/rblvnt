@@ -54,17 +54,61 @@ function draw(d){
  for(let e of d.recent){
   let row=add(el('recent'),'line event');add(row,'',e.client);add(row,'',labels[e.kind]);let end=add(row,'right');add(end,e.ok?'good':'bad',e.ok?'OK':'Failed');add(end,'',new Date(e.ts).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}),'time')
  }
- let regions=new Intl.DisplayNames(['en'],{type:'region'})
+ let regions={of:code=>code};try{regions=new Intl.DisplayNames(['en'],{type:'region'})}catch{}
  for(let id of ['clients','countries']){
   if(!d[id].length)add(el(id),'empty',id==='clients'?'No client connections yet.':'No country has reached the threshold.')
   for(let x of d[id]){let row=add(el(id),'line row');add(row,'',x.client||regions.of(x.country));add(row,'num',fmt(x.n))}
  }
  put('status','Updated '+new Date(now).toLocaleTimeString());el('status').classList.remove('stale');put('err','')
 }
+const feeds=['https://agents.rblvnt.com/activity','https://rblvnt-agents.sergiovbrown.workers.dev/activity']
+let busy=false,shown=0,retryTimer
+function stale(message){
+ el('status').classList.add('stale')
+ put('status',shown?'Last update '+new Date(shown).toLocaleTimeString():'Activity pending')
+ put('err',message)
+}
+async function readFeed(url){
+ const control=new AbortController(),timer=setTimeout(()=>control.abort(),8000)
+ try{
+  const r=await fetch(url+'?minute='+Math.floor(Date.now()/60000),{signal:control.signal,cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer'})
+  if(!r.ok)throw Error('HTTP '+r.status)
+  const d=await r.json()
+  if(!Number.isFinite(d.now)||!['counts','clients','countries','hours','recent'].every(k=>Array.isArray(d[k])))throw Error('Invalid data')
+  if(Date.now()-d.now>300000||d.now<shown)throw Error('Delayed data')
+  return d
+ }finally{clearTimeout(timer)}
+}
 async function refresh(){
- try{let r=await fetch('https://agents.rblvnt.com/activity',{signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error();draw(await r.json())}
- catch{el('status').classList.add('stale');put('err','Activity unavailable. Any figures shown are from the last successful update. Retrying in one minute.');if(el('status').textContent.startsWith('Connecting'))put('status','Offline')}
+ if(busy)return
+ busy=true
+ clearTimeout(retryTimer)
+ let delay=60000
+ try{
+  let data,issues=[]
+  for(const url of feeds){
+   try{data=await readFeed(url);break}
+   catch(e){
+    issues.push(e.name==='AbortError'?'Timeout':/^(HTTP \d+|Invalid data|Delayed data)$/.test(e.message)?e.message:'Connection failed')
+    if(issues.length===1)stale('Trying the alternate activity feed…')
+   }
+  }
+  if(!data){
+   delay=15000
+   stale('Activity feed unavailable ('+issues.join(' / ')+'). Retrying in 15 seconds.')
+   return
+  }
+  draw(data)
+  shown=data.now
+  if(issues.length)put('status',el('status').textContent+' · Backup feed')
+ }catch{
+  delay=15000
+  stale('Could not display the activity data. Retrying in 15 seconds.')
+ }finally{
+  busy=false
+  retryTimer=setTimeout(()=>{if(!document.hidden)refresh()},delay)
+ }
 }
 el('copy').onclick=async()=>{try{await navigator.clipboard.writeText(el('url').textContent);put('copy','Copied ✓')}catch{put('copy','Select the URL to copy')}setTimeout(()=>put('copy','Copy MCP URL'),2500)}
-refresh();setInterval(()=>{if(!document.hidden)refresh()},60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})
+refresh();document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})
 </script></body></html>
