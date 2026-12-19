@@ -1,0 +1,16 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {calculate,INDICATORS,MARKET_KEYS,GOV,parseMarketCSV,template} from './engine.mjs';
+const allKeys=[...new Set(INDICATORS.flatMap(i=>i.keys))];
+function synthetic(n=850){ // ONLY unit-test fixture; never written to a production snapshot.
+ const dates=[];for(let d=new Date('2020-01-01');dates.length<n;d.setUTCDate(d.getUTCDate()+1)){if(d.getUTCDay()%6)dates.push(d.toISOString().slice(0,10));}
+ const data=Object.fromEntries(allKeys.map((k,j)=>[k,Object.fromEntries(dates.map((d,i)=>[d,100+j*10+Math.sin(i*(0.022+j*0.001))*8+Math.cos(i*.19+j)*3+i*.02]))]));
+ const pub=Object.fromEntries(Object.entries(data).filter(([k])=>!MARKET_KEYS.includes(k))),market=Object.fromEntries(Object.entries(data).filter(([k])=>MARKET_KEYS.includes(k)));
+ return {dates,pub,market};
+}
+test('27 unique inputs in six pillars, 15 public',()=>{assert.equal(INDICATORS.length,27);assert.equal(new Set(INDICATORS.map(i=>i.id)).size,27);assert.equal(new Set(INDICATORS.map(i=>i.pillar)).size,6);assert.equal(INDICATORS.filter(i=>!i.market).length,15);assert.equal(Object.keys(GOV).length,12);});
+test('public panel never claims full recovery',()=>{const {pub}=synthetic();const s=calculate(pub,{today:'2026-01-01'});assert.equal(s.latest.available,15);assert.equal(s.latest.complete,false);assert.equal(s.latest.panic,null);assert.equal(s.latest.recovery,null);assert.ok(Number.isFinite(s.latest.composite));assert.ok(Number.isFinite(s.latest.riskZ));});
+test('full local data gives 27 scores, both breadth windows and history',()=>{const {pub,market}=synthetic();const s=calculate(pub,{privateSeries:market,today:'2026-01-01'});assert.equal(s.latest.available,27);assert.equal(s.latest.evaluated,27);assert.equal(s.latest.evaluated5,27);assert.equal(s.latest.complete,true);assert.equal(typeof s.latest.panic,'boolean');assert.equal(typeof s.latest.recovery,'boolean');assert.ok(s.history.length>500);});
+test('no look-ahead and missing import is excluded',()=>{const {pub,market,dates}=synthetic();const a=calculate(pub,{privateSeries:market,today:dates[700]});for(const x of Object.values(pub))for(const d of dates.slice(700))x[d]=9999;const b=calculate(pub,{privateSeries:market,today:dates[700]});assert.deepEqual(a.latest,b.latest);delete market.KRE;const c=calculate(pub,{privateSeries:market,today:dates[700]});assert.equal(c.latest.available,26);assert.equal(c.latest.recovery,null);});
+test('OFR date limits all inputs and stale source excluded',()=>{const {pub,market,dates}=synthetic();for(const d of dates.slice(-20))delete pub.OFR_CREDIT[d];let a=calculate(pub,{privateSeries:market,today:'2026-01-01'});assert.equal(a.asOf,dates.at(-21));for(const d of dates.slice(-60))delete pub.DCPF3M[d];a=calculate(pub,{privateSeries:market,today:'2026-01-01'});assert.equal(a.latest.indicators.find(x=>x.id==='cp_spread').score,null);});
+test('CSV import validates columns dates and values',()=>{assert.ok(template().startsWith('Date,'));assert.deepEqual(parseMarketCSV('Date,SPY,VIX\n2024-01-02,200,20\n2024-01-03,201,.'),{SPY:{'2024-01-02':200,'2024-01-03':201},VIX:{'2024-01-02':20}});for(const s of ['Date,UNKNOWN\n2024-01-02,2','Date,SPY\n2024-02-31,2','Date,SPY\n2024-01-02,-2','Date,SPY\n2024-01-02,2\n2024-01-02,3'])assert.throws(()=>parseMarketCSV(s));});

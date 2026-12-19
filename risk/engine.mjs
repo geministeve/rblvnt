@@ -1,0 +1,124 @@
+// RBLVNT Risk Monitor v0.1 — independent, experimental research, not Visser's exact model.
+export const PILLARS=['Credit','Equity volatility','Dispersion & correlation','Rates & macro','Factors & breadth','Cross-asset'];
+export const GOV={
+  DGS2:'2-year Treasury yield', DGS10:'10-year Treasury yield', DGS3MO:'3-month Treasury yield',
+  DFII5:'5-year TIPS real yield', T10YIE:'10-year breakeven inflation',
+  DCPF3M:'90-day AA financial commercial paper', SOFR:'Secured overnight financing rate',
+  EFFR:'Effective federal funds rate', DTWEXBGS:'Broad trade-weighted US dollar',
+  DEXMXUS:'Mexican peso per USD', DEXBZUS:'Brazilian real per USD', DEXSFUS:'South African rand per USD'
+};
+const ofr='https://www.financialresearch.gov/financial-stress-index/';
+const fred=k=>['DGS2','DGS10','DGS3MO'].includes(k)?'https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_yield_curve':k==='DFII5'?'https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_real_yield_curve':k==='SOFR'||k==='EFFR'?'https://www.newyorkfed.org/markets/reference-rates/'+k.toLowerCase():k==='T10YIE'?'https://fred.stlouisfed.org/series/T10YIE':'https://fred.stlouisfed.org/series/'+k;
+const quote=k=>'https://finance.yahoo.com/quote/'+encodeURIComponent(k)+'/history/';
+const entry=(id,pillar,name,keys,form,sign,description,market=false,visser=false)=>({id,pillar,name,keys,form,sign,description,market,visser,sources:keys.map(k=>({key:k,url:k.startsWith('OFR_')?ofr:GOV[k]?fred(k):quote(k)}))});
+export const INDICATORS=[
+ entry('credit_stress',0,'Credit stress',['OFR_CREDIT'],'level',-1,'OFR credit contribution; lower stress is risk-on.'),
+ entry('funding_stress',0,'Funding stress',['OFR_FUNDING'],'level',-1,'OFR funding contribution; lower stress is risk-on.'),
+ entry('cp_spread',0,'Financial paper / Treasury spread',['DCPF3M','DGS3MO'],'spread',-1,'90-day AA financial commercial paper discount rate minus 3-month Treasury constant-maturity yield; approximate funding spread (different quote conventions).'),
+ entry('loans',0,'Leveraged loans / T-bills',['BKLN','BIL'],'ratio',1,'Adjusted-close ratio. Visser mentions the relationship; these ETFs are our substitutions.',true,true),
+ entry('investment_grade',0,'Investment grade / Treasuries',['LQD','IEF'],'ratio',1,'Adjusted-close ratio; duration mismatch is a limitation.',true,true),
+ entry('ofr_vol',1,'Global volatility stress',['OFR_VOLATILITY'],'level',-1,'OFR volatility contribution; lower is risk-on.'),
+ entry('vix',1,'US implied volatility',['VIX'],'level',-1,'VIX closing index; lower is risk-on.',true),
+ entry('vol_curve',1,'Volatility term structure',['VIX','VIX3M'],'ratio',-1,'VIX relative to 3-month implied volatility; backwardation is stress.',true),
+ entry('realized_vol',1,'US realized volatility',['SPY'],'vol',-1,'20-session daily log-return standard deviation, annualized.',true),
+ entry('fx_dispersion',2,'EM currency dispersion (proxy)',['DEXMXUS','DEXBZUS','DEXSFUS'],'fxdisp',-1,'Cross-sectional dispersion of 20-session currency returns versus USD; not stock dispersion. Higher treated as stress.'),
+ entry('regional_dispersion',2,'Regional stress dispersion (proxy)',['OFR_US','OFR_AE','OFR_EM'],'disp',-1,'Cross-sectional standard deviation of OFR regional contributions; higher divergence treated as stress, not stock dispersion.'),
+ entry('sector_dispersion',2,'Sector return dispersion',['XLF','XLY','XLI','XLU','XLP'],'retDisp',-1,'Dispersion of 20-session sector ETF log returns; high dispersion treated as stress (heuristic).',true),
+ entry('sector_corr',2,'Sector correlation',['XLF','XLY','XLI','XLU','XLP'],'corr',-1,'Mean pairwise correlation of sector ETF daily log returns over 20 sessions; high correlation treated as stress.',true),
+ entry('real_yield',3,'5-year real yield',['DFII5'],'level',-1,'Lower real yield treated as less restrictive, not a universal risk-on rule.'),
+ entry('curve',3,'Treasury curve (10y–2y)',['DGS10','DGS2'],'spread',1,'Steeper curve treated as supportive; recession-driven steepening is a confounder.'),
+ entry('breakeven',3,'10-year breakeven inflation',['T10YIE'],'level',1,'Nominal 10-year Treasury yield minus 10-year real yield. Rising breakevens treated as reflation; inflation shocks can reverse this relationship.'),
+ entry('repo_spread',3,'Repo / Fed funds spread',['SOFR','EFFR'],'spread',-1,'SOFR minus effective federal funds rate; wider spread treated as funding stress.'),
+ entry('short_yield',3,'2-year Treasury yield',['DGS2'],'level',-1,'Lower yield treated as easier conditions; recession risk is a confounder.'),
+ entry('equity_stress',4,'Equity valuation stress (proxy)',['OFR_EQUITY'],'level',-1,'OFR equity valuation contribution; not actual equity breadth.'),
+ entry('banks',4,'Regional banks / market',['KRE','SPY'],'ratio',1,'Adjusted-close ratio; Visser mentions this relationship.',true,true),
+ entry('equal_weight',4,'Equal-weight / cap-weight US stocks',['RSP','SPY'],'ratio',1,'Adjusted-close ratio as a breadth proxy.',true),
+ entry('small_caps',4,'Small caps / large caps',['IWM','SPY'],'ratio',1,'Adjusted-close ratio.',true),
+ entry('beta',4,'High beta / low volatility',['SPHB','SPLV'],'ratio',1,'Adjusted-close ratio as a risk-seeking factor proxy.',true),
+ entry('dollar',5,'Broad US dollar',['DTWEXBGS'],'level',-1,'Fed broad dollar index; lower dollar treated as risk-on. Visser mentions dollar weakness/strength.',false,true),
+ entry('bitcoin',5,'Bitcoin performance',['BTC'],'log',1,'Log of daily BTC/USD close; Visser mentions Bitcoin.',true,true),
+ entry('em_fx',5,'Emerging-market currency basket',['DEXMXUS','DEXBZUS','DEXSFUS'],'fxbasket',1,'Equal-weight mean of inverse log exchange rates. Higher means EM currencies stronger.'),
+ entry('safe_assets',5,'Safe-asset demand stress',['OFR_SAFE'],'level',-1,'OFR safe assets contribution; lower stress is risk-on.')
+];
+export const MARKET_KEYS=[...new Set(INDICATORS.filter(i=>i.market).flatMap(i=>i.keys))];
+const ok=Number.isFinite, mean=a=>a.reduce((s,x)=>s+x,0)/a.length;
+const sd=a=>{const m=mean(a);return Math.sqrt(mean(a.map(x=>(x-m)**2)));};
+const clamp=x=>Math.max(-4,Math.min(4,x));
+const rounded=x=>ok(x)?+x.toFixed(4):null;
+const validDate=s=>/^\d{4}-\d{2}-\d{2}$/.test(s)&&!isNaN(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
+const weekdays=s=>{const day=new Date(s+'T00:00:00Z').getUTCDay();return day!==0&&day!==6;};
+const daysBetween=(a,b)=>(Date.parse(a)-Date.parse(b))/86400000;
+const positive=a=>a.every(v=>ok(v)&&v>0);
+const sourceKeys=[...new Set(INDICATORS.flatMap(i=>i.keys))];
+export function parseMarketCSV(text){
+ const rows=text.replace(/^\uFEFF/,'').trim().split(/\r?\n/);
+ const cols=rows.shift().split(',').map(s=>s.trim().replace(/^"|"$/g,'').toUpperCase());
+ if(cols[0]!=='DATE'||cols.length<2||new Set(cols).size!==cols.length||cols.slice(1).some(k=>!MARKET_KEYS.includes(k)))throw Error('Use Date followed by known market CSV columns (see template).');
+ const series=Object.fromEntries(cols.slice(1).map(k=>[k,{}]));let n=0;const seen=new Set();
+ for(const row of rows){if(!row.trim())continue;const a=row.split(',').map(s=>s.trim().replace(/^"|"$/g,''));let d=a[0];if(a.length!==cols.length||!validDate(d)||seen.has(d))throw Error('Invalid or duplicate date/column count: '+d);seen.add(d);
+  a.slice(1).forEach((v,i)=>{if(v===''||v==='.'||v==='NA')return;const x=Number(v);if(!ok(x)||x<=0)throw Error('Invalid positive close for '+cols[i+1]+' on '+d);series[cols[i+1]][d]=x;});n++;
+ }
+ if(!n||n>20000)throw Error('CSV must contain 1–20,000 daily observations.');
+ return series;
+}
+export function template(){return ['Date',...MARKET_KEYS].join(',')+'\n';}
+function aligned(series,dates,key){
+ const obj=series[key]||{},data=Object.keys(obj).filter(d=>validDate(d)&&ok(obj[d])).sort(),pub=!MARKET_KEYS.includes(key);
+ let j=0,last=null;
+ return dates.map(d=>{while(j<data.length&&data[j]<=d)last=data[j++];return last&&(last===d||(pub&&daysBetween(d,last)<=(key.startsWith('DEX')||key==='DTWEXBGS'?10:4)))?{v:obj[last],date:last}:null;});
+}
+function returns(a,t,n){
+ const out=[];for(let i=t-n+1;i<=t;i++){if(i<1||!positive([a[i]?.v,a[i-1]?.v]))return null;out.push(Math.log(a[i].v/a[i-1].v));}return out;
+}
+function correlation(a,b){const ma=mean(a),mb=mean(b),den=sd(a)*sd(b);return den>1e-14?mean(a.map((x,i)=>(x-ma)*(b[i]-mb)))/den:null;}
+function raw(ind,arrays,t){
+ const a=arrays.map(s=>s[t]?.v);if(!a.every(ok))return null;
+ let v=null;
+ switch(ind.form){
+  case 'level':v=a[0];break;
+  case 'spread':v=a[0]-a[1];break;
+  case 'ratio':if(positive(a))v=Math.log(a[0]/a[1]);break;
+  case 'log':if(positive(a))v=Math.log(a[0]);break;
+  case 'disp':v=sd(a);break;
+  case 'fxbasket':if(positive(a))v=-mean(a.map(Math.log));break;
+  case 'vol':{const r=returns(arrays[0],t,20);if(r)v=sd(r)*Math.sqrt(252)*100;break;}
+  case 'retDisp':case 'fxdisp':{const r=arrays.map(s=>returns(s,t,20));if(r.every(Boolean))v=sd(r.map(x=>x.reduce((s,y)=>s+y,0)))*100;break;}
+  case 'corr':{const r=arrays.map(s=>returns(s,t,20));if(r.every(Boolean)){const pairs=[];for(let i=0;i<r.length;i++)for(let j=i+1;j<r.length;j++)pairs.push(correlation(r[i],r[j]));if(pairs.every(ok))v=mean(pairs);}break;}
+ }return ok(v)?ind.sign*v:null;
+}
+function zscore(x,prior){const a=prior.filter(ok);if(!ok(x)||a.length<126)return null;const s=sd(a);return s>1e-10?clamp((x-mean(a))/s):null;}
+const safeSub=(a,b)=>ok(a)&&ok(b)?a-b:null;
+export function calculate(input,{today=new Date().toISOString().slice(0,10),privateSeries={},historyLimit=1800}={}){
+ const series={...input,...privateSeries}, dates=Object.keys(series.DGS2||series.SPY||{}).filter(d=>validDate(d)&&weekdays(d)&&d<today&&ok((series.DGS2||series.SPY)[d])).sort();
+ // Delayed OFR is the common observation-date ceiling. No mixing future observations into a daily score.
+ const ofrDates=Object.keys(series.OFR_CREDIT||{}).filter(d=>validDate(d)&&d<today&&ok(series.OFR_CREDIT[d])).sort();
+ const ceiling=ofrDates.at(-1)||dates.at(-1);
+ const calendar=dates.filter(d=>d<=ceiling);
+ const data=Object.fromEntries(sourceKeys.map(k=>[k,aligned(series,calendar,k)]));
+ const tracks=INDICATORS.map(ind=>{const a=ind.keys.map(k=>data[k]);const levels=calendar.map((_,t)=>raw(ind,a,t));return {ind,a,levels,z:levels.map((v,t)=>zscore(v,levels.slice(Math.max(0,t-252),t)))};});
+ const privateMode=Object.keys(privateSeries).length>0;
+ const history=[],composites=[];let lastPanic=null,lastRecovery=null;
+ for(let t=0;t<calendar.length;t++){
+  const rows=tracks.map(({ind,levels,z,a})=>{
+   const eligible=!ind.market||privateMode,score=eligible?z[t]:null,active=ok(score);
+   const d5=active?safeSub(levels[t],levels[t-5]):null,d20=active?safeSub(levels[t],levels[t-20]):null;
+   return {id:ind.id,score:rounded(score),change5:rounded(d5),change20:rounded(d20),trend5:ok(d5)?Math.sign(d5):null,trend20:ok(d20)?Math.sign(d20):null,raw:active?rounded(ind.sign*levels[t]):null,sourceDates:Object.fromEntries(ind.keys.map((k,i)=>[k,a[i][t]?.date||null]))};
+  });
+  const pillars=PILLARS.map((name,p)=>{const v=rows.filter((r,i)=>INDICATORS[i].pillar===p&&ok(r.score));return {name,score:v.length?rounded(mean(v.map(r=>r.score))):null,available:v.length,total:INDICATORS.filter(i=>i.pillar===p).length};});
+  const usable=rows.filter(r=>ok(r.score)),improving=rows.filter(r=>r.trend20===1).length,evaluated=rows.filter(r=>r.trend20!==null).length,improving5=rows.filter(r=>r.trend5===1).length,evaluated5=rows.filter(r=>r.trend5!==null).length;
+  const complete=usable.length===27&&evaluated===27, publicCount=INDICATORS.filter(i=>!i.market).length, publicComplete=rows.filter((r,i)=>!INDICATORS[i].market&&ok(r.score)).length===publicCount;
+  // A partial composite remains indicative; full panic/recovery rules require all 27.
+  const composite=usable.length>=12&&pillars.every(p=>ok(p.score))?mean(pillars.map(p=>p.score)):null;
+  const signature=usable.map(r=>r.id).join('|');
+  const comparables=composites.slice(Math.max(0,t-252)).filter(x=>x.signature===signature).map(x=>x.value);
+  const riskZ=zscore(composite,comparables);composites.push({signature,value:composite});
+  const panic=complete&&ok(riskZ)?riskZ<=-1:null;
+  if(panic)lastPanic=t;
+  let recovery=null;
+  if(complete&&ok(riskZ)){recovery=lastPanic!==null&&t>lastPanic&&t-lastPanic<=60&&improving>=20&&(lastRecovery===null||lastRecovery<lastPanic);if(recovery)lastRecovery=t;}
+  const point={date:calendar[t],composite:rounded(composite),riskZ:rounded(riskZ),available:usable.length,publicComplete,complete,improving,evaluated,improving5,evaluated5,panic,recovery};
+  history.push({...point,pillars,...(t===calendar.length-1?{indicators:rows}:{})});
+ }
+ const latest=history.at(-1)||null;
+ return {version:'0.1',mode:privateMode?'local market import':'public partial',total:27,publicCount:INDICATORS.filter(i=>!i.market).length,latest,history:history.slice(-historyLimit).map(({pillars,indicators,...p})=>p),asOf:latest?.date||null};
+}

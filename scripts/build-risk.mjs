@@ -1,0 +1,12 @@
+import fs from 'node:fs';
+import {calculate} from '../risk/engine.mjs';
+const source=new URL('../risk/public-series.json',import.meta.url);
+const data=JSON.parse(fs.readFileSync(source,'utf8'));
+const result=calculate(data.series);
+if(!result.latest||!result.latest.available)throw Error('No valid readings: snapshot retained');
+const target=new URL('../risk/snapshot.json',import.meta.url);
+const resultOut={...result,retrievedAt:data.retrievedAt,sourceErrors:data.sourceErrors,latestDates:data.latestDates};
+const temp=new URL('../risk/snapshot.tmp',import.meta.url);
+fs.writeFileSync(temp,JSON.stringify(resultOut)+'\n');
+fs.renameSync(temp,target);
+console.log(result.mode,result.asOf,result.latest.available+'/'+result.total);
