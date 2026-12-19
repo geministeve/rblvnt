@@ -1,7 +1,7 @@
 {
  "treasury": {
   "source": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml?data=daily_treasury_yield_curve&field_tdr_date_value=2026",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
    {
@@ -50,12 +50,49 @@
  },
  "auctions": {
   "source": "https://www.treasurydirect.gov/TA_WS/securities/announced?format=json",
-  "failed": true,
-  "attempted": "2026-12-19T00:50:44+00:00"
+  "checked": "2026-12-19T00:51:30+00:00",
+  "failed": false,
+  "items": [
+   {
+    "date": "2026-12-21",
+    "event": "13-Week Bill auction",
+    "cusip": "912797WL7"
+   },
+   {
+    "date": "2026-12-21",
+    "event": "26-Week Bill auction",
+    "cusip": "912797XN2"
+   },
+   {
+    "date": "2026-12-22",
+    "event": "19-Year 11-Month Bond auction",
+    "cusip": "912810UZ9"
+   },
+   {
+    "date": "2026-12-22",
+    "event": "6-Week Bill auction",
+    "cusip": "912797VV6"
+   },
+   {
+    "date": "2026-12-22",
+    "event": "52-Week Bill auction",
+    "cusip": "912797XL6"
+   },
+   {
+    "date": "2026-12-23",
+    "event": "4-Year 10-Month Note auction",
+    "cusip": "91282CRR4"
+   },
+   {
+    "date": "2026-12-23",
+    "event": "1-Year 10-Month Note auction",
+    "cusip": "91282CRS2"
+   }
+  ]
  },
  "moon": {
   "source": "https://aa.usno.navy.mil/api/moon/phases/date?date=2026-12-19&nump=12",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
    {
@@ -110,7 +147,7 @@
  },
  "energy": {
   "source": "https://www.eia.gov/totalenergy/data/browser/csv.php?tbl=T01.01",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
    {
@@ -237,7 +274,7 @@
  },
  "trade": {
   "source": "https://www.census.gov/foreign-trade/balance/c0004.html",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
    {
@@ -364,7 +401,7 @@
  },
  "ai": {
   "source": "https://metr.org/assets/benchmark_results_1_1.yaml",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
    {
@@ -511,7 +548,7 @@
  },
  "apps": {
   "source": "https://rss.marketingtools.apple.com/api/v2/us/apps/top-paid/10/apps.json",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
    {
@@ -585,11 +622,11 @@
     "change": 0
    }
   ],
-  "previousCheck": "2026-12-19T00:49:49+00:00"
+  "previousCheck": "2026-12-19T00:50:44+00:00"
  },
  "games": {
   "source": "https://store.steampowered.com/api/featuredcategories?cc=us&l=english",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
    {
@@ -663,11 +700,11 @@
     "change": 0
    }
   ],
-  "previousCheck": "2026-12-19T00:49:49+00:00"
+  "previousCheck": "2026-12-19T00:50:44+00:00"
  },
  "shoes": {
   "source": "https://www.allbirds.com/collections/mens-shoes?sort_by=best-selling",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
    {
@@ -741,11 +778,11 @@
     "change": 0
    }
   ],
-  "previousCheck": "2026-12-19T00:49:49+00:00"
+  "previousCheck": "2026-12-19T00:50:44+00:00"
  },
  "BTC": {
   "source": "https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=86400",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
    [
@@ -2712,7 +2749,7 @@
  },
  "ETH": {
   "source": "https://api.exchange.coinbase.com/products/ETH-USD/candles?granularity=86400",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
    [
@@ -4679,7 +4716,7 @@
  },
  "world": {
   "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=international%20diplomacy%20global%20economy",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
    {
@@ -4701,10 +4738,10 @@
     "date": "2026-12-18T00:01:00+00:00"
    },
    {
-    "title": "India-US trade deal: An opportunity for India’s rise as an economic superpower in a changing global economy",
-    "publisher": "Times Now on MSN",
-    "url": "https://www.msn.com/en-in/news/other/india-us-trade-deal-an-opportunity-for-india-s-rise-as-an-economic-superpower-in-a-changing-global-economy/ar-AA2jA13z",
-    "date": "2026-12-15T02:35:25+00:00"
+    "title": "India–US trade deal: An opportunity for India’s rise as an economic superpower in a changing global economy",
+    "publisher": "Hindustan Times on MSN",
+    "url": "https://www.msn.com/en-in/money/economy/india-us-trade-deal-an-opportunity-for-india-s-rise-as-an-economic-superpower-in-a-changing-global-economy/ar-AA2jIWSF",
+    "date": "2026-12-16T22:04:37+00:00"
    },
    {
     "title": "Cultural diplomacy and its place in the global creative economy",
@@ -4721,53 +4758,59 @@
   ]
  },
  "technology": {
-  "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=technology%20artificial%20intelligence",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=AI%20technology%20regulation",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
    {
-    "title": "Virtus Artificial Intelligence & Technology Opportunities Fund declares $1.51 dividend",
-    "publisher": "Seeking Alpha on MSN",
-    "url": "https://www.msn.com/en-us/news/other/virtus-artificial-intelligence-technology-opportunities-fund-declares-151-dividend/ar-AA2jTnGE",
-    "date": "2026-12-18T13:29:46+00:00"
+    "title": "Google’s $1 Billion AI Settlement Exposes Bigger Fight Over Student Safety",
+    "publisher": "Newsweek",
+    "url": "https://www.newsweek.com/googles-1-billion-ai-settlement-exposes-bigger-fight-over-student-safety-12840476",
+    "date": "2026-12-18T13:23:00+00:00"
    },
    {
-    "title": "Arkansas survey reveals widespread gaps in AI policies as government employees adopt new technology",
-    "publisher": "Yahoo",
-    "url": "https://www.yahoo.com/news/us/articles/arkansas-survey-reveals-widespread-gaps-190000161.html",
-    "date": "2026-12-18T11:00:00+00:00"
+    "title": "Kevin McCarthy warns Democrat-led Congress that restricting AI development hands China the next century",
+    "publisher": "Fox News on MSN",
+    "url": "https://www.msn.com/en-us/news/other/kevin-mccarthy-warns-democrat-led-congress-that-restricting-ai-development-hands-china-the-next-century/ar-AA2jS5UC",
+    "date": "2026-12-18T08:13:52+00:00"
    },
    {
-    "title": "Artificial Intelligence Stocks Under $10",
-    "publisher": "Benzinga.com",
-    "url": "https://www.benzinga.com/money/artificial-intelligence-stocks-under-10",
-    "date": "2026-12-16T22:20:00+00:00"
+    "title": "60% Of Voters Disapprove Of Trump's Handling Of AI. Pollster Says He's On The 'Wrong Side Of Public Opinion.'",
+    "publisher": "International Business Times on MSN",
+    "url": "https://www.msn.com/en-us/news/other/60-of-voters-disapprove-of-trumps-handling-of-ai-pollster-says-hes-on-the-wrong-side-of-public-opinion/ar-AA2jL0fg",
+    "date": "2026-12-17T03:52:02+00:00"
    },
    {
-    "title": "Philosophy of Artificial Intelligence articles from across Nature Portfolio",
-    "publisher": "Nature",
-    "url": "https://www.nature.com/subjects/philosophy-of-artificial-intelligence",
-    "date": "2026-12-16T16:00:00+00:00"
+    "title": "Treasury Secretary Bessent says AI slowdown could be healthy — warns Trump will veto any knee-jerk tech regulation",
+    "publisher": "New York Post on MSN",
+    "url": "https://www.msn.com/en-us/news/other/treasury-secretary-bessent-says-ai-slowdown-could-be-healthy-warns-trump-will-veto-any-knee-jerk-tech-regulation/ar-AA2jIySh",
+    "date": "2026-12-16T15:53:18+00:00"
    },
    {
-    "title": "Artificial Intelligence",
-    "publisher": "Reuters",
-    "url": "https://www.reuters.com/technology/artificial-intelligence/",
-    "date": "2026-12-15T16:00:00+00:00"
+    "title": "Colorado's incoming Democrats join push for AI regulation",
+    "publisher": "Axios on MSN",
+    "url": "https://www.msn.com/en-us/news/other/colorado-s-incoming-democrats-join-push-for-ai-regulation/ar-AA2jInQD",
+    "date": "2026-12-16T12:29:11+00:00"
    },
    {
-    "title": "The 3 best artificial intelligence (AI) stocks to own alongside Anthropic",
-    "publisher": "The Motley Fool on MSN",
-    "url": "https://www.msn.com/en-us/news/other/the-3-best-artificial-intelligence-ai-stocks-to-own-alongside-anthropic/ar-AA2jD5GA",
-    "date": "2026-12-15T14:32:01+00:00"
+    "title": "Jeffries releases AI 'bill of rights,' laying out Democrats' plan to regulate the technology",
+    "publisher": "CNBC on MSN",
+    "url": "https://www.msn.com/en-us/money/markets/jeffries-releases-ai-bill-of-rights-laying-out-democrats-plan-to-regulate-the-technology/ar-AA2jHolG",
+    "date": "2026-12-16T09:30:02+00:00"
    }
   ]
  },
  "economy": {
   "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=US%20economy",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
+   {
+    "title": "US Economic Development Administration announces $48.9 million investment for shipbuilding efforts in Pensacola",
+    "publisher": "FOX10 News on MSN",
+    "url": "https://www.msn.com/en-us/money/government-support-and-welfare/us-economic-development-administration-announces-48-9-million-investment-for-shipbuilding-efforts-in-pensacola/ar-AA2jTooN",
+    "date": "2026-12-18T14:59:46+00:00"
+   },
    {
     "title": "Azerbaijan deepens US economic ties and backs 'stability belt' at Miami G20",
     "publisher": "Euronews on MSN",
@@ -4787,54 +4830,96 @@
     "date": "2026-12-16T11:22:00+00:00"
    },
    {
-    "title": "The Latest: Trump Administration Begins Tracking How AI Is Transforming the US Economy",
-    "publisher": "U.S. News & World Report",
-    "url": "https://www.usnews.com/news/politics/articles/2026-12-16/the-latest-trump-gives-xi-vip-treatment-at-g20-with-little-substance-showing-from-their-meetings",
-    "date": "2026-12-16T00:44:00+00:00"
-   },
-   {
     "title": "US economy faces ‘a new kind of fragility’ as cyber risks grow, Fed official warns",
     "publisher": "CNN on MSN",
     "url": "https://www.msn.com/en-us/news/other/us-economy-faces-a-new-kind-of-fragility-as-cyber-risks-grow-fed-official-warns/ar-AA2jAxmE",
     "date": "2026-12-15T02:00:22+00:00"
-   },
-   {
-    "title": "Economic Tension Between U.S. and Its Allies and Adversaries Hangs Over G20",
-    "publisher": "The New York Times",
-    "url": "https://www.nytimes.com/2026/12/14/business/g20-economy-tariffs-us-china.html",
-    "date": "2026-12-14T02:03:00+00:00"
    }
   ]
  },
  "defense": {
-  "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=US%20defense%20budget%20procurement%20policy",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=US%20defense%20budget",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
+   {
+    "title": "China May Now Outspend US on Military Equipment, New Study Estimates",
+    "publisher": "Military.com",
+    "url": "https://www.military.com/china-may-now-outspend-us-on-military-equipment-new-study-estimates",
+    "date": "2026-12-17T09:09:00+00:00"
+   },
+   {
+    "title": "US House rejects defense policy bill, raising concern it may fail for the first time",
+    "publisher": "Reuters on MSN",
+    "url": "https://www.msn.com/en-us/news/other/us-house-rejects-defense-policy-bill-raising-concern-it-may-fail-for-the-first-time/ar-AA2jJXXC",
+    "date": "2026-12-16T20:28:49+00:00"
+   },
+   {
+    "title": "Canada defends military spending as US moves to bar it from war games",
+    "publisher": "Newsweek on MSN",
+    "url": "https://www.msn.com/en-us/news/other/canada-defends-military-spending-as-us-moves-to-bar-it-from-war-games/ar-AA2j6UrF",
+    "date": "2026-12-08T10:11:00+00:00"
+   },
    {
     "title": "IDF warns of budget crisis as US freezes military aid, threatening defense procurement",
     "publisher": "The Jerusalem Post on MSN",
     "url": "https://www.msn.com/en-ca/news/other/idf-warns-of-budget-crisis-as-us-freezes-military-aid-threatening-defense-procurement/ar-AA2j2LD8",
     "date": "2026-12-07T08:35:22+00:00"
+   },
+   {
+    "title": "US defense chief presses for massive Pentagon spending boost",
+    "publisher": "The Sacramento Bee",
+    "url": "https://www.sacbee.com/news/nation-world/world/article318416980.html",
+    "date": "2026-12-05T08:55:00+00:00"
    }
   ]
  },
  "alliances": {
-  "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=NATO%20defense%20policy%20diplomacy",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=NATO%20defense%20spending",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
    {
-    "title": "Britain unveils first defence diplomacy strategy — UK Ministry of Defence",
-    "publisher": "UA.NEWS",
-    "url": "https://ua.news/en/dovkolo-svitu/britaniia-predstavila-pershu-strategiiu-oboronnoyi-diplomatiyi-uk-ministry-of-defence",
-    "date": "2026-12-07T16:20:00+00:00"
+    "title": "Russian troop buildup on NATO frontier continues amid 'hybrid warfare' attacks",
+    "publisher": "The National Interest on MSN",
+    "url": "https://www.msn.com/en-us/news/other/russian-troop-buildup-on-nato-frontier-continues-amid-hybrid-warfare-attacks/ar-AA2jTkZ8",
+    "date": "2026-12-18T13:00:00+00:00"
+   },
+   {
+    "title": "Canada and Italy are partnering on defence as they strive to achieve NATO spending targets",
+    "publisher": "The Globe and Mail",
+    "url": "https://www.theglobeandmail.com/business/commentary/article-canada-italy-partnering-on-defence-nato-spending-targets/",
+    "date": "2026-12-18T03:00:00+00:00"
+   },
+   {
+    "title": "NATO auditors emphasise public trust as Spain outlines defence spending priorities",
+    "publisher": "The Brussels Times",
+    "url": "https://www.brusselstimes.com/eu-affairs/2455169/nato-auditors-emphasise-public-trust-as-spain-outlines-defence-spending-priorities/",
+    "date": "2026-12-16T16:00:00+00:00"
+   },
+   {
+    "title": "Burnham says UK will meet defence spending targets, private money can help",
+    "publisher": "Reuters on MSN",
+    "url": "https://www.msn.com/en-gb/news/other/burnham-says-uk-will-meet-defence-spending-targets-private-money-can-help/ar-AA2jyDqG",
+    "date": "2026-12-14T15:06:45+00:00"
+   },
+   {
+    "title": "Britain in talks with Nato over what counts as defence spending as 2035 target looms",
+    "publisher": "LBC",
+    "url": "https://www.lbc.co.uk/article/john-heasley-nato-britain-defence-spending-broaden-5HjdpMp_2/",
+    "date": "2026-12-13T12:03:00+00:00"
+   },
+   {
+    "title": "Britain Lobbies NATO to Broaden Definition of Defence Spending, FT Reports",
+    "publisher": "U.S. News & World Report",
+    "url": "https://www.usnews.com/news/world/articles/2026-12-13/britain-lobbies-nato-to-broaden-definition-of-defence-spending-ft-reports",
+    "date": "2026-12-13T06:41:00+00:00"
    }
   ]
  },
  "fomc": {
   "source": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
-  "checked": "2026-12-19T00:50:44+00:00",
+  "checked": "2026-12-19T00:51:30+00:00",
   "failed": false,
   "items": [
    {
