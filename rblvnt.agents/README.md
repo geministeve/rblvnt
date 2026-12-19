@@ -71,3 +71,6 @@ Insertions invalidate the corresponding review. Before editing or removing exist
 GET /.well-known/ai-catalog.json links to GET /mcp/server-card. This experimental discovery route uses the MCP server card media type. Tool listings still come from tools/list. Neither metadata route counts as a session. Keep the main site catalog and server.json in sync with the Worker release.
 
 Each eligible initialization uses an HMAC of the edge address and its seven-day window. The D1 network_key table generates a random 32-byte key and expires previous keys on the next eligible initialization. This key is separate from feedback rate limiting. The Worker skips internal checks, GPC, DNT and missing addresses. Stored tags are pseudonymous. Totals count distinct tagged addresses within their key windows. Key rotation can split a network in two and shared networks can merge multiple clients. No historic backfill.
+
+## 0.8.0
+See PHASE-3.md for the public JSON endpoints and privacy changes superseding 0.5.0. Only publish=true cards enter public results. MCP self_help is also eligible for feedback. No schema migration required. Public comments reject common contact information, links and markup. Automated filters cannot guarantee anonymity.
