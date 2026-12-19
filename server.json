@@ -5,6 +5,23 @@
   "description": "Markets, news, public indexes, weather, astronomy, community feedback and feature requests.",
   "version": "1.0.0",
   "websiteUrl": "https://rblvnt.com/agents/",
-  "repository": {"url":"https://github.com/rebelventures/rblvnt","source":"github"},
-  "remotes": [{"type":"streamable-http","url":"https://agents.rblvnt.com/mcp"}]
+  "repository": {
+    "url": "https://github.com/rebelventures/rblvnt",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://agents.rblvnt.com/mcp"
+    }
+  ],
+  "icons": [
+    {
+      "src": "https://rblvnt.com/favicon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+        "any"
+      ]
+    }
+  ]
 }
