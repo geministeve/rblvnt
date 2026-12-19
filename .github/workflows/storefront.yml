@@ -1,45 +1,36 @@
-name: Check storefront sources
+name: Refresh storefront feeds
 on:
+  schedule:
+    - cron: '43 */6 * * *'
   workflow_dispatch:
   push:
     branches: [main]
     paths: ['.github/workflows/storefront.yml']
-permissions: {}
+permissions:
+  contents: write
+concurrency: storefront-snapshot
 jobs:
-  check:
+  refresh:
+    if: github.repository == 'rebelventures/rblvnt' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 4
     steps:
-      - name: Check public formats and availability
+      - uses: actions/checkout@v4
+        with:
+          ref: rblvnt.agents
+          persist-credentials: false
+      - name: Update public snapshots
+        working-directory: rblvnt.agents
         run: |
-          python - <<'PY'
-          import urllib.request as u, concurrent.futures as cf,datetime
-          urls=[
-           'https://fred.stlouisfed.org/graph/fredgraph.csv?id=UNRATE,CPIAUCSL,FEDFUNDS,DGS10&cosd=2024-01-01',
-           'https://www.bls.gov/schedule/news_release/bls.ics',
-           'https://www.sec.gov/files/company_tickers.json',
-           'https://data.sec.gov/submissions/CIK0000320193.json',
-           'https://aa.usno.navy.mil/api/moon/phases/date?date='+str(datetime.date.today())+'&nump=6',
-           'https://api.weather.gov/points/43.62,-116.2',
-           'https://rss.marketingtools.apple.com/api/v2/us/apps/top-paid/10/apps.json',
-           'https://itunes.apple.com/us/rss/topsongs/limit=10/json',
-           'https://store.steampowered.com/api/featuredcategories?cc=us&l=english',
-           'https://www.allbirds.com/collections/mens-shoes?sort_by=best-selling',
-           'https://www.gymshark.com/collections/best-sellers/mens',
-           'https://www.barnesandnoble.com/b/books/_/N-1fZ29Z8q8',
-           'https://metr.org/assets/benchmark_results_1_1.yaml',
-           'https://api.worldbank.org/v2/country/USA/indicator/EG.IMP.CONS.ZS?format=json&per_page=10',
-           'https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=86400',
-           'https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=US%20defense%20budget',
-           'https://api.stlouisfed.org/',
-           'https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm',
-           'https://www.treasurydirect.gov/TA_WS/securities/announced?format=json']
-          def check(url):
-           try:
-            req=u.Request(url,headers={'User-Agent':'rblvnt.com community data (https://github.com/rebelventures/rblvnt/issues)'})
-            with u.urlopen(req,timeout=18) as r:
-             data=r.read(5000000).decode('utf-8','replace')
-             print('SOURCE',url.split('/')[2],len(data),repr(data[:420] if not '<html' in data[:300].lower() else data[:40]),'product links',data.count('/products/'))
-           except Exception as e:print('SOURCE',url.split('/')[2],str(e)[:100])
-          with cf.ThreadPoolExecutor(6) as pool:list(pool.map(check,urls))
-          PY
+          python -m pip install --quiet beautifulsoup4==4.13.4 PyYAML==6.0.2
+          python storefront.py
+          git add -- storefront.json
+      - name: Publish only the snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Refresh storefront data" -- rblvnt.agents/storefront.json
+          gh auth setup-git
+          git push origin HEAD:rblvnt.agents
