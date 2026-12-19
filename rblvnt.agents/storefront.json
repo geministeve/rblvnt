@@ -1,7 +1,7 @@
 {
  "treasury": {
   "source": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml?data=daily_treasury_yield_curve&field_tdr_date_value=2026",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    {
@@ -50,7 +50,7 @@
  },
  "auctions": {
   "source": "https://www.treasurydirect.gov/TA_WS/securities/announced?format=json",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    {
@@ -92,7 +92,7 @@
  },
  "moon": {
   "source": "https://aa.usno.navy.mil/api/moon/phases/date?date=2026-12-19&nump=12",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    {
@@ -147,7 +147,7 @@
  },
  "energy": {
   "source": "https://www.eia.gov/totalenergy/data/browser/csv.php?tbl=T01.01",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    {
@@ -274,7 +274,7 @@
  },
  "trade": {
   "source": "https://www.census.gov/foreign-trade/balance/c0004.html",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    {
@@ -401,7 +401,7 @@
  },
  "ai": {
   "source": "https://metr.org/assets/benchmark_results_1_1.yaml",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    {
@@ -548,7 +548,7 @@
  },
  "apps": {
   "source": "https://rss.marketingtools.apple.com/api/v2/us/apps/top-paid/10/apps.json",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    {
@@ -569,15 +569,15 @@
     "name": "2AM CAM",
     "url": "https://apps.apple.com/us/app/2am-cam/id6793744610",
     "rank": 3,
-    "previousRank": 4,
-    "change": 1
+    "previousRank": 3,
+    "change": 0
    },
    {
     "name": "Procreate Pocket",
     "url": "https://apps.apple.com/us/app/procreate-pocket/id916366645",
     "rank": 4,
-    "previousRank": 3,
-    "change": -1
+    "previousRank": 4,
+    "change": 0
    },
    {
     "name": "AnkiMobile Flashcards",
@@ -601,32 +601,32 @@
     "change": 0
    },
    {
-    "name": "TonalEnergy Tuner & Metronome",
-    "url": "https://apps.apple.com/us/app/tonalenergy-tuner-metronome/id497716362",
+    "name": "TypeDraw: Your Notebook",
+    "url": "https://apps.apple.com/us/app/typedraw-your-notebook/id6822194774",
     "rank": 8,
     "previousRank": 9,
     "change": 1
    },
    {
-    "name": "TypeDraw: Your Notebook",
-    "url": "https://apps.apple.com/us/app/typedraw-your-notebook/id6822194774",
+    "name": "TonalEnergy Tuner & Metronome",
+    "url": "https://apps.apple.com/us/app/tonalenergy-tuner-metronome/id497716362",
     "rank": 9,
     "previousRank": 8,
     "change": -1
    },
    {
-    "name": "Divine Worship Pew Missal",
-    "url": "https://apps.apple.com/us/app/divine-worship-pew-missal/id6792947497",
+    "name": "Jump Desktop (RDP, VNC, Fluid)",
+    "url": "https://apps.apple.com/us/app/jump-desktop-rdp-vnc-fluid/id364876095",
     "rank": 10,
     "previousRank": null,
     "change": null
    }
   ],
-  "previousCheck": "2026-12-19T00:59:14+00:00"
+  "previousCheck": "2026-12-19T12:47:34+00:00"
  },
  "games": {
   "source": "https://store.steampowered.com/api/featuredcategories?cc=us&l=english",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    {
@@ -658,53 +658,53 @@
     "change": -1
    },
    {
+    "name": "Steam Machine",
+    "url": "https://store.steampowered.com/app/4165910/",
+    "rank": 5,
+    "previousRank": null,
+    "change": null
+   },
+   {
+    "name": "Steam Machine",
+    "url": "https://store.steampowered.com/app/4165910/",
+    "rank": 6,
+    "previousRank": null,
+    "change": null
+   },
+   {
     "name": "ELDEN RING",
     "url": "https://store.steampowered.com/app/1245620/",
-    "rank": 5,
+    "rank": 7,
     "previousRank": 5,
-    "change": 0
+    "change": -2
    },
    {
     "name": "Baldur's Gate 3",
     "url": "https://store.steampowered.com/app/1086940/",
-    "rank": 6,
+    "rank": 8,
     "previousRank": 6,
-    "change": 0
-   },
-   {
-    "name": "Defilade",
-    "url": "https://store.steampowered.com/app/5246700/",
-    "rank": 7,
-    "previousRank": 7,
-    "change": 0
+    "change": -2
    },
    {
     "name": "Bodycam",
     "url": "https://store.steampowered.com/app/2406770/",
-    "rank": 8,
+    "rank": 9,
     "previousRank": 8,
-    "change": 0
+    "change": -1
    },
    {
     "name": "Call of Duty®: Modern Warfare® 4",
     "url": "https://store.steampowered.com/app/4435490/",
-    "rank": 9,
-    "previousRank": 9,
-    "change": 0
-   },
-   {
-    "name": "Steam Controller",
-    "url": "https://store.steampowered.com/app/4165870/",
     "rank": 10,
-    "previousRank": 10,
-    "change": 0
+    "previousRank": 9,
+    "change": -1
    }
   ],
-  "previousCheck": "2026-12-19T00:59:14+00:00"
+  "previousCheck": "2026-12-19T12:47:34+00:00"
  },
  "shoes": {
   "source": "https://www.allbirds.com/collections/mens-shoes?sort_by=best-selling",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    {
@@ -778,11 +778,11 @@
     "change": 0
    }
   ],
-  "previousCheck": "2026-12-19T00:59:14+00:00"
+  "previousCheck": "2026-12-19T12:47:34+00:00"
  },
  "BTC": {
   "source": "https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=86400",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    [
@@ -2749,7 +2749,7 @@
  },
  "ETH": {
   "source": "https://api.exchange.coinbase.com/products/ETH-USD/candles?granularity=86400",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    [
@@ -4716,7 +4716,7 @@
  },
  "world": {
   "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=international%20diplomacy%20global%20economy",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    {
@@ -4724,12 +4724,6 @@
     "publisher": "TheCable",
     "url": "https://www.thecable.ng/tinubus-g20-diplomacy-moves-nigeria-from-the-periphery-to-the-centre/",
     "date": "2026-12-18T19:02:00+00:00"
-   },
-   {
-    "title": "Pakistan seeks role as global dialogue hub, says Ahsan Iqbal",
-    "publisher": "The Nation",
-    "url": "https://www.nation.com.pk/19-Dec-2026/pakistan-seeks-role-global-dialogue-hub-says-ahsan-iqbal",
-    "date": "2026-12-18T16:56:00+00:00"
    },
    {
     "title": "Florida’s economy, global diplomacy, and protests at the G20 Summit",
@@ -4754,24 +4748,48 @@
     "publisher": "Hindustan Times on MSN",
     "url": "https://www.msn.com/en-in/news/other/cultural-diplomacy-and-its-place-in-the-global-creative-economy/ar-AA2jl8xP",
     "date": "2026-12-11T01:49:01+00:00"
+   },
+   {
+    "title": "Trust at its lowest point since WW2, but global economy stays resilient, WEF official tells Euronews",
+    "publisher": "Euronews on MSN",
+    "url": "https://www.msn.com/en-us/money/general/trust-at-its-lowest-point-since-ww2-but-global-economy-stays-resilient-wef-official-tells-euronews/ar-AA2j7wYn",
+    "date": "2026-12-08T06:32:04+00:00"
    }
   ]
  },
  "technology": {
   "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=AI%20technology%20regulation",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    {
-    "title": "Kevin O’Leary warns excessive AI regulation could hand China an edge over US, defends sale of older AI chips to Beijing: ‘I’m afraid of America losing’",
-    "publisher": "Benzinga on MSN",
-    "url": "https://www.msn.com/en-us/news/other/kevin-o-leary-warns-excessive-ai-regulation-could-hand-china-an-edge-over-us-defends-sale-of-older-ai-chips-to-beijing-i-m-afraid-of-america-losing/ar-AA2jUQXz",
-    "date": "2026-12-18T23:48:41+00:00"
+    "title": "We’re finally seeing a desire for national AI regulation",
+    "publisher": "The Wall Street Journal on MSN",
+    "url": "https://www.msn.com/en-us/news/other/we-re-finally-seeing-a-desire-for-national-ai-regulation/ar-AA2jVMxk",
+    "date": "2026-12-19T07:00:00+00:00"
+   },
+   {
+    "title": "The push is on for AI regulations and oversight. Who will it protect and who will it benefit?",
+    "publisher": "APG of Wisconsin",
+    "url": "https://www.apg-wi.com/rice_lake_chronotype/news/the-push-is-on-for-ai-regulations-and-oversight-who-will-it-protect-and-who/article_911a80d6-945a-5718-b225-af0c12b91f5e.html",
+    "date": "2026-12-19T05:20:00+00:00"
+   },
+   {
+    "title": "60% Of Voters Disapprove Of Trump's Handling Of AI. Pollster Says He's On The 'Wrong Side Of Public Opinion.'",
+    "publisher": "International Business Times on MSN",
+    "url": "https://www.msn.com/en-us/news/other/60-of-voters-disapprove-of-trumps-handling-of-ai-pollster-says-hes-on-the-wrong-side-of-public-opinion/ar-AA2jL0fg",
+    "date": "2026-12-17T03:52:02+00:00"
+   },
+   {
+    "title": "Hakeem Jeffries unveils 10-point 'AI Bill of Rights' to keep technology under human control",
+    "publisher": "MEAWW News",
+    "url": "https://news.meaww.com/hakeem-jeffries-unveils-10-point-ai-bill-of-rights-to-keep-technology-under-human-control",
+    "date": "2026-12-16T21:51:00+00:00"
    },
    {
     "title": "Colorado's incoming Democrats join push for AI regulation",
     "publisher": "Axios on MSN",
-    "url": "https://www.msn.com/en-us/news/other/colorado-s-incoming-democrats-join-push-for-ai-regulation/ar-AA2jInQD",
+    "url": "https://www.msn.com/en-us/news/other/colorados-incoming-democrats-join-push-for-ai-regulation/ar-AA2jInQD",
     "date": "2026-12-16T12:29:11+00:00"
    },
    {
@@ -4779,30 +4797,12 @@
     "publisher": "CNBC on MSN",
     "url": "https://www.msn.com/en-us/money/markets/jeffries-releases-ai-bill-of-rights-laying-out-democrats-plan-to-regulate-the-technology/ar-AA2jHolG",
     "date": "2026-12-16T09:30:02+00:00"
-   },
-   {
-    "title": "AI oversight bill proposes an FDA-like regulatory agency for industry",
-    "publisher": "CNBC",
-    "url": "https://www.cnbc.com/2026/12/16/ai-commission-greg-landsman.html",
-    "date": "2026-12-16T04:50:00+00:00"
-   },
-   {
-    "title": "Trump says he’s open to ‘some regulation’ on AI",
-    "publisher": "POLITICO on MSN",
-    "url": "https://www.msn.com/en-us/news/other/trump-says-he-s-open-to-some-regulation-on-ai/ar-AA2jCHf9",
-    "date": "2026-12-15T13:59:26+00:00"
-   },
-   {
-    "title": "OpenAI's Leaders Are Pushing for a New Federal Agency to Regulate AI Tech",
-    "publisher": "U.S. News & World Report",
-    "url": "https://www.usnews.com/news/business/articles/2026-12-15/openais-leaders-are-pushing-for-a-new-federal-agency-to-regulate-ai-tech",
-    "date": "2026-12-15T02:25:00+00:00"
    }
   ]
  },
  "economy": {
   "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=US%20economy",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    {
@@ -4818,34 +4818,34 @@
     "date": "2026-12-18T08:37:00+00:00"
    },
    {
+    "title": "Population decline is on the horizon. What it means for the US economy",
+    "publisher": "Barron's on MSN",
+    "url": "https://www.msn.com/en-us/money/economy/population-decline-is-on-the-horizon-what-it-means-for-the-us-economy/ar-AA2jR2eH",
+    "date": "2026-12-18T03:30:00+00:00"
+   },
+   {
     "title": "Azerbaijan deepens US economic ties and backs 'stability belt' at Miami G20",
     "publisher": "Euronews on MSN",
     "url": "https://www.msn.com/en-au/news/other/azerbaijan-deepens-us-economic-ties-and-backs-stability-belt-at-miami-g20/ar-AA2jLQ1t",
     "date": "2026-12-17T03:08:38+00:00"
    },
    {
-    "title": "US Treasury yields rise following flurry of economic data; Eurozone yields mixed",
-    "publisher": "The Wall Street Journal on MSN",
-    "url": "https://www.msn.com/en-us/news/other/us-treasury-yields-mixed-after-us-economic-data-eurozone-yields-fall/ar-AA2jFzMg",
-    "date": "2026-12-16T13:27:00+00:00"
-   },
-   {
-    "title": "US homebuilders’ confidence falls to 15-year low in warning for 2027 economy",
-    "publisher": "The Guardian",
-    "url": "https://www.theguardian.com/business/2026/dec/16/us-homebuilders-confidence-falls",
-    "date": "2026-12-16T11:22:00+00:00"
-   },
-   {
     "title": "The Latest: Trump Administration Begins Tracking How AI Is Transforming the US Economy",
     "publisher": "U.S. News & World Report",
     "url": "https://www.usnews.com/news/politics/articles/2026-12-16/the-latest-trump-gives-xi-vip-treatment-at-g20-with-little-substance-showing-from-their-meetings",
     "date": "2026-12-16T00:44:00+00:00"
+   },
+   {
+    "title": "US economy faces ‘a new kind of fragility’ as cyber risks grow, Fed official warns",
+    "publisher": "CNN on MSN",
+    "url": "https://www.msn.com/en-us/news/other/us-economy-faces-a-new-kind-of-fragility-as-cyber-risks-grow-fed-official-warns/ar-AA2jAxmE",
+    "date": "2026-12-15T02:00:22+00:00"
    }
   ]
  },
  "defense": {
   "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=US%20defense%20budget",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    {
@@ -4863,27 +4863,45 @@
    {
     "title": "Canada defends military spending as US moves to bar it from war games",
     "publisher": "Newsweek on MSN",
-    "url": "https://www.msn.com/en-us/money/general/canada-defends-military-spending-as-us-moves-to-bar-it-from-war-games/ar-AA2j6UrF",
-    "date": "2026-12-08T04:32:38+00:00"
+    "url": "https://www.msn.com/en-us/news/other/canada-defends-military-spending-as-us-moves-to-bar-it-from-war-games/ar-AA2j6UrF",
+    "date": "2026-12-08T10:11:00+00:00"
    },
    {
-    "title": "US Defense Chief Hegseth Urges Japan to Ramp Up Defense Spending",
-    "publisher": "Bloomberg",
-    "url": "https://www.bloomberg.com/news/articles/2026-12-06/us-defense-chief-hegseth-urges-japan-to-ramp-up-defense-spending",
-    "date": "2026-12-05T19:04:00+00:00"
+    "title": "IDF warns of budget crisis as US freezes military aid, threatening defense procurement",
+    "publisher": "The Jerusalem Post on MSN",
+    "url": "https://www.msn.com/en-ca/news/other/idf-warns-of-budget-crisis-as-us-freezes-military-aid-threatening-defense-procurement/ar-AA2j2LD8",
+    "date": "2026-12-07T08:35:22+00:00"
    }
   ]
  },
  "alliances": {
   "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=NATO%20defense%20spending",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
+   {
+    "title": "NATO, Russia, and the rise of the far right",
+    "publisher": "TIME",
+    "url": "https://time.com/newsletter/the-brief/2026/12/19/nato-russia-and-the-rise-of-the-far-right/",
+    "date": "2026-12-19T05:42:00+00:00"
+   },
    {
     "title": "Defending Europe: NATO, Russia, and the Rise of the Far Right",
     "publisher": "TIME",
     "url": "https://time.com/article/2026/12/19/defending-europe-nato-russia-and-the-rise-of-the-far-right/",
     "date": "2026-12-19T04:00:00+00:00"
+   },
+   {
+    "title": "Russian Troop Buildup on NATO Frontier Continues Amid ‘Hybrid Warfare’ Attacks",
+    "publisher": "The National Interest on MSN",
+    "url": "https://www.msn.com/en-us/news/other/russian-troop-buildup-on-nato-frontier-continues-amid-hybrid-warfare-attacks/ar-AA2jTkZ8",
+    "date": "2026-12-18T13:01:00+00:00"
+   },
+   {
+    "title": "Canada and Italy are partnering on defence as they strive to achieve NATO spending targets",
+    "publisher": "The Globe and Mail",
+    "url": "https://www.theglobeandmail.com/business/commentary/article-canada-italy-partnering-on-defence-nato-spending-targets/",
+    "date": "2026-12-18T03:00:00+00:00"
    },
    {
     "title": "NATO auditors emphasise public trust as Spain outlines defence spending priorities",
@@ -4896,30 +4914,12 @@
     "publisher": "FORGOTTEN HISTORY on MSN",
     "url": "https://www.msn.com/en-ca/news/other/trump-demanded-higher-defense-spending-from-nato-allies-america-accounted-for-64-of-their-combined-military-expenditure-in-2024/vi-AA2jAxwc",
     "date": "2026-12-15T02:21:37+00:00"
-   },
-   {
-    "title": "Britain in talks with Nato over what counts as defence spending as 2035 target looms",
-    "publisher": "LBC",
-    "url": "https://www.lbc.co.uk/article/john-heasley-nato-britain-defence-spending-broaden-5HjdpMp_2/",
-    "date": "2026-12-13T12:03:00+00:00"
-   },
-   {
-    "title": "Healey indicates UK may seek to redefine defence spending to meet Nato target",
-    "publisher": "The Guardian",
-    "url": "https://www.theguardian.com/politics/2026/dec/13/healey-indicates-uk-may-seek-to-redefine-defence-spending-to-meet-nato-target",
-    "date": "2026-12-13T04:20:00+00:00"
-   },
-   {
-    "title": "Defense Minister: NATO Can Withstand Russian Attacks for 1 Week",
-    "publisher": "Yahoo",
-    "url": "https://www.yahoo.com/news/world/articles/defense-minister-nato-withstand-russian-132829040.html",
-    "date": "2026-12-09T05:27:00+00:00"
    }
   ]
  },
  "fomc": {
   "source": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
-  "checked": "2026-12-19T12:47:34+00:00",
+  "checked": "2026-12-19T21:42:28+00:00",
   "failed": false,
   "items": [
    {
@@ -5529,7 +5529,7 @@
  "reports1067983": {
   "source": "https://stockanalysis.com/stocks/brk.b/filings/",
   "failed": true,
-  "attempted": "2026-12-19T12:47:34+00:00",
+  "attempted": "2026-12-19T21:42:28+00:00",
   "ticker": "BRK.B",
   "name": "Berkshire Hathaway"
  },
