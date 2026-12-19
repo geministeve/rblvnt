@@ -66,9 +66,9 @@ jobs:
                   assert(!/unavailable/i.test(await page.locator('#scores').innerText()))
                 }else{
                   await page.locator('#stories a').first().waitFor()
-                  assert.equal(await page.locator('#baseline').innerText(),'Published baseline')
+                  assert.equal(await page.locator('#baseline').textContent(),'Published baseline')
                   await page.locator('#v0').press('ArrowLeft')
-                  assert.match(await page.locator('#baseline').innerText(),/Local/)
+                  assert.match(await page.locator('#baseline').textContent(),/Local/)
                 }
                 const size=await page.evaluate(()=>document.documentElement.scrollWidth)
                 console.log(path,width,size)
