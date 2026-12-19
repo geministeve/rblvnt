@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.request import Request,urlopen
 from urllib.parse import urljoin,quote
 from bs4 import BeautifulSoup
+from email.utils import parsedate_to_datetime
 import csv,io,json,math,re,yaml,xml.etree.ElementTree as ET
 
 now=datetime.now(timezone.utc)
@@ -45,8 +46,28 @@ def treasury(raw):
 
 @source('auctions','https://www.treasurydirect.gov/TA_WS/securities/announced?format=json')
 def auctions(raw):
+    print('DATES',[(r.get('auctionDate'),r.get('securityTerm')) for r in json.loads(raw)[:2]], max(r.get('auctionDate','') or '' for r in json.loads(raw)))
     rows=[dict(date=x['auctionDate'][:10],event=x['securityTerm']+' '+x['securityType']+' auction',cusip=x['cusip']) for x in json.loads(raw) if (x.get('auctionDate') or '')[:10]>=today]
     return sorted(rows,key=lambda x:x['date'])[:30]
+
+@source('fomc','https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm')
+def fomc(raw):
+    doc=BeautifulSoup(raw,'html.parser')
+    rows=[]
+    for el in doc.select('.fomc-meeting'):
+        head=el.find_previous(class_='panel-heading')
+        if not head:continue
+        year=re.search(r'20[0-9]{2}',head.get_text())
+        m=el.select_one('.fomc-meeting__month')
+        d=el.select_one('.fomc-meeting__date')
+        if not year or not m or not d:continue
+        try:
+            month=m.get_text(strip=True).split('/')[-1][:3]
+            end=re.findall(r'[0-9]+',d.get_text())[-1]
+            dt=datetime.strptime(year[0]+month+end,'%Y%b%d').date().isoformat()
+            if dt>=today:rows.append(dict(date=dt,event='FOMC meeting ends'))
+        except (IndexError,ValueError):continue
+    return sorted(rows,key=lambda x:x['date'])[:12]
 
 @source('moon','https://aa.usno.navy.mil/api/moon/phases/date?date='+today+'&nump=12')
 def moon(raw):
@@ -54,6 +75,7 @@ def moon(raw):
 
 @source('energy','https://www.eia.gov/totalenergy/data/browser/csv.php?tbl=T01.01')
 def energy(raw):
+    print('ENERGY',raw[:330].replace('\n',' '),set(r.get('MSN') for r in csv.DictReader(io.StringIO(raw))))
     rows={}
     for r in csv.DictReader(io.StringIO(raw)):
         m=r['YYYYMM']
@@ -79,8 +101,7 @@ def trade(raw):
 @source('ai','https://metr.org/assets/benchmark_results_1_1.yaml')
 def ai(raw):
     d=yaml.safe_load(raw)
-    first=next(iter(d['results'].values()))
-    print('METR schema',str(first)[:700])
+
     rows=[]
     for key,item in d['results'].items():
         metrics=item['metrics']
@@ -98,10 +119,8 @@ def games(raw):
 @source('shoes','https://www.allbirds.com/collections/mens-shoes?sort_by=best-selling')
 def shoes(raw):
     doc=BeautifulSoup(raw,'html.parser')
-    print('retail sort',str(doc.select('option[selected]'))[:200], 'grid',[(el.name,el.get('id'),str(el.get('class'))[:80]) for el in doc.select('[id*=roductGrid], [id*=roduct-grid], main')[:4]])
     root=doc.select_one('#product-grid, #ProductGridContainer, main')
     links=[]
-    print('retail example',str(root.select_one('a[href*="/products/"]'))[:210])
     for a in root.select('a[href*="/products/"]'):
         href=urljoin(jobs['shoes'][0],a['href'].split('?')[0])
         if not href.startswith('https://www.allbirds.com/products/') or any(x['url']==href for x in links):continue
@@ -114,15 +133,19 @@ for symbol in ['BTC','ETH']:
     def candles(raw):
         return [[c[0],None,None,c[3],c[4]] for c in json.loads(raw) if datetime.fromtimestamp(c[0],timezone.utc).date()<now.date()][:280]
 
-for name,query in [('world','world news'),('technology','technology artificial intelligence'),('economy','US economy inflation markets'),('defense','US defense budget procurement policy'),('alliances','NATO defense policy diplomacy')]:
+for name,query in [('world','international diplomacy global economy'),('technology','technology artificial intelligence'),('economy','US economy inflation markets'),('defense','US defense budget procurement policy'),('alliances','NATO defense policy diplomacy')]:
     @source(name,'https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q='+quote(query))
     def news(raw):
         rows=[]
         for x in json.loads(raw)['stories']:
             if not x.get('title') or not x.get('source') or not x.get('url','').startswith('https://'):continue
-            when=datetime.fromisoformat(x['date'].replace('Z','+00:00'))
+            try:
+                try: when=datetime.fromisoformat(x['date'].replace('Z','+00:00'))
+                except ValueError: when=parsedate_to_datetime(x['date'])
+                when=when.astimezone(timezone.utc)
+            except (KeyError,ValueError,TypeError):continue
             if now-timedelta(days=14)<=when<=now:
-                rows.append(dict(title=x['title'][:240],publisher=x['source'][:90],url=x['url'][:1800],date=x['date']))
+                rows.append(dict(title=x['title'][:240],publisher=x['source'][:90],url=x['url'][:1800],date=when.isoformat()))
         return sorted(rows,key=lambda x:x['date'],reverse=True)[:6]
 
 if __name__=='__main__':
