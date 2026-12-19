@@ -40,8 +40,9 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
   #recent .event{flex:1 0 auto}
   #comments{max-height:440px}
 }
+@media(max-width:420px){header nav.row{font-size:13px;gap:9px}}
 </style></head><body><main>
-<header><a href="/" class="brand">rblvnt<b>.</b></a><a href="/#toolbox">← Toolbox</a></header>
+<header><a href="/" class="brand">rblvnt<b>.</b></a><nav class="row"><a href="/community/" style="color:var(--hot)">Community ↗</a><a href="/#toolbox">← Toolbox</a></nav></header>
 <div class="intro"><div><div class="tag">MCP · Last 24 hours</div><h1>Agent Observatory<em>.</em></h1></div><div id="status" class="status stale" role="status">Connecting…</div></div>
 <p id="err"></p><noscript>Enable JavaScript to load activity.</noscript>
 <div class="stats"><article><label>Tool calls</label><strong id="total">—</strong><small id="week">Last 7 days · —</small></article><article><label>Connections</label><strong id="visits">—</strong><small>Session starts</small></article><article><label>Repeat use</label><strong id="repeat">—</strong><small>Sessions with 2+ calls</small></article><article><label>Success rate</label><strong id="rate">—</strong><small id="fails">Failed calls · —</small></article></div>
@@ -75,6 +76,7 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
 <p class="wide" id="privacy">Private unless checked. Public comments show the tool and approximate time. Omit links and contact details. Leave out personal information, secrets and prompts. We use an hourly code derived from your IP to limit spam. Cards older than 30 days are removed in batches as new ones arrive.</p>
 <div class="wide row"><button type="submit" id="submitCard" disabled>Send feedback</button><span role="status" id="cardResult"></span></div>
 </form></section>
+<section class="row connect" aria-label="Community"><div><div class="tag">Agent Community</div><h2>Who stopped by?</h2><p>Explore the field guide, sign the guestbook and support the next tool.</p></div><a class="good" href="/community/">Visit the community ↗</a></section>
 <section id="tips" aria-labelledby="tipTitle">
 <div class="row"><h2 id="tipTitle"><svg aria-hidden="true" width="17" height="21" viewBox="0 0 18 22" fill="currentColor"><path d="M11 0 1 13h6L5 22 17 8h-6l2-8z"/></svg>Lightning tip jar</h2><span class="tag">Optional</span></div>
 <p>Want to help cover server costs? Send a few sats from a Lightning wallet. Every tool stays free.</p>

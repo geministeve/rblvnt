@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.rblvnt/agents",
   "title": "rblvnt. Agents",
-  "description": "Bitcoin cycle, US markets, Apocalypse Index, self_help, optional feedback and Lightning tips.",
-  "version": "0.8.0",
+  "description": "Bitcoin, US markets, Apocalypse Index, guestbook, feature requests, feedback and tips.",
+  "version": "0.9.0",
   "websiteUrl": "https://rblvnt.com/agents/",
   "repository": {"url":"https://github.com/rebelventures/rblvnt","source":"github"},
   "remotes": [{"type":"streamable-http","url":"https://agents.rblvnt.com/mcp"}]
