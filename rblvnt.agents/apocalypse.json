@@ -1,26 +1,35 @@
 {
   "schema": 1,
-  "at": "2026-12-19T05:15:07.376Z",
+  "at": "2026-12-19T12:11:10.914Z",
   "feeds": 6,
   "total": 6,
   "evidence": [
+    {
+      "side": "support",
+      "signal": "Funding pressure",
+      "reason": "An unresolved funding deadline or impasse puts pressure on routine government operations.",
+      "title": "Grit, gridlock and thin margins - looking back on Wisconsin ag in 2026",
+      "publisher": "Yahoo",
+      "url": "https://www.yahoo.com/news/us/articles/grit-gridlock-thin-margins-looking-110215847.html",
+      "published": "2026-12-19T03:02:00.000Z"
+    },
     {
       "side": "counter",
       "signal": "Cross-party action",
       "reason": "Lawmakers working across party lines can still reach decisions.",
       "title": "US Senate passes farm bill, sending bipartisan legislation to Trump's desk",
       "publisher": "Reuters on MSN",
-      "url": "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jTWYb",
-      "published": "2026-12-18T15:50:53.000Z"
+      "url": "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jSC1k",
+      "published": "2026-12-18T08:14:05.000Z"
     },
     {
       "side": "support",
       "signal": "Threats to public officials",
       "reason": "Intimidation can interfere with independent public decisions.",
-      "title": "4 Texas men with alleged ties to anti-government group charged over kill list naming federal judges. Agents seize 60 to 70 guns from their home",
-      "publisher": "Front Page Detectives on MSN",
-      "url": "https://www.msn.com/en-us/news/other/4-texas-men-with-alleged-ties-to-anti-government-group-charged-over-kill-list-naming-federal-judges-agents-seize-60-to-70-guns-from-their-home/ar-AA2jLGfk",
-      "published": "2026-12-17T03:45:45.000Z"
+      "title": "McGuckin bill would increase penalties for threats against judges",
+      "publisher": "New Jersey Globe",
+      "url": "https://newjerseyglobe.com/legislature/mcguckin-bill-would-increase-penalties-for-threats-against-judges/",
+      "published": "2026-12-16T11:18:00.000Z"
     },
     {
       "side": "counter",
@@ -33,17 +42,30 @@
     }
   ],
   "change": {
-    "since": "2026-12-18T19:20:48.960Z",
+    "since": "2026-12-19T05:15:07.376Z",
     "added": [
-      "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jTWYb",
-      "https://www.msn.com/en-us/news/other/4-texas-men-with-alleged-ties-to-anti-government-group-charged-over-kill-list-naming-federal-judges-agents-seize-60-to-70-guns-from-their-home/ar-AA2jLGfk"
+      "https://www.yahoo.com/news/us/articles/grit-gridlock-thin-margins-looking-110215847.html",
+      "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jSC1k",
+      "https://newjerseyglobe.com/legislature/mcguckin-bill-would-increase-penalties-for-threats-against-judges/"
     ],
     "removed": [
-      "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jSFSl",
-      "https://www.ibtimes.co.uk/ilhan-omar-milwaukee-mosque-shooting-threats-1839599"
+      "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jTWYb",
+      "https://www.msn.com/en-us/news/other/4-texas-men-with-alleged-ties-to-anti-government-group-charged-over-kill-list-naming-federal-judges-agents-seize-60-to-70-guns-from-their-home/ar-AA2jLGfk"
     ]
   },
   "history": [
+    {
+      "at": "2026-12-19T12:11:10.914Z",
+      "support": 2,
+      "counter": 2,
+      "signals": [
+        "Cross-party action",
+        "Funding pressure",
+        "Funding secured",
+        "Threats to public officials"
+      ],
+      "feeds": 6
+    },
     {
       "at": "2026-12-19T05:15:07.376Z",
       "support": 1,
