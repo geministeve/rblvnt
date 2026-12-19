@@ -24,10 +24,11 @@ function setup(){
 test('web and MCP feedback stay separate from activity',async()=>{
   const {db,OBS,request,send}=setup()
   const catalog=await (await request('',undefined,'GET')).json()
-  assert.equal(catalog.tools.length,24)
+  assert.equal(catalog.tools.length,25)
   const card=catalog.tools.find(t=>t.name==='submit_feedback')
   assert.equal(card.annotations.readOnlyHint,false)
-  assert.equal(card.inputSchema.properties.tool.enum.length,17)
+  assert.equal(card.inputSchema.properties.tool.enum.length,18)
+  assert(card.inputSchema.properties.tool.enum.includes('ai_evidence_brief'))
   assert.equal((await request('feedback',{tool,rating:5})).status,201)
   assert.equal((await send({tool,comment:'  private note  '})).result.isError,false)
   assert.equal((await send({tool,rating:1,comment:'needs work'})).result.isError,false)
