@@ -136,6 +136,37 @@ function raw(ind,arrays,t){
 }
 function zscore(x,prior){const a=prior.filter(ok);if(!ok(x)||a.length<126)return null;const s=sd(a);return s>1e-10?clamp((x-mean(a))/s):null;}
 const safeSub=(a,b)=>ok(a)&&ok(b)?a-b:null;
+// Independent, experimental Zweig-inspired thrust. These are ETF relative-strength
+// relationships, not exchange-wide advance/decline counts. Only private imports
+// may supply prices. Use the equity-session calendar, not delayed macro dates.
+export const THRUST_ETFS=['SPY','BKLN','BIL','LQD','IEF','KRE','RSP','IWM','SPHB','SPLV','XLF','XLY','XLI','XLU','XLP'];
+const THRUST_METHOD='etf-relative-breadth-v1';
+export function calculateRecoveryThrust(privateSeries={}, {today=new Date().toISOString().slice(0,10)}={}){
+ const dates=[...new Set(THRUST_ETFS.flatMap(k=>Object.keys(privateSeries[k]||{})))].filter(d=>validDate(d)&&weekdays(d)&&d<today).sort();
+ const history=[];let previous=null,ema=null,washout=null,lastSignal=null,votes=0;
+ for(let i=0;i<dates.length;i++){
+  const date=dates[i],values=THRUST_ETFS.map(k=>privateSeries[k]?.[date]);
+  const missing=THRUST_ETFS.filter((_,j)=>!ok(values[j])||values[j]<=0);
+  let point={date,ema:null,advancing:null,status:'missing',recovery:null,missing,washoutAge:null,lastSignal};
+  if(missing.length){previous=null;ema=null;washout=null;votes=0;history.push(point);continue;}
+  const [spy,bkln,bil,lqd,ief,kre,rsp,iwm,sphb,splv,xlf,xly,xli,xlu,xlp]=values;
+  const relative=[bkln/bil,lqd/ief,kre/spy,rsp/spy,iwm/spy,sphb/splv,(Math.log(xlf)+Math.log(xly)+Math.log(xli))/3-(Math.log(xlu)+Math.log(xlp))/2];
+  point.status='warming';
+  if(previous){
+   const advancing=relative.reduce((n,x,j)=>n+(x>previous[j]?1:x<previous[j]?0:0.5),0);
+   const before=ema;ema=ema===null?advancing/7:ema+(2/11)*(advancing/7-ema);votes++;
+   if(ema<0.40)washout=i;
+   const age=washout===null?null:i-washout;
+   const ready=votes>=30;
+   const recovery=ready?before!==null&&before<=0.615&&ema>0.615&&age!==null&&age<=10:null;
+   if(recovery)lastSignal=date;
+   point={date,status:ready?'ready':'warming',ema:rounded(ema),advancing,missing:[],washoutAge:age,recovery,lastSignal};
+  }
+  previous=relative;history.push(point);
+ }
+ const latest=history.at(-1)||{date:null,ema:null,advancing:null,status:'import',recovery:null,missing:THRUST_ETFS,washoutAge:null,lastSignal:null};
+ return {method:THRUST_METHOD,experimental:true,...latest,history};
+}
 export function calculate(input,{today=new Date().toISOString().slice(0,10),privateSeries={},historyLimit=1800}={}){
  const series={...input,...privateSeries}, dates=Object.keys(series.DGS2||series.SPY||{}).filter(d=>validDate(d)&&weekdays(d)&&d<today&&ok((series.DGS2||series.SPY)[d])).sort();
  // Delayed OFR is the common observation-date ceiling. No mixing future observations into a daily score.
@@ -146,6 +177,8 @@ export function calculate(input,{today=new Date().toISOString().slice(0,10),priv
  const privateMode=Object.keys(privateSeries).length>0;
  const definitions=privateMode?INDICATORS:PUBLIC_INDICATORS;
  const tracks=definitions.map(ind=>{const a=ind.keys.map(k=>data[k]);const levels=calendar.map((_,t)=>raw(ind,a,t));return {ind,a,levels,z:levels.map((v,t)=>zscore(v,levels.slice(Math.max(0,t-252),t)))};});
+ const {history:thrustHistory,...thrust}=calculateRecoveryThrust(privateSeries,{today});
+ const thrustByDate=new Map(thrustHistory.map(x=>[x.date,x.recovery]));
  const history=[],composites=[];let lastPanic=null,lastRecovery=null;
  for(let t=0;t<calendar.length;t++){
   const rows=tracks.map(({ind,levels,z,a})=>{
@@ -156,7 +189,7 @@ export function calculate(input,{today=new Date().toISOString().slice(0,10),priv
   const pillars=PILLARS.map((name,p)=>{const v=rows.filter((r,i)=>definitions[i].pillar===p&&ok(r.score));return {name,score:v.length?rounded(mean(v.map(r=>r.score))):null,available:v.length,total:definitions.filter(i=>i.pillar===p).length};});
   const usable=rows.filter(r=>ok(r.score)),improving=rows.filter(r=>r.trend20===1).length,evaluated=rows.filter(r=>r.trend20!==null).length,improving5=rows.filter(r=>r.trend5===1).length,evaluated5=rows.filter(r=>r.trend5!==null).length;
   const complete=usable.length===27&&evaluated===27, publicCount=definitions.filter(i=>!i.market).length, publicComplete=rows.filter((r,i)=>!definitions[i].market&&ok(r.score)).length===publicCount;
-  // A partial composite remains indicative; full panic/recovery rules require all 27.
+  // A partial composite remains indicative; the legacy panic rule requires all 27.
   const composite=usable.length>=12&&pillars.every(p=>ok(p.score))?mean(pillars.map(p=>p.score)):null;
   const signature=usable.map(r=>r.id).join('|');
   const comparables=composites.slice(Math.max(0,t-252)).filter(x=>x.signature===signature).map(x=>x.value);
@@ -166,11 +199,11 @@ export function calculate(input,{today=new Date().toISOString().slice(0,10),priv
   const riskScore=privateMode?riskZ:composite;
   const panic=privateMode&&complete&&ok(riskZ)?riskZ<=-1:null;
   if(panic)lastPanic=t;
-  let recovery=null;
-  if(privateMode&&complete&&ok(riskZ)){recovery=lastPanic!==null&&t>lastPanic&&t-lastPanic<=60&&improving>=20&&(lastRecovery===null||lastRecovery<lastPanic);if(recovery)lastRecovery=t;}
-  const point={date:calendar[t],composite:rounded(composite),riskScore:rounded(riskScore),riskZ:rounded(riskZ),available:usable.length,publicComplete,complete,improving,evaluated,improving5,evaluated5,panic,recovery};
+  let legacyRecovery=null;
+  if(privateMode&&complete&&ok(riskZ)){legacyRecovery=lastPanic!==null&&t>lastPanic&&t-lastPanic<=60&&improving>=20&&(lastRecovery===null||lastRecovery<lastPanic);if(legacyRecovery)lastRecovery=t;}
+  const point={date:calendar[t],composite:rounded(composite),riskScore:rounded(riskScore),riskZ:rounded(riskZ),available:usable.length,publicComplete,complete,improving,evaluated,improving5,evaluated5,panic,legacyRecovery,recovery:thrustByDate.get(calendar[t])??null};
   history.push({...point,pillars,...(t===calendar.length-1?{indicators:rows}:{})});
  }
  const latest=history.at(-1)||null;
- return {version:'0.2',mode:privateMode?'local market import':'public alternatives',total:27,publicCount:definitions.filter(i=>!i.market).length,latest,history:history.slice(-historyLimit).map(({pillars,indicators,...p})=>p),asOf:latest?.date||null};
+ return {version:'0.3',thrust,mode:privateMode?'local market import':'public alternatives',total:27,publicCount:definitions.filter(i=>!i.market).length,latest,history:history.slice(-historyLimit).map(({pillars,indicators,...p})=>p),asOf:latest?.date||null};
 }

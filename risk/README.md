@@ -1,4 +1,4 @@
-# Cross-Asset Risk Monitor v0.2
+# Cross-Asset Risk Monitor v0.3
 
 Independent RBLVNT experiment inspired by Jordi Visser's public discussion of six
 pillars, volatility adjustment and a 20-of-27 improvement threshold; not his
@@ -64,9 +64,27 @@ resulting market CSVs.
 
 `engine.mjs` retains the trailing 252-session z-score (minimum 126), equal pillar
 weights and breadth reporting. Public mode uses the mean of pillar z-scores, without a second composite z-score: there are too few fully comparable historical sessions for reliable restandardization. Dashed chart segments identify partial coverage. Local mode preserves coverage-comparable composite normalization.
-Public alternatives **do not activate panic/recovery flags** until separately
-validated. The original local model uses those research-only rules when
-coverage is complete. Histories are current-vintage research, not point-in-time
+Public alternatives **do not activate panic or recovery flags**. The full local
+market risk panel retains the original composite panic threshold and legacy
+20-of-27/60-session signal as `legacyRecovery` for research comparisons.
+The visible Recovery Thrust is now independent of the composite: 
+- Seven daily relative-strength votes across 15 ETF adjusted closes: BKLN/BIL,
+  LQD/IEF, KRE/SPY, RSP/SPY, IWM/SPY, SPHB/SPLV and the geometric mean of
+  XLF/XLY/XLI relative to XLU/XLP.
+- Rising = 1, falling = 0, equal = 0.5. Average the votes; apply a 10-session
+  EMA (alpha 2/11). After 30 consecutive daily vote observations, a crossing
+  above 0.615 within ten ETF sessions of a reading strictly below 0.40
+  fires the experimental thrust.
+- No macro, volatility index or Bitcoin history is needed for this signal.
+  Missing any ETF close resets warm-up. Its as-of date is the latest imported
+  ETF session, independent of the composite's OFR cutoff. History markers
+  appear on coincident risk panel dates. Older imports are explicitly dated.
+- Adapted from the published Zweig breadth-thrust thresholds, not true
+  exchange advance/decline counts. Sparse, potentially overlapping signals,
+  imperfect adjustment for ETF distributions, and lack of independent
+  validation mean this is a research indicator rather than a trading rule.
+  The public page requests a local import instead of substituting untested
+  proxies. No private histories or derived backtest results are published. Histories are current-vintage research, not point-in-time
 backtests. No forecast or investment recommendation.
 
 Run `node --test risk/engine.test.mjs`.
