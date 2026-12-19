@@ -108,3 +108,18 @@ test('storefront exposes public dial safely and reports missing chart sources',a
   assert.equal(d.turnoverPct,100)
   assert.equal(d.partial,true)
 })
+test('report fallback discloses limited coverage and never mislabels a report as a filing',async t=>{
+  t.mock.method(globalThis,'fetch',async url=>url.includes('data.sec.gov')?new Response(null,{status:403}):Response.json({reports320193:{name:'Apple',ticker:'AAPL',items:[{report:'Annual report',filed:'2026-11-03'}],source:'https://stockanalysis.com/stocks/aapl/filings/',checked:new Date().toISOString()}}))
+  const call=form=>rpc('tools/call',{name:'company_filings',arguments:{cik:'0000320193',form}})
+  const d=(await call('10-K')).result.structuredContent
+  assert.equal(d.partial,true)
+  assert.equal(d.filings[0].form,'Annual report')
+  assert.equal((await call('8-K')).result.isError,true)
+})
+test('weather fallback keeps missing probabilities out of the results and credits the provider',async t=>{
+  const future=new Date(Date.now()+3600000).toISOString().slice(0,16)
+  t.mock.method(globalThis,'fetch',async url=>url.includes('api.weather.gov')?new Response(null,{status:503}):Response.json({hourly:{time:[future],temperature_2m:[53],wind_speed_10m:[2],is_day:[1],weather_code:[1],precipitation_probability:[null]}}))
+  const d=(await rpc('tools/call',{name:'weather_window',arguments:{lat:43.62,lon:-116.2}})).result.structuredContent
+  assert.deepEqual(d.windows,[])
+  assert.match(d.provider,/Open-Meteo/)
+})

@@ -106,3 +106,5 @@ The main branch storefront workflow runs storefront.py every six hours. Each sou
 - human_demand_index measures top-list turnover across Apple paid apps, Steam top sellers and Allbirds men's shoes. Each source uses its own ranking method. No sales quantities are inferred.
 
 Run node --test and verify the public site workflow before release. Rollback version is 0.9.0. No new D1 tables.
+
+When SEC is unavailable the Worker can provide a limited daily Stock Analysis index of annual and quarterly reports for selected domestic issuers. It identifies this fallback explicitly and links to EDGAR for verification. It never fabricates accession numbers. When NWS is unavailable, weather_window may send the same rounded coordinates to Open-Meteo and labels that provider. Open-Meteo data is attributed under CC BY 4.0. Review API licensing before commercial use.
