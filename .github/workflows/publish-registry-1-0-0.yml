@@ -1,0 +1,79 @@
+name: Publish MCP Registry version 1.0.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-registry-1-0-0.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+concurrency: mcp-domain-verification
+jobs:
+  publish:
+    if: github.repository == 'rebelventures/rblvnt' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish using an ephemeral domain proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d "$RUNNER_TEMP/mcp-registry.XXXXXX")
+          proof_sha=''
+          proof_path='.well-known/mcp-registry-auth'
+          proof_api="repos/$GITHUB_REPOSITORY/contents/$proof_path"
+          registry='https://registry.modelcontextprotocol.io/v0.1/servers/com.rblvnt%2Fagents/versions/latest'
+          cleanup(){
+            rc=$?
+            trap - EXIT
+            set +e
+            if [[ -n "$proof_sha" ]]; then
+              gh api --method DELETE "$proof_api" -f branch=main -f sha="$proof_sha" -f message='Remove single-use MCP Registry verification proof' --silent
+              if [[ $? -ne 0 ]]; then echo '::error::Temporary proof cleanup requires manual attention'; rc=1
+              else
+                gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent
+                if [[ $? -ne 0 ]]; then echo '::warning::Request Pages rebuild to remove cached public proof'; rc=1; fi
+              fi
+            fi
+            if [[ -x "$tmp/mcp-publisher" ]]; then "$tmp/mcp-publisher" logout >/dev/null 2>&1; fi
+            rm -rf -- "$tmp"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          jq -e '.name == "com.rblvnt/agents" and .version == "1.0.0" and .remotes[0].url == "https://agents.rblvnt.com/mcp"' server.json >/dev/null
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 60 -o "$tmp/publisher.tar.gz" 'https://github.com/modelcontextprotocol/registry/releases/download/v1.8.38/mcp-publisher_linux_amd64.tar.gz'
+          echo 'c557e5c544e38d598f39db471d79deb9380fbf59e4dd8257360fdd5ad955b4a9  publisher.tar.gz' > "$tmp/checksum"
+          (cd "$tmp" && sha256sum -c checksum && tar -xzf publisher.tar.gz mcp-publisher)
+          "$tmp/mcp-publisher" validate server.json
+          curl --fail --silent --show-error --max-time 20 "$registry" -o "$tmp/current.json"
+          if [[ $(jq -r '.server.version' "$tmp/current.json") == '1.0.0' ]]; then echo 'Version 1.0.0 is already published'; exit 0; fi
+          openssl genpkey -algorithm Ed25519 -out "$tmp/key.pem"
+          openssl pkey -in "$tmp/key.pem" -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n' > "$tmp/key.hex"
+          test $(wc -c < "$tmp/key.hex") -eq 64
+          public_key=$(openssl pkey -in "$tmp/key.pem" -pubout -outform DER | tail -c 32 | base64 -w0)
+          printf 'v=MCPv1; k=ed25519; p=%s\n' "$public_key" > "$tmp/proof"
+          # The verification file contains ONLY the public key; the runner holds the private key.
+          proof_sha=$(gh api --method PUT "$proof_api" -f branch=main -f message='Temporary public domain proof for MCP Registry 1.0.0' -f content="$(base64 -w0 "$tmp/proof")" --jq '.content.sha')
+          test -n "$proof_sha"
+          echo 'Public proof committed; requesting the normal Pages deployment.'
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent
+          ready=0
+          for attempt in $(seq 1 24); do
+            code=$(curl --silent --show-error --max-time 15 -o "$tmp/served-proof" -w '%{http_code}' 'https://rblvnt.com/.well-known/mcp-registry-auth')
+            if [[ "$code" == 200 ]] && cmp -s "$tmp/proof" "$tmp/served-proof"; then ready=1; break; fi
+            if [[ "$code" != 404 && "$code" != 200 ]]; then echo "::error::Proof endpoint returned HTTP $code"; exit 1; fi
+            sleep 5
+          done
+          test "$ready" -eq 1
+          echo 'Verified that the exact ephemeral public key is live.'
+          "$tmp/mcp-publisher" login http --domain=rblvnt.com --private-key-file "$tmp/key.hex"
+          "$tmp/mcp-publisher" publish server.json
+          curl --fail --silent --show-error --max-time 20 "$registry" -o "$tmp/published.json"
+          jq -e '.server.version == "1.0.0" and .server.name == "com.rblvnt/agents" and .server.remotes[0].url == "https://agents.rblvnt.com/mcp"' "$tmp/published.json" >/dev/null
+          echo 'PASS: Official registry has accepted rblvnt. Agents 1.0.0.'
