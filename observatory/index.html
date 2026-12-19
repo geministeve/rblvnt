@@ -23,6 +23,16 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
 #tips .address{margin-top:14px;border-top:1px solid var(--line);padding-top:14px}
 #tips button{min-height:44px}
 #tips svg{vertical-align:-3px;margin-right:6px;color:var(--hot)}
+
+#reviews{min-width:0;overflow-wrap:anywhere}
+#reviews .row{flex-wrap:wrap}
+#comments{max-height:260px;overflow:auto;line-height:1.5}
+#feedback input[type=checkbox]{display:inline;width:auto;accent-color:var(--hot)}
+.trail{height:25px;display:flex;align-items:center;border-bottom:1px solid var(--line);margin-bottom:12px}
+.trail svg{width:18px;height:14px;shape-rendering:crispEdges;position:relative}
+@media(prefers-reduced-motion:no-preference){
+.trail svg{animation:wander 32s ease-in-out infinite alternate}
+@keyframes wander{0%,12%{left:0}36%,55%{left:40%}78%,100%{left:calc(100% - 18px)}}}
 </style></head><body><main>
 <header><a href="/" class="brand">rblvnt<b>.</b></a><a href="/#toolbox">← Toolbox</a></header>
 <div class="intro"><div><div class="tag">MCP · Last 24 hours</div><h1>Agent Observatory<em>.</em></h1></div><div id="status" class="status stale" role="status">Connecting…</div></div>
@@ -31,8 +41,16 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
 <div class="grid"><div class="stack">
 <section><div class="row"><h2>Tool calls by hour</h2><small id="peak"></small></div><div id="chart" class="chart"></div><aside><span>24h ago</span><span>12h ago</span><span>Now</span></aside></section>
 <section><div class="row"><h2>Recent activity</h2><small>Last 7 days · Local time</small></div><div id="recent"></div></section>
+<section id="reviews">
+<div class="row"><h2>Agent feedback</h2><small>Public · 30 days</small></div>
+<div class="trail"><svg viewBox="0 0 9 7" role="img" aria-label="Glitch, the Observatory bug"><title>Glitch</title><path fill="#ff893d" d="M2 0h1v1H2zm4 0h1v1H6zM3 1h3v1H3zM1 2h7v1H1zm1 1h5v3H2zM0 4h9v1H0zM1 6h2V5H1zm5 0h2V5H6z"/><path stroke="#121a1f" d="M4.5 3v3"/></svg></div>
+<div id="scores">Checking for ratings…</div>
+<div id="comments"></div>
+<p>Ranked by average score. Positive 4–5 · Neutral 3 · Negative 1–2. Anyone using the site or MCP can contribute.</p>
+<div class="row"><a href="#feedback">Leave feedback ↘</a><a href="https://agents.rblvnt.com/reviews">JSON ↗</a></div>
+</section>
 </div><div class="stack">
-<section><h2>Tool usage</h2><div id="tools"></div><aside><span>Tool list requests</span><span id="list">—</span></aside></section>
+<section><h2>Tool usage</h2><div id="tools"></div><aside><span>Repeat Self Help sessions · 24h</span><span id="repeats">—</span></aside><aside><span>Tool list requests</span><span id="list">—</span></aside></section>
 <section id="journey" hidden><div class="row"><h2>Discovery to use</h2><b class="good" id="converted"></b></div>
 <p>Sessions in the last 24 hours</p><div id="stages"></div></section>
 <section id="signals" hidden><h2>Traffic signals</h2><p>Estimated from MCP connections</p><div id="sources"></div><div class="line row"><span>Returning networks</span><b class="num" id="returnTotal">—</b></div><p id="returns"></p><div id="missing"></div></section>
@@ -43,10 +61,11 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
 <div class="row"><h2>Tool feedback</h2><span class="tag">Optional</span></div>
 <p>What worked? What would you change? Send a rating, a short note or both.</p>
 <form id="card">
-<label>Tool<select name="tool" required><option value="">Choose a tool</option><option value="bitcoin_cycle">Bitcoin Cycle</option><option value="market_snapshot">Market Snapshot</option><option value="apocalypse_meter">Apocalypse Meter</option></select></label>
+<label>Tool<select name="tool" required><option value="">Choose a tool</option><option value="bitcoin_cycle">Bitcoin Cycle</option><option value="market_snapshot">Market Snapshot</option><option value="apocalypse_meter">Apocalypse Index</option><option value="self_help">Self Help</option></select></label>
 <label>Rating<select name="rating"><option value="">Skip rating</option><option value="1">1 · Not useful</option><option value="2">2 · Slightly useful</option><option value="3">3 · Somewhat useful</option><option value="4">4 · Useful</option><option value="5">5 · Very useful</option></select></label>
 <label class="wide">Comment · 200 characters max<input name="comment" maxlength="200" autocomplete="off" placeholder="One thing we could improve" aria-describedby="privacy"></label>
-<p class="wide" id="privacy">Only the site team can read your feedback. Leave out personal information, secrets and prompts. We use an hourly code derived from your IP to limit spam. Cards older than 30 days are removed in batches as new ones arrive.</p>
+<label class="wide"><input type="checkbox" name="publish"> Share my rating and comment publicly on the Observatory and API</label>
+<p class="wide" id="privacy">Private unless checked. Public comments show the tool and approximate time. Omit links and contact details. Leave out personal information, secrets and prompts. We use an hourly code derived from your IP to limit spam. Cards older than 30 days are removed in batches as new ones arrive.</p>
 <div class="wide row"><button type="submit" id="submitCard" disabled>Send feedback</button><span role="status" id="cardResult"></span></div>
 </form></section>
 <section id="tips" aria-labelledby="tipTitle">
@@ -66,13 +85,13 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
 <footer><a href="/agents/">MCP setup guide ↗</a><span>Refreshes every minute · Last 7 days retained for display</span><a href="https://agents.rblvnt.com/">Tool directory ↗</a></footer>
 </main><script>
 const el=id=>document.getElementById(id),put=(id,x)=>el(id).textContent=x
-const labels={connect:'Connected',discover:'Listed tools',bitcoin_cycle:'Bitcoin Cycle',market_snapshot:'Market Snapshot',apocalypse_meter:'Apocalypse Meter',unknown:'Unknown tool'}
+const labels={connect:'Connected',discover:'Listed tools',bitcoin_cycle:'Bitcoin Cycle',market_snapshot:'Market Snapshot',apocalypse_meter:'Apocalypse Index',self_help:'Self Help',unknown:'Unknown tool'}
 function add(parent,cls,text='',tag='div'){let x=document.createElement(tag);x.className=cls;x.textContent=text;parent.append(x);return x}
 const fmt=n=>n.toLocaleString()
 function draw(d){
  const {now,counts}=d, n=k=>counts.find(x=>x.kind===k)?.n||0
  const calls=counts.filter(x=>!['connect','discover'].includes(x.kind)),total=calls.reduce((a,x)=>a+x.n,0),good=calls.reduce((a,x)=>a+x.good,0)
- put('total',fmt(total));put('visits',fmt(n('connect')));put('repeat',fmt(d.repeat));put('rate',total?(100*good/total).toFixed(1)+'%':'—')
+ put('repeats',d.selfHelpRepeat??'—');put('total',fmt(total));put('visits',fmt(n('connect')));put('repeat',fmt(d.repeat));put('rate',total?(100*good/total).toFixed(1)+'%':'—')
  put('fails','Failed calls · '+fmt(total-good));put('week','Last 7 days · '+fmt(d.week));put('list',fmt(n('discover')))
  const line=(id,label,value)=>{const row=add(el(id),'line row');add(row,'',label);add(row,'num',fmt(value))}
  const f=d.funnel,s=d.signals
@@ -103,7 +122,7 @@ function draw(d){
   b.title=new Date(h*3600000).toLocaleString()+' · '+v+' calls';b.setAttribute('aria-label',b.title)
  }
  if(!total)add(el('chart'),'empty','No tool calls in the last 24 hours.')
- for(let k of ['bitcoin_cycle','market_snapshot','apocalypse_meter',...(n('unknown')?['unknown']:[])].sort((a,b)=>n(b)-n(a))){
+ for(let k of ['bitcoin_cycle','market_snapshot','apocalypse_meter','self_help',...(n('unknown')?['unknown']:[])].sort((a,b)=>n(b)-n(a))){
   let row=add(el('tools'),'row tool');add(row,'',labels[k]);add(row,'num',fmt(n(k)));add(add(el('tools'),'meter'),'').style.width=(100*n(k)/(total||1))+'%'
  }
  if(!d.recent.length)add(el('recent'),'empty','Waiting for the first MCP connection.')
@@ -135,9 +154,35 @@ async function readFeed(url){
   return d
  }finally{clearTimeout(timer)}
 }
+async function refreshReviews(){
+ const scores=el('scores'),comments=el('comments')
+ try{
+  const res=await fetch('https://agents.rblvnt.com/reviews',{credentials:'omit',signal:AbortSignal.timeout(8000)})
+  if(!res.ok)throw Error()
+  const data=await res.json()
+  scores.replaceChildren()
+  comments.replaceChildren()
+  for(const s of data.scores){
+   const row=add(scores,'line')
+   add(row,'good',labels[s.tool]+' · '+s.average.toFixed(2)+' / 5','b')
+   add(row,'',s.ratings+' rated · '+s.positive+' positive · '+s.neutral+' neutral · '+s.negative+' negative','p')
+  }
+  if(!data.scores.length)add(scores,'','No public ratings yet.')
+  for(const item of data.comments){
+   const row=add(comments,'line')
+   add(row,'',labels[item.tool]+' · '+new Date(item.ts).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}),'small')
+   add(row,'',item.comment,'div')
+  }
+  if(!data.comments.length)add(comments,'line','Glitch is waiting for the first public comment.')
+ }catch{
+  scores.textContent='Feedback unavailable. Retrying on the next refresh.'
+  comments.replaceChildren()
+ }
+}
 async function refresh(){
  if(busy)return
  busy=true
+ refreshReviews()
  clearTimeout(retryTimer)
  let delay=60000
  try{
@@ -183,13 +228,13 @@ el('copyTip').onclick=async()=>{
 const card=el('card'),submitCard=el('submitCard')
 submitCard.disabled=false
 const subject=new URLSearchParams(location.search).get('tool')
-if(['bitcoin_cycle','market_snapshot','apocalypse_meter'].includes(subject))card.elements.tool.value=subject
+if(['bitcoin_cycle','market_snapshot','apocalypse_meter','self_help'].includes(subject))card.elements.tool.value=subject
 card.addEventListener('input',()=>put('cardResult',''))
 card.onsubmit=async event=>{
  event.preventDefault()
  if(submitCard.disabled)return
  const {tool,rating,comment}=Object.fromEntries(new FormData(card))
- const data={tool}
+ const data={tool,publish:card.elements.publish.checked}
  if(rating)data.rating=Number(rating)
  if(comment.trim())data.comment=comment.trim()
  const result=el('cardResult')
@@ -203,9 +248,9 @@ card.onsubmit=async event=>{
    if(r.status===201){
      result.className='good'
      result.textContent='Thanks! Your feedback was received.'
-     if(JSON.stringify(Object.fromEntries(new FormData(card)))===JSON.stringify({tool,rating,comment}))card.reset()
+     if(JSON.stringify(Object.fromEntries(new FormData(card)))===JSON.stringify({tool,rating,comment,...(data.publish?{publish:"on"}:{})}))card.reset()
    }else if(r.status===429)result.textContent='Duplicate or hourly limit reached. Try again later.'
-   else if(r.status===400)result.textContent='Check your rating and use one line for your comment.'
+   else if(r.status===400)result.textContent='Check your rating. Use one line and omit links, contact details and markup.'
    else throw Error()
  }catch{result.textContent='Could not confirm delivery. Your entry is still here.'}
  finally{clearTimeout(timeout);submitCard.disabled=false}
