@@ -1,9 +1,25 @@
 {
   "name": "rblvnt-agents",
   "main": "worker.js",
-  "d1_databases":[{"binding":"OBS","database_name":"rblvnt-observatory","database_id":"358a8eb5-f8cb-42df-937a-c68c31be9ad9"}],
+  "d1_databases": [
+    {
+      "binding": "OBS",
+      "database_name": "rblvnt-observatory",
+      "database_id": "358a8eb5-f8cb-42df-937a-c68c31be9ad9"
+    }
+  ],
   "compatibility_date": "2026-01-01",
   "workers_dev": true,
-  "preview_urls": false
+  "preview_urls": false,
+  "ai": {
+    "binding": "AI"
+  },
+  "triggers": {
+    "crons": [
+      "30 */6 * * *"
+    ]
+  },
+  "vars": {
+    "AI_BRIEF_ENABLED": "true"
+  }
 }
-
