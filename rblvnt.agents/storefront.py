@@ -46,8 +46,7 @@ def treasury(raw):
 
 @source('auctions','https://www.treasurydirect.gov/TA_WS/securities/announced?format=json')
 def auctions(raw):
-    print('AUCTION',[(k,str(v)[:30]) for k,v in json.loads(raw)[0].items() if 'date' in k.lower() or 'auction' in k.lower()])
-    rows=[dict(date=x['auctionDate'][:10],event=x['securityTerm']+' '+x['securityType']+' auction',cusip=x['cusip']) for x in json.loads(raw) if (x.get('auctionDate') or '')[:10]>=today]
+    rows=[dict(date=x['competitiveAuctionCloseDate'][:10],event=x['securityTerm']+' '+x['securityType']+' auction',cusip=x['cusip']) for x in json.loads(raw) if (x.get('competitiveAuctionCloseDate') or '')[:10]>=today]
     return sorted(rows,key=lambda x:x['date'])[:30]
 
 @source('fomc','https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm')
@@ -133,7 +132,7 @@ for symbol in ['BTC','ETH']:
     def candles(raw):
         return [[c[0],None,None,c[3],c[4]] for c in json.loads(raw) if datetime.fromtimestamp(c[0],timezone.utc).date()<now.date()][:280]
 
-for name,query in [('world','international diplomacy global economy'),('technology','technology artificial intelligence'),('economy','US economy'),('defense','US defense budget procurement policy'),('alliances','NATO defense policy diplomacy')]:
+for name,query in [('world','international diplomacy global economy'),('technology','AI technology regulation'),('economy','US economy'),('defense','US defense budget'),('alliances','NATO defense spending')]:
     @source(name,'https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q='+quote(query))
     def news(raw):
         rows=[]
