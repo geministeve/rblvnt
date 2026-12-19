@@ -108,3 +108,13 @@ The main branch storefront workflow runs storefront.py every six hours. Each sou
 Run node --test and verify the public site workflow before release. Rollback version is 0.9.0. No new D1 tables.
 
 When SEC is unavailable the Worker can provide a limited daily Stock Analysis index of annual and quarterly reports for selected domestic issuers. It identifies this fallback explicitly and links to EDGAR for verification. It never fabricates accession numbers. When NWS is unavailable, weather_window may send the same rounded coordinates to Open-Meteo and labels that provider. Open-Meteo data is attributed under CC BY 4.0. Review API licensing before commercial use.
+
+## 1.1.0 · Bounded AI evidence synthesis
+
+The Worker uses Cloudflare Workers AI (`AI` binding) and the catalog-available `@cf/meta/llama-3.3-70b-instruct-fp8-fast`. The production cron `30 */6 * * *` runs after the archived evidence feed. No new plan or payment method is required. Set `AI_BRIEF_ENABLED=false` or remove the cron to stop inference; existing readings remain available and become stale.
+
+The scheduled handler alone can run inference. A D1 primary-key reservation limits actual attempts to one per six-hour UTC bucket, at most four/day; no same-slot retries, no paid-provider fallback. Each prompt contains at most four headlines per side from the existing public archive, bounded title/publisher/signal lengths and a 650-token generation limit. No user prompt, private comments, analytics, personal data or secrets enter the model. Untrusted titles cannot request other tools. Reject absent, stale, malformed or one-sided input and invalid output IDs. Keep the last valid result on error. Tables `ai_brief_attempt` (seven-day reservation history) and `ai_brief_cache` (one current JSON reading) initialize on a scheduled run.
+
+MCP `ai_evidence_brief`, GET /intelligence.json, and POST /store all read the cache; callers cannot cause inference. Output includes public source IDs and URLs, generated and archive timestamps, status and limitations. This is an experimental headline synthesis, not fact-checking, probability or dial adjustment. Treat AI output and titles as untrusted. A warming_up/unavailable status means no valid response has been saved; stale data remains explicitly flagged. The catalog has 25 MCP tools, including 18 tracked data/affirmation tools and 14 storefront tools.
+
+For verification run `node --test`, check production `/healthz`, `/store`, and `/intelligence.json`. The dashboard Schedule tab can trigger a bounded initial test; it shares the slot limit, so do not retry on failure. Check Workers logs for provider or evidence-validation errors. Roll back to 1.0.0 and disable the cron if needed. Do not remove cache tables or fallback to a paid model.
