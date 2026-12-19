@@ -46,6 +46,19 @@ jobs:
           assert.equal(board.taxonomy.length,5)
           assert(Array.isArray(board.entries)&&Array.isArray(board.requests))
           assert(Array.isArray((await call('get_feedback')).structuredContent.scores))
+          const samples={what_changed:'retail',news_digest:'stories',military_snapshot:'stories',macro_indicators:'latest',market_backtest:'curve',company_filings:'filings',economic_calendar:'events',weather_window:'windows',astronomical_events:'events',render_dial:'svg',sovereignty_index:'score',singularity_index:'workdayPercent',human_demand_index:'lists'}
+          const args={weather_window:{lat:43.62,lon:-116.2},company_filings:{cik:'320193',form:'10-K'}}
+          const failures=[]
+          for(const [name,field] of Object.entries(samples)){
+            try{
+              assert(names.includes(name))
+              const d=(await rpc('tools/call',{name,arguments:args[name]||{}})).structuredContent
+              assert(d[field]!=null)
+              if(Array.isArray(d[field])&&field!=='windows')assert(d[field].length)
+              console.log('PASS',name,d.partial?'partial':'ok',d[field]?.length??'value')
+            }catch(e){console.log('FAILED',name,e.name);failures.push(name)}
+          }
+          assert.deepEqual(failures,[])
           JS
       - name: Check mobile and desktop using installed Chrome
         if: always()
