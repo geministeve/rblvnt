@@ -8,6 +8,8 @@ on:
     paths:
       - '.github/workflows/risk.yml'
       - 'risk/engine.mjs'
+      - 'risk/engine.test.mjs'
+      - 'scripts/refresh-risk.test.py'
       - 'scripts/refresh-risk.py'
       - 'scripts/build-risk.mjs'
 permissions:
@@ -25,6 +27,7 @@ jobs:
       - name: Calculate and test
         run: |
           node --test risk/engine.test.mjs
+          python scripts/refresh-risk.test.py
           python scripts/refresh-risk.py
           node scripts/build-risk.mjs
       - name: Publish successful data only

@@ -1,4 +1,4 @@
-// RBLVNT Risk Monitor v0.1 — independent, experimental research, not Visser's exact model.
+// RBLVNT Risk Monitor v0.2 — independent, experimental research, not Visser's exact model.
 export const PILLARS=['Credit','Equity volatility','Dispersion & correlation','Rates & macro','Factors & breadth','Cross-asset'];
 export const GOV={
   DGS2:'2-year Treasury yield', DGS10:'10-year Treasury yield', DGS3MO:'3-month Treasury yield',
@@ -8,9 +8,15 @@ export const GOV={
   DEXMXUS:'Mexican peso per USD', DEXBZUS:'Brazilian real per USD', DEXSFUS:'South African rand per USD'
 };
 const ofr='https://www.financialresearch.gov/financial-stress-index/';
-const fred=k=>['DGS2','DGS10','DGS3MO'].includes(k)?'https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_yield_curve':k==='DFII5'?'https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_real_yield_curve':k==='SOFR'||k==='EFFR'?'https://www.newyorkfed.org/markets/reference-rates/'+k.toLowerCase():k==='T10YIE'?'https://fred.stlouisfed.org/series/T10YIE':'https://fred.stlouisfed.org/series/'+k;
+const fxPages={DEXMXUS:'mx',DEXBZUS:'bz',DEXSFUS:'sf'};
+const fred=k=>fxPages[k]?'https://www.federalreserve.gov/Releases/H10/hist/dat00_'+fxPages[k]+'.htm':['DGS2','DGS10','DGS3MO'].includes(k)?'https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_yield_curve':k==='DFII5'?'https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_real_yield_curve':k==='SOFR'||k==='EFFR'?'https://www.newyorkfed.org/markets/reference-rates/'+k.toLowerCase():k==='T10YIE'?'https://fred.stlouisfed.org/series/T10YIE':'https://fred.stlouisfed.org/series/'+k;
+const publicSources={
+ RIFSPPNA2P2D07NB:'https://fred.stlouisfed.org/series/RIFSPPNA2P2D07NB',
+ RIFSPPNAAD07NB:'https://fred.stlouisfed.org/series/RIFSPPNAAD07NB'
+};
+const cot='https://publicreporting.cftc.gov/Commitments-of-Traders/TFF-Futures-Only/gpe5-46if';
 const quote=k=>'https://finance.yahoo.com/quote/'+encodeURIComponent(k)+'/history/';
-const entry=(id,pillar,name,keys,form,sign,description,market=false,visser=false)=>({id,pillar,name,keys,form,sign,description,market,visser,sources:keys.map(k=>({key:k,url:k.startsWith('OFR_')?ofr:GOV[k]?fred(k):quote(k)}))});
+const entry=(id,pillar,name,keys,form,sign,description,market=false,visser=false)=>({id,pillar,name,keys,form,sign,description,market,visser,sources:keys.map(k=>({key:k,url:k.startsWith('OFR_')?ofr:GOV[k]?fred(k):publicSources[k]|| (k.startsWith('COT_')?cot:quote(k))}))});
 export const INDICATORS=[
  entry('credit_stress',0,'Credit stress',['OFR_CREDIT'],'level',-1,'OFR credit contribution; lower stress is risk-on.'),
  entry('funding_stress',0,'Funding stress',['OFR_FUNDING'],'level',-1,'OFR funding contribution; lower stress is risk-on.'),
@@ -40,6 +46,26 @@ export const INDICATORS=[
  entry('em_fx',5,'Emerging-market currency basket',['DEXMXUS','DEXBZUS','DEXSFUS'],'fxbasket',1,'Equal-weight mean of inverse log exchange rates. Higher means EM currencies stronger.'),
  entry('safe_assets',5,'Safe-asset demand stress',['OFR_SAFE'],'level',-1,'OFR safe assets contribution; lower stress is risk-on.')
 ];
+// Every former private-only slot has a government-data alternative. The original
+// ETF/price definitions remain available in local mode; histories are NEVER spliced.
+const sectors=['COT_FIN','COT_IND','COT_TECH','COT_STAP','COT_UTIL'];
+const alt=(id,pillar,name,keys,form,sign,description)=>({...entry(id,pillar,name,keys,form,sign,description),proxy:true});
+const alternatives=[
+ alt('loans',0,'Lower-grade credit premium (proxy)',['RIFSPPNA2P2D07NB','RIFSPPNAAD07NB'],'spread',-1,'Fed 7-day A2/P2 minus AA nonfinancial commercial paper rate. A lower credit quality premium is risk-on. Short-term unsecured paper, not leveraged loan returns.'),
+ alt('investment_grade',0,'High-grade credit premium (proxy)',['RIFSPPNAAD07NB','EFFR'],'spread',-1,'Fed 7-day AA nonfinancial paper rate minus overnight federal funds rate. Lower spread is risk-on; maturity and quote conventions differ. Not corporate bond returns.'),
+ alt('vix',1,'Volatility hedge positioning (proxy)',['COT_VIX'],'level',-1,'CFTC VIX futures asset-manager net longs as a percentage of open interest; more long-volatility positioning is treated as defensive. Not the VIX level.'),
+ alt('vol_curve',1,'Acute vs baseline volatility stress (proxy)',['OFR_VOLATILITY'],'stressGap',-1,'Current OFR volatility contribution minus mean of preceding 60 sessions. More acute stress is risk-off. Not the VIX futures term structure; overlaps the OFR volatility level.'),
+ alt('realized_vol',1,'Realized equity stress variation (proxy)',['OFR_EQUITY'],'diffVol',-1,'Standard deviation of daily changes in the OFR equity valuation contribution over 20 sessions. Higher variability is risk-off; not realized stock return volatility.'),
+ alt('sector_dispersion',2,'Sector positioning dispersion (proxy)',sectors,'deltaDisp20',-1,'Dispersion of 20-session changes in CFTC asset-manager net positioning shares for financials, industrials, technology, staples and utilities futures. Not sector return dispersion.'),
+ alt('sector_corr',2,'Equity-index positioning correlation (proxy)',['COT_SP','COT_RUSSELL','COT_NASDAQ','COT_DOW'],'positionCorr',-1,'Mean pairwise correlation of changes in the last 12 distinct common CFTC reports for S&P 500, Russell 2000, Nasdaq-100 and Dow futures. Positive shared moves treated as crowding stress; not return correlation.'),
+ alt('banks',4,'Financial sector vs market positioning (proxy)',['COT_FIN','COT_SP'],'spread',1,'CFTC financial-sector futures minus E-mini S&P 500 asset-manager net positions as shares of open interest. Not specifically regional banks or equity returns.'),
+ alt('equal_weight',4,'Sector positioning breadth (proxy)',sectors,'mean',1,'Equal-weight average CFTC asset-manager net positioning shares across the five sectors; broader risk exposure is treated as supportive, not stock breadth or returns.'),
+ alt('small_caps',4,'Small vs large cap positioning (proxy)',['COT_RUSSELL','COT_SP'],'spread',1,'CFTC Russell 2000 minus E-mini S&P 500 asset-manager net positions as percentages of open interest. Relative positioning, not returns.'),
+ alt('beta',4,'Cyclical vs defensive positioning (proxy)',sectors,'groupSpread',1,'Mean CFTC net positioning share for financials, industrials and technology minus mean for staples and utilities. Cyclicality, not a high-beta factor return.'),
+ alt('bitcoin',5,'Bitcoin futures positioning (proxy)',['COT_BTC'],'level',1,'CFTC standard CME Bitcoin futures asset-manager net long share of open interest. More net long treated as risk-on; basis trades and hedges can obscure direction. Not Bitcoin spot price.')
+];
+const proxyById=new Map(alternatives.map(a=>[a.id,a]));
+export const PUBLIC_INDICATORS=INDICATORS.map(ind=>proxyById.get(ind.id)||ind);
 export const MARKET_KEYS=[...new Set(INDICATORS.filter(i=>i.market).flatMap(i=>i.keys))];
 const ok=Number.isFinite, mean=a=>a.reduce((s,x)=>s+x,0)/a.length;
 const sd=a=>{const m=mean(a);return Math.sqrt(mean(a.map(x=>(x-m)**2)));};
@@ -49,7 +75,7 @@ const validDate=s=>/^\d{4}-\d{2}-\d{2}$/.test(s)&&!isNaN(Date.parse(s))&&new Dat
 const weekdays=s=>{const day=new Date(s+'T00:00:00Z').getUTCDay();return day!==0&&day!==6;};
 const daysBetween=(a,b)=>(Date.parse(a)-Date.parse(b))/86400000;
 const positive=a=>a.every(v=>ok(v)&&v>0);
-const sourceKeys=[...new Set(INDICATORS.flatMap(i=>i.keys))];
+const sourceKeys=[...new Set([...INDICATORS,...PUBLIC_INDICATORS].flatMap(i=>i.keys))];
 export function parseMarketCSV(text){
  const rows=text.replace(/^\uFEFF/,'').trim().split(/\r?\n/);
  const cols=rows.shift().split(',').map(s=>s.trim().replace(/^"|"$/g,'').toUpperCase());
@@ -64,8 +90,11 @@ export function parseMarketCSV(text){
 export function template(){return ['Date',...MARKET_KEYS].join(',')+'\n';}
 function aligned(series,dates,key){
  const obj=series[key]||{},data=Object.keys(obj).filter(d=>validDate(d)&&ok(obj[d])).sort(),pub=!MARKET_KEYS.includes(key);
+ const cotKey=key.startsWith('COT_');
+ // Conservative publication lags for typical releases (not exact vintage tracking).
+ const lag=cotKey?7:0, maxAge=cotKey?17:key.startsWith('DEX')||key==='DTWEXBGS'?10:4;
  let j=0,last=null;
- return dates.map(d=>{while(j<data.length&&data[j]<=d)last=data[j++];return last&&(last===d||(pub&&daysBetween(d,last)<=(key.startsWith('DEX')||key==='DTWEXBGS'?10:4)))?{v:obj[last],date:last}:null;});
+ return dates.map(d=>{while(j<data.length&&daysBetween(d,data[j])>=lag)last=data[j++];return last&&(last===d||(pub&&daysBetween(d,last)<=maxAge))?{v:obj[last],date:last}:null;});
 }
 function returns(a,t,n){
  const out=[];for(let i=t-n+1;i<=t;i++){if(i<1||!positive([a[i]?.v,a[i-1]?.v]))return null;out.push(Math.log(a[i].v/a[i-1].v));}return out;
@@ -76,6 +105,25 @@ function raw(ind,arrays,t){
  let v=null;
  switch(ind.form){
   case 'level':v=a[0];break;
+  case 'mean':v=mean(a);break;
+  case 'groupSpread':v=mean(a.slice(0,3))-mean(a.slice(3));break;
+  case 'stressGap':{const prior=arrays[0].slice(Math.max(0,t-60),t).map(x=>x?.v);if(prior.length===60&&prior.every(ok))v=a[0]-mean(prior);break;}
+  case 'diffVol':{if(t>=20){const vals=arrays[0].slice(t-20,t+1).map(x=>x?.v);if(vals.every(ok))v=sd(vals.slice(1).map((x,i)=>x-vals[i]));}break;}
+  case 'deltaDisp20':{const old=arrays.map(x=>x[t-20]?.v);if(old.every(ok)&&new Set(arrays.map(x=>x[t]?.date)).size===1&&new Set(arrays.map(x=>x[t-20]?.date)).size===1)v=sd(a.map((x,i)=>x-old[i]));break;}
+  case 'positionCorr':{
+   if(new Set(arrays.map(x=>x[t]?.date)).size!==1)break;
+   const observations=[];let lastDate=null;
+   for(let j=t;j>=Math.max(0,t-100)&&observations.length<13;j--){
+    const observationsAt=arrays.map(x=>x[j]);const date=observationsAt[0]?.date;
+    if(!date||date===lastDate||!observationsAt.every(x=>x?.date===date&&ok(x.v)))continue;
+    if(lastDate&&daysBetween(lastDate,date)>14)break;
+    observations.push(observationsAt.map(x=>x.v));lastDate=date;
+   }
+   if(observations.length===13){const changes=arrays.map((_,i)=>observations.slice(0,12).map((x,j)=>x[i]-observations[j+1][i]));const pairs=[];
+    for(let i=0;i<changes.length;i++)for(let j=i+1;j<changes.length;j++)pairs.push(correlation(changes[i],changes[j]));
+    if(pairs.every(ok))v=mean(pairs);}
+   break;}
+
   case 'spread':v=a[0]-a[1];break;
   case 'ratio':if(positive(a))v=Math.log(a[0]/a[1]);break;
   case 'log':if(positive(a))v=Math.log(a[0]);break;
@@ -95,30 +143,34 @@ export function calculate(input,{today=new Date().toISOString().slice(0,10),priv
  const ceiling=ofrDates.at(-1)||dates.at(-1);
  const calendar=dates.filter(d=>d<=ceiling);
  const data=Object.fromEntries(sourceKeys.map(k=>[k,aligned(series,calendar,k)]));
- const tracks=INDICATORS.map(ind=>{const a=ind.keys.map(k=>data[k]);const levels=calendar.map((_,t)=>raw(ind,a,t));return {ind,a,levels,z:levels.map((v,t)=>zscore(v,levels.slice(Math.max(0,t-252),t)))};});
  const privateMode=Object.keys(privateSeries).length>0;
+ const definitions=privateMode?INDICATORS:PUBLIC_INDICATORS;
+ const tracks=definitions.map(ind=>{const a=ind.keys.map(k=>data[k]);const levels=calendar.map((_,t)=>raw(ind,a,t));return {ind,a,levels,z:levels.map((v,t)=>zscore(v,levels.slice(Math.max(0,t-252),t)))};});
  const history=[],composites=[];let lastPanic=null,lastRecovery=null;
  for(let t=0;t<calendar.length;t++){
   const rows=tracks.map(({ind,levels,z,a})=>{
-   const eligible=!ind.market||privateMode,score=eligible?z[t]:null,active=ok(score);
+   const score=z[t],active=ok(score);
    const d5=active?safeSub(levels[t],levels[t-5]):null,d20=active?safeSub(levels[t],levels[t-20]):null;
    return {id:ind.id,score:rounded(score),change5:rounded(d5),change20:rounded(d20),trend5:ok(d5)?Math.sign(d5):null,trend20:ok(d20)?Math.sign(d20):null,raw:active?rounded(ind.sign*levels[t]):null,sourceDates:Object.fromEntries(ind.keys.map((k,i)=>[k,a[i][t]?.date||null]))};
   });
-  const pillars=PILLARS.map((name,p)=>{const v=rows.filter((r,i)=>INDICATORS[i].pillar===p&&ok(r.score));return {name,score:v.length?rounded(mean(v.map(r=>r.score))):null,available:v.length,total:INDICATORS.filter(i=>i.pillar===p).length};});
+  const pillars=PILLARS.map((name,p)=>{const v=rows.filter((r,i)=>definitions[i].pillar===p&&ok(r.score));return {name,score:v.length?rounded(mean(v.map(r=>r.score))):null,available:v.length,total:definitions.filter(i=>i.pillar===p).length};});
   const usable=rows.filter(r=>ok(r.score)),improving=rows.filter(r=>r.trend20===1).length,evaluated=rows.filter(r=>r.trend20!==null).length,improving5=rows.filter(r=>r.trend5===1).length,evaluated5=rows.filter(r=>r.trend5!==null).length;
-  const complete=usable.length===27&&evaluated===27, publicCount=INDICATORS.filter(i=>!i.market).length, publicComplete=rows.filter((r,i)=>!INDICATORS[i].market&&ok(r.score)).length===publicCount;
+  const complete=usable.length===27&&evaluated===27, publicCount=definitions.filter(i=>!i.market).length, publicComplete=rows.filter((r,i)=>!definitions[i].market&&ok(r.score)).length===publicCount;
   // A partial composite remains indicative; full panic/recovery rules require all 27.
   const composite=usable.length>=12&&pillars.every(p=>ok(p.score))?mean(pillars.map(p=>p.score)):null;
   const signature=usable.map(r=>r.id).join('|');
   const comparables=composites.slice(Math.max(0,t-252)).filter(x=>x.signature===signature).map(x=>x.value);
-  const riskZ=zscore(composite,comparables);composites.push({signature,value:composite});
-  const panic=complete&&ok(riskZ)?riskZ<=-1:null;
+  const riskZ=privateMode?zscore(composite,comparables):null;composites.push({signature,value:composite});
+  // Alternatives have uneven report coverage. A mean of constituent z-scores is
+  // interpretable without pretending to estimate a composite standard deviation.
+  const riskScore=privateMode?riskZ:composite;
+  const panic=privateMode&&complete&&ok(riskZ)?riskZ<=-1:null;
   if(panic)lastPanic=t;
   let recovery=null;
-  if(complete&&ok(riskZ)){recovery=lastPanic!==null&&t>lastPanic&&t-lastPanic<=60&&improving>=20&&(lastRecovery===null||lastRecovery<lastPanic);if(recovery)lastRecovery=t;}
-  const point={date:calendar[t],composite:rounded(composite),riskZ:rounded(riskZ),available:usable.length,publicComplete,complete,improving,evaluated,improving5,evaluated5,panic,recovery};
+  if(privateMode&&complete&&ok(riskZ)){recovery=lastPanic!==null&&t>lastPanic&&t-lastPanic<=60&&improving>=20&&(lastRecovery===null||lastRecovery<lastPanic);if(recovery)lastRecovery=t;}
+  const point={date:calendar[t],composite:rounded(composite),riskScore:rounded(riskScore),riskZ:rounded(riskZ),available:usable.length,publicComplete,complete,improving,evaluated,improving5,evaluated5,panic,recovery};
   history.push({...point,pillars,...(t===calendar.length-1?{indicators:rows}:{})});
  }
  const latest=history.at(-1)||null;
- return {version:'0.1',mode:privateMode?'local market import':'public partial',total:27,publicCount:INDICATORS.filter(i=>!i.market).length,latest,history:history.slice(-historyLimit).map(({pillars,indicators,...p})=>p),asOf:latest?.date||null};
+ return {version:'0.2',mode:privateMode?'local market import':'public alternatives',total:27,publicCount:definitions.filter(i=>!i.market).length,latest,history:history.slice(-historyLimit).map(({pillars,indicators,...p})=>p),asOf:latest?.date||null};
 }

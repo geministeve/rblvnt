@@ -3,7 +3,14 @@ import concurrent.futures, csv, datetime as dt, io, json, math, pathlib, re, sys
 from time import sleep
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 START="2018-01-01"
-FRED=['DCPF3M','DTWEXBGS','DEXMXUS','DEXBZUS','DEXSFUS']
+FRED=['DCPF3M','DTWEXBGS','RIFSPPNA2P2D07NB','RIFSPPNAAD07NB']
+H10={'DEXMXUS':('mx','Mexican Peso'),'DEXBZUS':('bz','Brazilian Real'),'DEXSFUS':('sf','South African Rand')}
+# CFTC Traders in Financial Futures, futures only, official contract codes.
+COT_CODES={'1170E1':'COT_VIX','13874C':'COT_FIN','13874F':'COT_IND',
+           '13874I':'COT_TECH','138748':'COT_STAP','13874J':'COT_UTIL',
+           '239742':'COT_RUSSELL','13874A':'COT_SP','133741':'COT_BTC',
+           '209742':'COT_NASDAQ','124603':'COT_DOW'}
+COT='https://publicreporting.cftc.gov/resource/gpe5-46if.json'
 TREASURY='https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/all/all?type={}&field_tdr_date_value=all&page&_format=csv'
 NYFED='https://markets.newyorkfed.org/api/rates/{}/{}/search.json?startDate={}&endDate={}&type=rate'
 OFR='https://www.financialresearch.gov/financial-stress-index/data/fsi.csv'
@@ -12,7 +19,7 @@ TODAY=dt.datetime.now(dt.timezone.utc).date().isoformat()
 def download(url):
     for attempt in range(2):
         try:
-            req=urllib.request.Request(url,headers={'User-Agent':'RBLVNT Risk Monitor research (rblvnt.com/risk/); daily data refresh','Accept':'text/csv'})
+            req=urllib.request.Request(url,headers={'User-Agent':'RBLVNT Risk Monitor research (rblvnt.com/risk/); daily data refresh','Accept':'text/csv, text/html, application/json'})
             with urllib.request.urlopen(req,timeout=25) as r:
                 raw=r.read(8_000_001)
             if len(raw)>8_000_000: raise ValueError('CSV too large')
@@ -38,6 +45,23 @@ def load_fred(k):
     try: return {k:parse_fred(download(url),k)}
     except Exception:
         return {k:parse_fred(download(url+'&cosd='+START),k)}
+def load_h10(key):
+    # Official country history tables contain the same H.10 rate series as FRED.
+    country,title=H10[key]
+    html=download('https://www.federalreserve.gov/Releases/H10/hist/dat00_'+country+'.htm')
+    out=parse_h10(html,title)
+    if len(out)<126: raise ValueError('Insufficient H.10 rows')
+    return {key:out}
+def parse_h10(html,title):
+    if 'Historical Rates for the '+title not in html:
+        raise ValueError('Unexpected H.10 country table')
+    out={}
+    for date,value in re.findall(r'<th\b[^>]*>\s*(\d{1,2}-[A-Z]{3}-\d{2})\s*</th>\s*<td\b[^>]*>\s*([^<]+?)\s*</td>',html):
+        try: d=dt.datetime.strptime(date,'%d-%b-%y').date().isoformat()
+        except ValueError: continue
+        x=valid(d,value)
+        if x and x[1]>0: out[x[0]]=x[1]
+    return out
 def parse_treasury(text, fields):
     rows=csv.DictReader(io.StringIO(text)); names={k.lower():k for k in rows.fieldnames or []}
     if not all(field.lower() in names for field in fields.values()): raise ValueError('Missing Treasury columns')
@@ -71,23 +95,61 @@ def parse_ofr(text):
             x=valid(row.get(headers['date']),row.get(field))
             if x: out[k][x[0]]=x[1]
     return out
+def parse_cot(rows):
+    """Asset-manager net long position as percent of all market open interest.
+    Retain official report dates; engine applies a lag and bounded carry-forward.
+    Reject unknown/duplicate observations rather than guessing the schema."""
+    out={key:{} for key in COT_CODES.values()}
+    for row in rows:
+        code=row['cftc_contract_market_code']
+        if code not in COT_CODES: raise ValueError('Unexpected CFTC contract code')
+        date=row['report_date_as_yyyy_mm_dd'][:10]
+        oi=float(row['open_interest_all'])
+        long=float(row['asset_mgr_positions_long'])
+        short=float(row['asset_mgr_positions_short'])
+        if not all(math.isfinite(v) for v in (oi,long,short)) or oi<=0 or min(long,short)<0 or max(long,short)>oi:
+            raise ValueError('Invalid CFTC position/open interest')
+        obs=valid(date,100*(long-short)/oi)
+        if obs:
+            target=out[COT_CODES[code]]
+            if date in target: raise ValueError('Duplicate CFTC date/contract')
+            target[date]=round(obs[1],6)
+    return out
+def load_cot():
+    codes=','.join("'"+code+"'" for code in COT_CODES)
+    query={'$select':'cftc_contract_market_code,report_date_as_yyyy_mm_dd,open_interest_all,asset_mgr_positions_long,asset_mgr_positions_short',
+           '$where':"report_date_as_yyyy_mm_dd >= '"+START+"T00:00:00' AND cftc_contract_market_code in ("+codes+")",
+           '$order':'report_date_as_yyyy_mm_dd,cftc_contract_market_code',
+           '$limit':5000}
+    rows=[]
+    for offset in range(0,50000,5000):
+        page=json.loads(download(COT+'?'+urllib.parse.urlencode({**query,'$offset':offset})))
+        if not isinstance(page,list) or len(page)>5000: raise ValueError('Unexpected CFTC response')
+        rows.extend(page)
+        if len(page)<5000: return parse_cot(rows)
+    raise ValueError('CFTC pagination exceeded limit')
 def main():
     target=ROOT/'risk'/'public-series.json'
     old=json.loads(target.read_text()) if target.exists() else {'series':{}}
-    series=dict(old.get('series',{})); errors={}; received=[]
+    allowed=set(FRED)|set(H10)|set(COT_CODES.values())|set(OFR_COLS.values())|{'DGS2','DGS10','DGS3MO','DFII5','T10YIE','SOFR','EFFR'}
+    series={k:v for k,v in old.get('series',{}).items() if k in allowed}; errors={}; received=[]
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         futures={pool.submit(load_fred,k):k for k in FRED}
+        for k in H10: futures[pool.submit(load_h10,k)]=k
         futures[pool.submit(lambda:parse_ofr(download(OFR)))]='OFR'
         futures[pool.submit(treasury)]='Treasury'
+        futures[pool.submit(load_cot)]='CFTC TFF'
         for k in ['SOFR','EFFR']: futures[pool.submit(nyfed,k)]=k
         for future in concurrent.futures.as_completed(futures):
             k=futures[future]
             try:
                 values=future.result()
                 for key,observations in values.items():
-                    if len(observations)<126: raise ValueError(f'{key}: insufficient observations')
-                    if series.get(key) and max(observations)<max(series[key]): raise ValueError(f'{key}: source regressed')
-                series.update(values);received.extend(values.keys())
+                    if len(observations)<126:
+                        errors[key]='Insufficient observations';continue
+                    if series.get(key) and max(observations)<max(series[key]):
+                        errors[key]='Source regressed';continue
+                    series[key]=observations;received.append(key)
             except Exception as e:
                 errors[k]=str(e)[:240];print(f'{k}: {e}',file=sys.stderr)
     if not received: raise SystemExit('All sources failed; keeping previous snapshot unchanged')
