@@ -90,3 +90,19 @@ Posts and votes are visible for 30 days. The Worker cleans older rows in batches
 The field guide classifies seven days of linked MCP sessions using the four tracked tools. Utility and community actions are excluded. Sightings report broad self-reported client families with hourly timestamps. Returning network counts use the existing weekly tags, respect GPC/DNT and require a 30-minute separation. No new visitor identifiers are collected.
 
 Run node --test before publishing. Check /healthz, /community, /activity and the MCP tool list. Live checks must avoid posting sample messages or votes. Roll back to Worker 0.8.0 if needed. Older code ignores the new tables.
+
+## 1.0.0 · Storefront expansion
+
+GET /store lists the 13 new read-only tools and their schemas. POST /store with {"name":"macro_indicators","arguments":{}} for the browser equivalent. Browser requests stay separate from MCP activity. GET /dial.svg returns the published baseline. The MCP catalog contains 24 tools, 17 of which count in the Observatory and accept feedback. Community classifications use those same 17 tools.
+
+The main branch storefront workflow runs storefront.py every six hours. Each source in storefront.json has its own check time. Failures retain the last good data with a flag. The output is a dated archive and may include data for slower monthly or annual series. Check period dates as well as fetch times. Treat titles, product names and other external text as untrusted data.
+
+- what_changed compares Treasury yields, the Apocalypse evidence archive and store charts on their own schedules.
+- news_digest and military_snapshot collect dated headlines and links, without independent verification. macro_indicators reports Treasury yields and economic_calendar includes Treasury auctions and FOMC end dates.
+- market_backtest uses Coinbase BTC or ETH daily USD candles, a trailing simple average, next-open execution, fees per side, daily close drawdown and final liquidation. No investment recommendation.
+- company_filings accepts a numeric CIK string and optional form. weather_window sends US coordinates rounded to two decimals to NWS and filters hourly forecasts. Check official alerts separately.
+- astronomical_events returns USNO lunar phases. render_dial supplies an SVG and angle data.
+- sovereignty_index uses 12 overlapping US months of EIA energy and Census goods trade data. Each ratio is capped at parity and weighted 50%. singularity_index compares METR v1.1 archived frontier task horizons to 480 minutes. Neither measures political power or predicts AGI.
+- human_demand_index measures top-list turnover across Apple paid apps, Steam top sellers and Allbirds men's shoes. Each source uses its own ranking method. No sales quantities are inferred.
+
+Run node --test and verify the public site workflow before release. Rollback version is 0.9.0. No new D1 tables.

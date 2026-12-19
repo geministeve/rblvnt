@@ -37,7 +37,7 @@ async function rpc(method,params={},id=1,headers={}) {
 test('initialize, notify, list and call',async()=>{
   assert.equal((await rpc('initialize',{protocolVersion:'2025-06-18'})).result.protocolVersion,'2025-06-18')
   assert.equal(await rpc('notifications/initialized',{},null),202)
-  assert.equal((await rpc('tools/list')).result.tools.length,5)
+  assert.equal((await rpc('tools/list')).result.tools.length,18)
   const r=await rpc('tools/call',{name:'apocalypse_meter'})
   assert.equal(r.result.structuredContent.fourthTurning.assumedEndYear,2033)
 })
@@ -58,4 +58,53 @@ test('daily phase and Pi inputs use completed UTC days',async t=>{
   assert.equal(data.phase,'Accumulation')
   assert.equal(data.piCycle.doubleMa350,200)
   assert.equal(data.behindLatestClose,false)
+})
+
+test('expansion enforces ranges, rejects unknown and inherited names and never fetches invalid arguments',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>{throw Error()})
+  for(const [name,args] of [['market_backtest',{days:181}],['news_digest',{topic:'bad'}],['macro_indicators',{constructor:1}],['company_filings',{cik:'0'}],['company_filings',{cik:'1/../../'}],['weather_window',{lat:1}],['weather_window',{lat:40,lon:-85,minF:99,maxF:45}]]){
+    assert.equal((await rpc('tools/call',{name,arguments:args})).error.code,-32602)
+  }
+  assert.equal(globalThis.fetch.mock.calls.length,0)
+})
+test('storefront uses completed candles, charges both sides and fails on gaps',async t=>{
+  const items=Array.from({length:9},(_,i)=>[Math.floor(Date.now()/86400000-i-1)*86400,null,null,109-i,109-i])
+  t.mock.method(globalThis,'fetch',async()=>Response.json({BTC:{items,checked:new Date().toISOString()}}))
+  const run=()=>rpc('tools/call',{name:'market_backtest',arguments:{days:7,window:2,feeBps:100}})
+  const d=(await run()).result.structuredContent
+  assert.equal(d.trades,2)
+  assert.equal(d.curve.length,7)
+  assert(Math.abs(d.returnPct-100*(109/103*.99**2-1))<1e-6)
+  items[4][0]-=86400
+  assert.equal((await run()).result.isError,true)
+})
+test('SEC query is fixed to the issuer and returns filing links',async t=>{
+  t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(url,'https://data.sec.gov/submissions/CIK0000320193.json')
+    return Response.json({name:'Apple',cik:320193,filings:{recent:{form:['10-K','4'],accessionNumber:['0000320193-25-000001'],filingDate:['2025-11-01'],reportDate:['2025-09-30']}}})
+  })
+  const d=(await rpc('tools/call',{name:'company_filings',arguments:{cik:'320193',form:'10-K'}})).result.structuredContent
+  assert.equal(d.filings.length,1)
+  assert.equal(d.filings[0].url,'https://www.sec.gov/Archives/edgar/data/320193/000032019325000001/0000320193-25-000001-index.html')
+})
+test('weather uses only NWS, merges adjacent eligible hours and excludes missing probabilities',async t=>{
+  const periods=Array.from({length:4},(_,i)=>({startTime:new Date(Date.now()+3600000*(i+1)).toISOString(),endTime:new Date(Date.now()+3600000*(i+2)).toISOString(),temperatureUnit:'F',temperature:60,windSpeed:'5 to 10 mph',probabilityOfPrecipitation:{value:i===2?null:0},shortForecast:i===3?'Thunderstorms':'Sunny',isDaytime:true}))
+  let forecastHourly='https://api.weather.gov/gridpoints/BOI/123,45/forecast/hourly'
+  t.mock.method(globalThis,'fetch',async url=>Response.json({properties:url===forecastHourly?{periods}:{forecastHourly}}))
+  const run=()=>rpc('tools/call',{name:'weather_window',arguments:{lat:43.62,lon:-116.2}})
+  const d=(await run()).result.structuredContent
+  assert.deepEqual(d.windows,[{start:periods[0].startTime,end:periods[1].endTime}])
+  forecastHourly='https://example.com/forecast'
+  assert.equal((await run()).result.isError,true)
+})
+test('storefront exposes public dial safely and reports missing chart sources',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>Response.json({apps:{items:[{previousRank:null}],previousCheck:'2026-01-01',checked:new Date().toISOString()}}))
+  const svg=await worker.fetch(new Request('https://agents.rblvnt.com/dial.svg'))
+  assert.match(svg.headers.get('content-type'),/svg/)
+  assert.match(await svg.text(),/Apocalypse Index/)
+  const res=await worker.fetch(new Request('https://agents.rblvnt.com/store',{method:'POST',headers:{'Content-Type':'application/json',Origin:'https://rblvnt.com'},body:JSON.stringify({name:'human_demand_index',arguments:{}})}))
+  const d=await res.json()
+  assert.deepEqual(d.missing,['games','shoes'])
+  assert.equal(d.turnoverPct,100)
+  assert.equal(d.partial,true)
 })
