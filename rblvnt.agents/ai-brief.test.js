@@ -31,7 +31,7 @@ test('scheduler generates one brief, and MCP and store merely read it',async()=>
   const d=(await call(e.OBS,'ai_evidence_brief')).result.structuredContent
   assert.equal(d.brief.support.evidenceIds[0],'E1')
   assert.equal(d.evidence[0].url,'https://example.com/a')
-  assert.equal(d.model,'@cf/meta/llama-3.1-8b-instruct')
+  assert.equal(d.model,'@cf/meta/llama-3.3-70b-instruct-fp8-fast')
   const rest=await serve(new Request('https://agents.rblvnt.com/intelligence.json'),()=>{},()=>{},e.OBS)
   assert.equal((await rest.json()).generatedAt,d.generatedAt)
   const store=await serve(new Request('https://agents.rblvnt.com/store',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'ai_evidence_brief',arguments:{}})}),()=>{},()=>{},e.OBS)
@@ -53,7 +53,7 @@ test('invalid model evidence IDs fail closed, preserving the last good result an
   await refreshBrief(e,time,()=>archive(time))
   const invalid={...answer,support:{summary:'Unsupported',evidenceIds:['E2']}}
   e.AI.run=async()=>({response:invalid})
-  await assert.rejects(refreshBrief(e,time+6*hour,()=>archive(time+6*hour)),/Invalid evidence references/)
+  await assert.rejects(refreshBrief(e,time+6*hour,()=>archive(time+6*hour)),/Invalid inference response/)
   assert.equal(await refreshBrief(e,time+6*hour,()=>archive(time+6*hour)),'already_attempted')
   const result=(await call(e.OBS,'ai_evidence_brief')).result.structuredContent
   assert.equal(result.generatedAt,new Date(time).toISOString())
