@@ -26,6 +26,9 @@ def download(url):
 def collect(item):
     key,(url,fn)=item
     try:
+        if key.startswith('reports'):
+            import time
+            time.sleep(2+list(issuers).index(key[7:])%5)
         result=fn(download(url))
         if not result: raise ValueError('empty')
         json.dumps(result,allow_nan=False)
@@ -147,9 +150,31 @@ for name,query in [('world','international diplomacy global economy'),('technolo
                 rows.append(dict(title=x['title'][:240],publisher=x['source'][:90],url=x['url'][:1800],date=when.isoformat()))
         return sorted(rows,key=lambda x:x['date'],reverse=True)[:6]
 
+# Supplemental report indexes for domestic issuers during EDGAR outages.
+issuers={
+ '320193':('AAPL','Apple'), '789019':('MSFT','Microsoft'), '1045810':('NVDA','NVIDIA'),
+ '1652044':('GOOGL','Alphabet'), '1018724':('AMZN','Amazon'), '1326801':('META','Meta Platforms'),
+ '1318605':('TSLA','Tesla'), '1050446':('MSTR','Strategy'), '1679788':('COIN','Coinbase'),
+ '1783879':('HOOD','Robinhood'), '1067983':('BRK.B','Berkshire Hathaway'), '19617':('JPM','JPMorgan Chase')
+}
+def reports(raw):
+    text=BeautifulSoup(raw,'html.parser').get_text(' ',strip=True)
+    rows=[]
+    for kind,date in re.findall(r'(Annual report|Quarterly report)\s+([A-Z][a-z]{2} \d{1,2}, \d{4})',text):
+        stamp=datetime.strptime(date,'%b %d, %Y').date().isoformat()
+        row=dict(filed=stamp,report=kind)
+        if stamp<=today and row not in rows:rows.append(row)
+    return sorted(rows,key=lambda x:x['filed'],reverse=True)[:12]
+for cik,(ticker,name) in issuers.items():
+    source('reports'+cik,'https://stockanalysis.com/stocks/'+ticker.lower()+'/filings/')(reports)
+
 if __name__=='__main__':
     with ThreadPoolExecutor(max_workers=5) as pool:
-        for key,record in pool.map(collect,jobs.items()):
+        queue=[(key,job) for key,job in jobs.items() if not key.startswith('reports') or
+               data.get(key,{}).get('checked','')[:10]!=today]
+        for key,record in pool.map(collect,queue):
+            if key.startswith('reports'):
+                record['ticker'],record['name']=issuers[key[7:]]
             old=data.get(key,{})
             if key in ('shoes','games','apps') and not record['failed']:
                 previous=old.get('items',[])
