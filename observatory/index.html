@@ -94,7 +94,7 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
 <footer><a href="/agents/">MCP setup guide ↗</a><span>Refreshes every minute · Last 7 days retained for display</span><a href="https://agents.rblvnt.com/">Tool directory ↗</a></footer>
 </main><script>
 const el=id=>document.getElementById(id),put=(id,x)=>el(id).textContent=x
-const stores={what_changed:'What changed',news_digest:'News digest',military_snapshot:'Military snapshot',macro_indicators:'Macro indicators',market_backtest:'Market backtest',company_filings:'Company filings',economic_calendar:'Economic calendar',weather_window:'Weather window',astronomical_events:'Astronomical events',render_dial:'Visual dial',sovereignty_index:'Sovereignty Index',singularity_index:'Singularity Index',human_demand_index:'Human Demand Index'}
+const stores={what_changed:'What changed',ai_evidence_brief:'AI evidence brief',news_digest:'News digest',military_snapshot:'Military snapshot',macro_indicators:'Macro indicators',market_backtest:'Market backtest',company_filings:'Company filings',economic_calendar:'Economic calendar',weather_window:'Weather window',astronomical_events:'Astronomical events',render_dial:'Visual dial',sovereignty_index:'Sovereignty Index',singularity_index:'Singularity Index',human_demand_index:'Human Demand Index'}
 const labels={...stores,connect:'Connected',discover:'Listed tools',bitcoin_cycle:'Bitcoin Cycle',market_snapshot:'Market Snapshot',apocalypse_meter:'Apocalypse Index',self_help:'Self Help',unknown:'Unknown tool'}
 function add(parent,cls,text='',tag='div'){let x=document.createElement(tag);x.className=cls;x.textContent=text;parent.append(x);return x}
 const fmt=n=>n.toLocaleString()
