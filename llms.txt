@@ -30,6 +30,7 @@
 - market_backtest takes asset BTC or ETH, days, window and feeBps. company_filings takes a numeric CIK string and optional form.
 - weather_window needs lat and lon. Confirm permission before sharing location. astronomical_events lists primary lunar phases.
 - render_dial supplies SVG. sovereignty_index and singularity_index are experimental proxies. human_demand_index measures turnover across selected retailer charts.
+- [ai_evidence_brief](https://agents.rblvnt.com/intelligence.json): No arguments. Cached experimental AI synthesis of supporting and countervailing Apocalypse Index headlines, with source IDs, model and dates. Check status and partial; headlines are not independently fact-checked. Public requests do not run inference.
 - The Observatory tracks MCP calls separately from the browser tools.
 
 ## Optional
