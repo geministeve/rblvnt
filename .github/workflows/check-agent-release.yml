@@ -10,6 +10,36 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
+      - name: Inspect issuer feed availability
+        run: |
+          python - <<'PY'
+          import urllib.request as u, concurrent.futures as cf, json, re
+          import subprocess
+          subprocess.run(["python","-m","pip","install","-q","beautifulsoup4==4.13.4"],check=True)
+          from bs4 import BeautifulSoup
+          def check(url):
+            try:
+              with u.urlopen(u.Request(url,headers={'User-Agent':'RBLVNT public data dashboard (https://github.com/rebelventures/rblvnt/issues)'}),timeout=12) as r:
+                raw=r.read(7000000).decode('utf-8','replace')
+                if raw.startswith('{'):
+                    d=json.loads(raw)
+                    print('TEST',url,len(raw),str(d)[:550])
+                else:
+                    doc=BeautifulSoup(raw,'html.parser')
+                    links=[a.get('href') for a in doc.select('a[href]') if re.search('10-?[KQ]|sec.gov/Archives|filing.*pdf',a['href'],re.I)]
+                    print('TEST',url,len(raw),str(doc.title)[:80],len(links),str(links[:2])[:250],str(doc.select_one('tr'))[:120])
+            except Exception as e:print('TEST',url,str(e))
+          with cf.ThreadPoolExecutor(4) as pool:list(pool.map(check,[
+            'https://api.nasdaq.com/api/company/AAPL/sec-filings?limit=20',
+            'https://investor.apple.com/investor-relations/default.aspx',
+            'https://stockanalysis.com/stocks/aapl/filings/',
+            'https://www.annualreports.com/Company/apple-inc',
+            'https://www.secfilings.com/companies/320193/apple-inc',
+            'https://www.stocktitan.net/sec-filings/AAPL/',
+            'https://investor.apple.com/investor-relations/sec-filings/default.aspx',
+            'https://www.microsoft.com/en-us/Investor/earnings/FY-2026-Q4/press-release-webcast',
+            ]))
+          PY
       - name: Check MCP with a labeled release session
         run: |
           node --input-type=module <<'JS'
