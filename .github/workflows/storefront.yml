@@ -19,7 +19,7 @@ jobs:
         with:
           ref: rblvnt.agents
           persist-credentials: false
-      - name: Update public snapshots
+      - name: Collect dated snapshots and FOMC meetings
         working-directory: rblvnt.agents
         run: |
           python -m pip install --quiet beautifulsoup4==4.13.4 PyYAML==6.0.2
