@@ -47,7 +47,7 @@ jobs:
           assert.equal(board.taxonomy.length,5)
           assert(Array.isArray(board.entries)&&Array.isArray(board.requests))
           assert(Array.isArray((await call('get_feedback')).structuredContent.scores))
-          const samples={what_changed:'retail',news_digest:'stories',military_snapshot:'stories',macro_indicators:'latest',market_backtest:'curve',company_filings:'filings',economic_calendar:'events',weather_window:'windows',astronomical_events:'events',render_dial:'svg',sovereignty_index:'score',singularity_index:'workdayPercent',human_demand_index:'lists'}
+          const samples={what_changed:'retail',news_digest:'stories',military_snapshot:'stories',macro_indicators:'latest',market_backtest:'curve',company_filings:'filings',economic_calendar:'events',weather_window:'windows',astronomical_events:'events',render_dial:'svg',sovereignty_index:'score',singularity_index:'workdayPercent',human_demand_index:'lists',ai_evidence_brief:'status'}
           const args={weather_window:{lat:43.62,lon:-116.2},company_filings:{cik:'320193',form:'10-K'}}
           const failures=[]
           for(const [name,field] of Object.entries(samples)){
@@ -78,8 +78,8 @@ jobs:
                 await page.goto('https://rblvnt.com/'+path+'/',{waitUntil:'domcontentloaded'})
                 if(path==='store'){
                   await page.locator('#output .tiles').first().waitFor()
-                  assert.equal(await page.locator('#menu button').count(),13)
-                  for(const tool of ['market_backtest','render_dial','sovereignty_index','singularity_index','human_demand_index']){
+                  assert.equal(await page.locator('#menu button').count(),14)
+                  for(const tool of ['ai_evidence_brief','market_backtest','render_dial','sovereignty_index','singularity_index','human_demand_index']){
                     if(width<731)await page.selectOption('#picker',tool)
                     else await page.locator('#menu button[value="'+tool+'"]').click()
                     await page.waitForFunction(key=>document.querySelector('#name').textContent===key&&!document.querySelector('#raw').hidden,tool)
