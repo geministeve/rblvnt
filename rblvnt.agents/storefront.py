@@ -46,7 +46,7 @@ def treasury(raw):
 
 @source('auctions','https://www.treasurydirect.gov/TA_WS/securities/announced?format=json')
 def auctions(raw):
-    print('DATES',[(r.get('auctionDate'),r.get('securityTerm')) for r in json.loads(raw)[:2]], max(r.get('auctionDate','') or '' for r in json.loads(raw)))
+    print('AUCTION',[(k,str(v)[:30]) for k,v in json.loads(raw)[0].items() if 'date' in k.lower() or 'auction' in k.lower()])
     rows=[dict(date=x['auctionDate'][:10],event=x['securityTerm']+' '+x['securityType']+' auction',cusip=x['cusip']) for x in json.loads(raw) if (x.get('auctionDate') or '')[:10]>=today]
     return sorted(rows,key=lambda x:x['date'])[:30]
 
@@ -75,12 +75,12 @@ def moon(raw):
 
 @source('energy','https://www.eia.gov/totalenergy/data/browser/csv.php?tbl=T01.01')
 def energy(raw):
-    print('ENERGY',raw[:330].replace('\n',' '),set(r.get('MSN') for r in csv.DictReader(io.StringIO(raw))))
+
     rows={}
     for r in csv.DictReader(io.StringIO(raw)):
         m=r['YYYYMM']
         if not m.isdigit() or int(m[-2:])>12:continue
-        for token,name in [('TETPR','production'),('TETCB','consumption')]:
+        for token,name in [('TEPRB','production'),('TETCB','consumption')]:
             if r['MSN'].startswith(token) and re.fullmatch(r'[0-9.]+',r['Value']):
                 rows.setdefault(m,{'month':m})[name]=float(r['Value'])
     return [v for k,v in sorted(rows.items()) if len(v)==3][-24:]
@@ -133,7 +133,7 @@ for symbol in ['BTC','ETH']:
     def candles(raw):
         return [[c[0],None,None,c[3],c[4]] for c in json.loads(raw) if datetime.fromtimestamp(c[0],timezone.utc).date()<now.date()][:280]
 
-for name,query in [('world','international diplomacy global economy'),('technology','technology artificial intelligence'),('economy','US economy inflation markets'),('defense','US defense budget procurement policy'),('alliances','NATO defense policy diplomacy')]:
+for name,query in [('world','international diplomacy global economy'),('technology','technology artificial intelligence'),('economy','US economy'),('defense','US defense budget procurement policy'),('alliances','NATO defense policy diplomacy')]:
     @source(name,'https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q='+quote(query))
     def news(raw):
         rows=[]
