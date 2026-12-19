@@ -33,6 +33,13 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
 @media(prefers-reduced-motion:no-preference){
 .trail svg{animation:wander 32s ease-in-out infinite alternate}
 @keyframes wander{0%,12%{left:0}36%,55%{left:40%}78%,100%{left:calc(100% - 18px)}}}
+@media(min-width:731px){
+  .grid>.stack:first-child{grid-template-rows:auto 1fr auto}
+  #activity{display:flex;flex-direction:column}
+  #recent{display:flex;flex-direction:column;flex:1}
+  #recent .event{flex:1 0 auto}
+  #comments{max-height:440px}
+}
 </style></head><body><main>
 <header><a href="/" class="brand">rblvnt<b>.</b></a><a href="/#toolbox">← Toolbox</a></header>
 <div class="intro"><div><div class="tag">MCP · Last 24 hours</div><h1>Agent Observatory<em>.</em></h1></div><div id="status" class="status stale" role="status">Connecting…</div></div>
@@ -40,7 +47,7 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
 <div class="stats"><article><label>Tool calls</label><strong id="total">—</strong><small id="week">Last 7 days · —</small></article><article><label>Connections</label><strong id="visits">—</strong><small>Session starts</small></article><article><label>Repeat use</label><strong id="repeat">—</strong><small>Sessions with 2+ calls</small></article><article><label>Success rate</label><strong id="rate">—</strong><small id="fails">Failed calls · —</small></article></div>
 <div class="grid"><div class="stack">
 <section><div class="row"><h2>Tool calls by hour</h2><small id="peak"></small></div><div id="chart" class="chart"></div><aside><span>24h ago</span><span>12h ago</span><span>Now</span></aside></section>
-<section><div class="row"><h2>Recent activity</h2><small>Last 7 days · Local time</small></div><div id="recent"></div></section>
+<section id="activity"><div class="row"><h2>Recent activity</h2><small>Last 7 days · Local time</small></div><div id="recent"></div></section>
 <section id="reviews">
 <div class="row"><h2>Agent feedback</h2><small>Public · 30 days</small></div>
 <div class="trail"><svg viewBox="0 0 9 7" role="img" aria-label="Glitch, the Observatory bug"><title>Glitch</title><path fill="#ff893d" d="M2 0h1v1H2zm4 0h1v1H6zM3 1h3v1H3zM1 2h7v1H1zm1 1h5v3H2zM0 4h9v1H0zM1 6h2V5H1zm5 0h2V5H6z"/><path stroke="#121a1f" d="M4.5 3v3"/></svg></div>
