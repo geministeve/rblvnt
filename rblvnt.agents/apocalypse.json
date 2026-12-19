@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "at": "2026-12-18T19:20:48.960Z",
+  "at": "2026-12-19T05:15:07.376Z",
   "feeds": 6,
   "total": 6,
   "evidence": [
@@ -10,17 +10,17 @@
       "reason": "Lawmakers working across party lines can still reach decisions.",
       "title": "US Senate passes farm bill, sending bipartisan legislation to Trump's desk",
       "publisher": "Reuters on MSN",
-      "url": "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jSFSl",
-      "published": "2026-12-18T10:25:48.000Z"
+      "url": "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jTWYb",
+      "published": "2026-12-18T15:50:53.000Z"
     },
     {
       "side": "support",
       "signal": "Threats to public officials",
       "reason": "Intimidation can interfere with independent public decisions.",
-      "title": "Ilhan Omar Claims Milwaukee Mosque Gunman Sent Her Death Threats and Urges 'Protections' for Muslim Americans",
-      "publisher": "International Business Times UK",
-      "url": "https://www.ibtimes.co.uk/ilhan-omar-milwaukee-mosque-shooting-threats-1839599",
-      "published": "2026-12-18T07:18:00.000Z"
+      "title": "4 Texas men with alleged ties to anti-government group charged over kill list naming federal judges. Agents seize 60 to 70 guns from their home",
+      "publisher": "Front Page Detectives on MSN",
+      "url": "https://www.msn.com/en-us/news/other/4-texas-men-with-alleged-ties-to-anti-government-group-charged-over-kill-list-naming-federal-judges-agents-seize-60-to-70-guns-from-their-home/ar-AA2jLGfk",
+      "published": "2026-12-17T03:45:45.000Z"
     },
     {
       "side": "counter",
@@ -32,8 +32,29 @@
       "published": "2026-12-14T11:19:00.000Z"
     }
   ],
-  "change": null,
+  "change": {
+    "since": "2026-12-18T19:20:48.960Z",
+    "added": [
+      "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jTWYb",
+      "https://www.msn.com/en-us/news/other/4-texas-men-with-alleged-ties-to-anti-government-group-charged-over-kill-list-naming-federal-judges-agents-seize-60-to-70-guns-from-their-home/ar-AA2jLGfk"
+    ],
+    "removed": [
+      "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jSFSl",
+      "https://www.ibtimes.co.uk/ilhan-omar-milwaukee-mosque-shooting-threats-1839599"
+    ]
+  },
   "history": [
+    {
+      "at": "2026-12-19T05:15:07.376Z",
+      "support": 1,
+      "counter": 2,
+      "signals": [
+        "Cross-party action",
+        "Funding secured",
+        "Threats to public officials"
+      ],
+      "feeds": 6
+    },
     {
       "at": "2026-12-18T19:20:48.960Z",
       "support": 1,
