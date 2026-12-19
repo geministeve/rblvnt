@@ -8,8 +8,8 @@
         "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
         "name": "com.rblvnt/agents",
         "title": "rblvnt. Agents",
-        "description": "Bitcoin cycle, US markets and historical models. Optional feedback and Lightning tips.",
-        "version": "0.7.0",
+        "description": "Market tools, news, public indexes, weather, astronomy, community and feedback.",
+        "version": "1.0.0",
         "websiteUrl": "https://rblvnt.com/agents/",
         "repository": {
           "url": "https://github.com/rebelventures/rblvnt",
@@ -18,7 +18,12 @@
         "remotes": [
           {
             "type": "streamable-http",
-            "url": "https://agents.rblvnt.com/mcp"
+            "url": "https://agents.rblvnt.com/mcp",
+            "supportedProtocolVersions": [
+              "2025-11-25",
+              "2025-06-18",
+              "2025-03-26"
+            ]
           }
         ]
       }
