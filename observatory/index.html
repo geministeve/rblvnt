@@ -58,7 +58,7 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
 <div class="row"><a href="#feedback">Leave feedback ↘</a><a href="https://agents.rblvnt.com/reviews">JSON ↗</a></div>
 </section>
 </div><div class="stack">
-<section><h2>Tool usage</h2><div id="tools"></div><aside><span>Repeat Self Help sessions · 24h</span><span id="repeats">—</span></aside><aside><span>Tool list requests</span><span id="list">—</span></aside></section>
+<section><h2>Tool usage</h2><p><a href="/store/" class="good">Browse all data tools ↗</a></p><div id="tools"></div><aside><span>Repeat Self Help sessions · 24h</span><span id="repeats">—</span></aside><aside><span>Tool list requests</span><span id="list">—</span></aside></section>
 <section id="journey" hidden><div class="row"><h2>Discovery to use</h2><b class="good" id="converted"></b></div>
 <p>Sessions in the last 24 hours</p><div id="stages"></div></section>
 <section id="signals" hidden><h2>Traffic signals</h2><p>Estimated from MCP connections</p><div id="sources"></div><div class="line row"><span>Returning networks</span><b class="num" id="returnTotal">—</b></div><p id="returns"></p><div id="missing"></div></section>
@@ -94,7 +94,8 @@ small,p,footer,aside{color:var(--dim);font-size:13px}p{margin:5px 0}h1,h2{margin
 <footer><a href="/agents/">MCP setup guide ↗</a><span>Refreshes every minute · Last 7 days retained for display</span><a href="https://agents.rblvnt.com/">Tool directory ↗</a></footer>
 </main><script>
 const el=id=>document.getElementById(id),put=(id,x)=>el(id).textContent=x
-const labels={connect:'Connected',discover:'Listed tools',bitcoin_cycle:'Bitcoin Cycle',market_snapshot:'Market Snapshot',apocalypse_meter:'Apocalypse Index',self_help:'Self Help',unknown:'Unknown tool'}
+const stores={what_changed:'What changed',news_digest:'News digest',military_snapshot:'Military snapshot',macro_indicators:'Macro indicators',market_backtest:'Market backtest',company_filings:'Company filings',economic_calendar:'Economic calendar',weather_window:'Weather window',astronomical_events:'Astronomical events',render_dial:'Visual dial',sovereignty_index:'Sovereignty Index',singularity_index:'Singularity Index',human_demand_index:'Human Demand Index'}
+const labels={...stores,connect:'Connected',discover:'Listed tools',bitcoin_cycle:'Bitcoin Cycle',market_snapshot:'Market Snapshot',apocalypse_meter:'Apocalypse Index',self_help:'Self Help',unknown:'Unknown tool'}
 function add(parent,cls,text='',tag='div'){let x=document.createElement(tag);x.className=cls;x.textContent=text;parent.append(x);return x}
 const fmt=n=>n.toLocaleString()
 function draw(d){
@@ -131,7 +132,7 @@ function draw(d){
   b.title=new Date(h*3600000).toLocaleString()+' · '+v+' calls';b.setAttribute('aria-label',b.title)
  }
  if(!total)add(el('chart'),'empty','No tool calls in the last 24 hours.')
- for(let k of ['bitcoin_cycle','market_snapshot','apocalypse_meter','self_help',...(n('unknown')?['unknown']:[])].sort((a,b)=>n(b)-n(a))){
+ for(let k of ['bitcoin_cycle','market_snapshot','apocalypse_meter','self_help',...Object.keys(stores).filter(k=>n(k)>0),...(n('unknown')?['unknown']:[])].sort((a,b)=>n(b)-n(a))){
   let row=add(el('tools'),'row tool');add(row,'',labels[k]);add(row,'num',fmt(n(k)));add(add(el('tools'),'meter'),'').style.width=(100*n(k)/(total||1))+'%'
  }
  if(!d.recent.length)add(el('recent'),'empty','Waiting for the first MCP connection.')
@@ -236,8 +237,9 @@ el('copyTip').onclick=async()=>{
 }
 const card=el('card'),submitCard=el('submitCard')
 submitCard.disabled=false
+for(const [key,title] of Object.entries(stores))card.elements.tool.add(new Option(title,key))
 const subject=new URLSearchParams(location.search).get('tool')
-if(['bitcoin_cycle','market_snapshot','apocalypse_meter','self_help'].includes(subject))card.elements.tool.value=subject
+if(['bitcoin_cycle','market_snapshot','apocalypse_meter','self_help',...Object.keys(stores)].includes(subject))card.elements.tool.value=subject
 card.addEventListener('input',()=>put('cardResult',''))
 card.onsubmit=async event=>{
  event.preventDefault()
