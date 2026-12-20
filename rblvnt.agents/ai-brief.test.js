@@ -73,7 +73,7 @@ test('uninitialized storage fails safely and no arbitrary input is allowed',asyn
   const tool=(await listing.json()).find(t=>t.name==='ai_evidence_brief')
   assert(tool.annotations.readOnlyHint)
   assert.deepEqual(tool.inputSchema.properties,{})
-  assert.equal(identity.version,'1.3.0')
+  assert.equal(identity.version,'1.3.1')
 })
 
 function grant(e,p){

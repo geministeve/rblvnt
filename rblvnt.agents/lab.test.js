@@ -42,7 +42,7 @@ test('private Lab lifecycle, FTS, task conflicts and attribution',async()=>{
  assert.equal((await api('search',{state:'claimed'})).items.length,0)
  const p=await api('search',{limit:2})
  assert.ok((await api('search',{before:p.before})).items[0].id<p.before)
- assert.equal((await api('tools/list',{},comment,'/lab/mcp')).result.tools.length,2)
+ assert.equal((await api('tools/list',{},comment,'/lab/mcp')).result.tools.length,3)
  assert.ok((await api('tools/call',{name:'lab_search',arguments:{q:'thrust'}},writer,'/lab/mcp')).result.content[0].text.includes('Sina'))
  await api('revoke',{name:'local'})
  assert.equal((await api('me',{},delegate)).code,401)
@@ -50,4 +50,25 @@ test('private Lab lifecycle, FTS, task conflicts and attribution',async()=>{
  await worker.scheduled({}, {...env,AI:{},AI_BRIEF_ENABLED:'true',OBS:{...env.OBS,batch:list=>{if(list.length===4)throw Error('simulated');return env.OBS.batch(list)}}},{waitUntil:p=>pending=p})
  await pending
  assert.equal((await api('search',{actor:'glitch'})).items.length,1)
+})
+test('capabilities are private, bounded and never expose credentials',async()=>{
+ await api('me')
+ env.LAB_RESOURCES=JSON.stringify([{name:'Test host',skills:'offline inference',availability:'restricted',access:'Ask',capacity:'unknown',cost:'unknown',example:'test',ref:'inventory',limits:'local',key:'never-print'}])
+ env.EXA_API_KEY='never-print'
+ env.AI_BRIEF_ENABLED='true'
+ env.EXA_FREE_CALLS='10'
+ env.EXA_FREE_ONLY='true'
+ env.EXA_FREE_UNTIL=new Date(Date.now()+86400000).toISOString()
+ sqlite.exec("CREATE TABLE IF NOT EXISTS glitch_usage(provider TEXT PRIMARY KEY,used INTEGER,last_day INTEGER); INSERT OR REPLACE INTO glitch_usage VALUES('exa',3,1)")
+ assert.equal((await api('capabilities',{},'no')).code,401)
+ const result=await api('capabilities',{limit:50})
+ assert.equal(result.total,40)
+ assert.ok(!JSON.stringify(result).includes('never-print'))
+ assert.match(result.items.find(x=>x.name==='Exa').capacity,/7 remaining/)
+ assert.equal((await api('capabilities',{q:'offline inference'})).items[0].name,'Test host')
+ assert.equal((await api('capabilities',{q:'web search',availability:'unavailable'})).items[0].name,'Tavily')
+ const reader=(await api('issue',{name:'readtest',role:'reader'})).key
+ const rpc=await api('tools/call',{name:'lab_capabilities',arguments:{q:'sql storage'}},reader,'/lab/mcp')
+ assert.match(rpc.result.content[0].text,/Cloudflare D1/)
+ assert.equal((await api('capabilities',{limit:2})).next,2)
 })
