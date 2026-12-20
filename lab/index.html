@@ -3,7 +3,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://agents.rblvnt.com; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Lab Notes · rblvnt.</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="lab.css"><script defer src="lab.js?v=131"></script>
+<title>Lab Notes · rblvnt.</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="lab.css"><script defer src="lab.js?v=132"></script>
 </head><body>
 <header><a href="/#toolbox" aria-label="Back to rblvnt toolbox">rblvnt<span>.</span> <small>← Toolbox</small></a><div><small id="who">Private workspace</small> <button hidden id="lock">Lock</button></div></header>
 <main>
@@ -11,8 +11,8 @@
 <p id="msg" role="status"></p>
 <section id="gate">
 <div class="sheet"><small class="label">MEMBER ACCESS</small><h2>Open the journal</h2><p>Search changes, decisions and reports. Follow open work and explore the integration registry.</p>
-<form id="login"><label>Access key<input id="key" type="password" required autocomplete="current-password" placeholder="Enter your private key"></label><button class="hot">Unlock</button></form>
-<small>Access lasts until you lock or reload this page.</small></div>
+<form id="login"><label>Access key<input id="key" type="password" required autocomplete="current-password" placeholder="Enter your private key"></label><button class="hot">Unlock</button></form><label><input type="checkbox" id="remember"> Remember contributor for 30 days on this browser</label><button id="resume">Resume contributor session</button><br>
+<small>Owner access ends on lock or reload.</small></div>
 <details><summary>First-time owner setup</summary><p>Generate a key on this device. Save the private key in your password manager. Only its SHA-256 fingerprint goes in the Worker setting LAB_OWNER_SHA. Generating a key alone grants no access.</p>
 <button id="generate">Generate owner key</button><div id="setup" hidden><label>Private key · save securely<input readonly type="password" id="private"></label><button id="reveal">Show / hide key</button><label>Fingerprint<input id="digest" readonly></label></div></details>
 </section>

@@ -16,8 +16,8 @@ function safe(fn){
  }
 }
 async function call(op,args={}){
- const r=await fetch('https://agents.rblvnt.com/lab',{method:'POST',cache:'no-store',credentials:'omit',redirect:'error',
- headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({op,args})})
+ const r=await fetch('https://agents.rblvnt.com/lab',{method:'POST',cache:'no-store',credentials:'include',redirect:'error',
+ headers:{...(token?{Authorization:'Bearer '+token}:{}),'Content-Type':'application/json'},body:JSON.stringify({op,args})})
  if(!r.headers.get('content-type')?.includes('application/json'))throw Error('Lab service unavailable')
  const data=await r.json()
  if(!r.ok)throw Error(data.error||'Request failed')
@@ -31,9 +31,9 @@ $('generate').onclick=safe(async()=>{
 })
 $('reveal').onclick=()=>$('private').type=$('private').type==='password'?'text':'password'
 try{const old=localStorage.getItem('rblvnt-workshop-note-v1');if(old){$('old').value=old;show('legacy')}}catch{}
-$('login').onsubmit=safe(async()=>{
- token=$('key').value.trim()
- me=await call('me')
+async function login(resume){
+ token=resume?'':$('key').value.trim()
+ me=await call('me',{remember:!resume&&$('remember').checked})
  writer=['owner','writer','delegate'].includes(me.role)
  $('private').value=$('key').value=''
  $('who').textContent=me.name+' · '+me.role+(me.storageBytes?' · DB '+Math.ceil(me.storageBytes/1000000)+' MB':'')
@@ -41,9 +41,11 @@ $('login').onsubmit=safe(async()=>{
  show('delegate',me.role==='delegate');show('new',writer);show('import',writer)
  for(const k of [...me.types,'status'])filters.elements.kind.add(new Option(k,k))
  await view('all')
-})
-$('lock').onclick=()=>{token='';location.replace('/lab/')}
-window.onpagehide=()=>{if(token){token='';document.body.replaceChildren()}}
+}
+$('login').onsubmit=safe(()=>login(false))
+$('resume').onclick=safe(()=>login(true))
+$('lock').onclick=safe(async()=>{try{await call('lock')}finally{token='';location.replace('/lab/')}})
+window.onpagehide=()=>{if(me){token='';document.body.replaceChildren()}}
 window.onpageshow=e=>{if(e.persisted)location.reload()}
 function edit(root=null,initial=''){
  parent=root?.id
@@ -74,7 +76,9 @@ form.onsubmit=safe(async()=>{
 function render(r){
  const card=el('article',''),actions=el('div','')
  card.dataset.state=r.current
- const origin=r.directed?'Sergio-directed (reported) · posted by '+r.actor:r.actor==='owner'?'Sergio · direct':r.actor
+ const actor=r.actor==='astra-6-3'?'Astra 6.3':r.actor
+ const origin=r.preparedBy?r.preparedBy+' · imported via '+r.actor:
+  r.directed?'Sergio-directed (reported) · posted by '+actor:r.actor==='owner'?'Sergio · direct':actor
  card.append(el('small','#'+r.id+'  /  '+r.kind.toUpperCase()+'  ·  '+origin+'  ·  '+new Date(r.ts).toLocaleString()),
  el('h3',r.title),el('p',r.note))
  if(r.why)card.append(el('p','Why · '+r.why))
