@@ -137,8 +137,8 @@ function raw(ind,arrays,t){
 function zscore(x,prior){const a=prior.filter(ok);if(!ok(x)||a.length<126)return null;const s=sd(a);return s>1e-10?clamp((x-mean(a))/s):null;}
 const safeSub=(a,b)=>ok(a)&&ok(b)?a-b:null;
 // Independent, experimental Zweig-inspired thrust. These are ETF relative-strength
-// relationships, not exchange-wide advance/decline counts. Only private imports
-// may supply prices. Use the equity-session calendar, not delayed macro dates.
+// relationships, not exchange-wide advance/decline counts. Only adjusted ETF histories
+// may supply votes. Use the equity-session calendar, not delayed macro dates.
 export const THRUST_ETFS=['SPY','BKLN','BIL','LQD','IEF','KRE','RSP','IWM','SPHB','SPLV','XLF','XLY','XLI','XLU','XLP'];
 const THRUST_METHOD='etf-relative-breadth-v1';
 export function calculateRecoveryThrust(privateSeries={}, {today=new Date().toISOString().slice(0,10)}={}){

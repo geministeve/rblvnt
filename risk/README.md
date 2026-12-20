@@ -64,7 +64,7 @@ resulting market CSVs.
 
 `engine.mjs` retains the trailing 252-session z-score (minimum 126), equal pillar
 weights and breadth reporting. Public mode uses the mean of pillar z-scores, without a second composite z-score: there are too few fully comparable historical sessions for reliable restandardization. Dashed chart segments identify partial coverage. Local mode preserves coverage-comparable composite normalization.
-Public alternatives **do not activate panic or recovery flags**. The full local
+Public proxies cannot activate panic or recovery flags. The full local
 market risk panel retains the original composite panic threshold and legacy
 20-of-27/60-session signal as `legacyRecovery` for research comparisons.
 The visible Recovery Thrust is now independent of the composite: 
@@ -76,15 +76,19 @@ The visible Recovery Thrust is now independent of the composite:
   above 0.615 within ten ETF sessions of a reading strictly below 0.40
   fires the experimental thrust.
 - No macro, volatility index or Bitcoin history is needed for this signal.
-  Missing any ETF close resets warm-up. Its as-of date is the latest imported
+  Missing any ETF close resets warm-up. Its as-of date is the latest complete
   ETF session, independent of the composite's OFR cutoff. History markers
   appear on coincident risk panel dates. Older imports are explicitly dated.
 - Adapted from the published Zweig breadth-thrust thresholds, not true
   exchange advance/decline counts. Sparse, potentially overlapping signals,
   imperfect adjustment for ETF distributions, and lack of independent
   validation mean this is a research indicator rather than a trading rule.
-  The public page requests a local import instead of substituting untested
-  proxies. No private histories or derived backtest results are published. Histories are current-vintage research, not point-in-time
+  The public card loads risk/thrust.json independently of the proxy gauge.
+  Weekdays at 23:43 UTC, scripts/refresh-thrust.mjs fetches Sina daily bars
+  and adjustment factors in memory, normalizes splits and reinvests cash changes.
+  Only the aggregate score, status, method and signal dates are published.
+  A failed refresh retains the dated snapshot. Five days marks it stale.
+  A personal CSV overrides the public calculation in the current tab. Histories are current-vintage research, not point-in-time
 backtests. No forecast or investment recommendation.
 
 Run `node --test risk/engine.test.mjs`.
