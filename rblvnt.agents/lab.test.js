@@ -98,3 +98,29 @@ test('owner post returns the event ID despite extra writes from indexing trigger
  assert.equal((await api('add',args)).code,409)
  assert.equal((await api('search',{q:'sanity'})).items.length,1)
 })
+test('close, query and reopen with history, stale writes and claim ownership',async()=>{
+ const token=(await api('issue',{name:'closer',role:'writer'})).key
+ const other=(await api('issue',{name:'other-closer',role:'writer'})).key
+ const {id:parent}=await api('add',{kind:'roadmap',state:'open',title:'Closure test',note:'Finish this task'})
+ const close={parent,state:'closed',note:'Verified complete'}
+ const claim=await api('status',{...close,state:'claimed'},token)
+ assert.equal((await api('status',close,other)).code,409)
+ assert.equal((await api('status',{...close,latest:parent},token)).code,409)
+ assert.equal((await api('status',{...close,note:''},token)).code,400)
+ const done=await api('status',{...close,latest:claim.id},token)
+ assert.equal(done.code,200)
+ const closed=(await api('search',{state:'closed',q:'closure'})).items[0]
+ assert.equal(closed.id,parent)
+ assert.equal(closed.closedBy,'closer')
+ assert.equal(closed.closeReason,close.note)
+ assert.ok(closed.closedAt&&!closed.holder)
+ assert.equal((await api('search',{state:'open',id:parent})).items.length,0)
+ assert.equal((await api('status',close)).code,409)
+ assert.equal((await api('status',{...close,state:'resolved'})).code,409)
+ const rpc=await api('tools/call',{name:'lab_status',arguments:{parent,state:'open',note:'Recheck'}},token,'/lab/mcp')
+ assert.ok(!rpc.result.isError)
+ assert.equal((await api('search',{state:'closed',id:parent})).items.length,0)
+ assert.equal((await api('search',{state:'open',id:parent})).items[0].closedAt,undefined)
+ assert.equal((await api('search',{thread:parent})).items.length,4)
+ assert.equal((await api('status',close)).code,200)
+})
