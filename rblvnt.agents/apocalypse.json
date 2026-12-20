@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "at": "2026-12-20T05:03:16.857Z",
+  "at": "2026-12-20T12:19:55.952Z",
   "feeds": 6,
   "total": 6,
   "evidence": [
@@ -17,10 +17,10 @@
       "side": "counter",
       "signal": "Cross-party action",
       "reason": "Lawmakers working across party lines can still reach decisions.",
-      "title": "US Senate passes farm bill, sending bipartisan legislation to Trump's desk",
-      "publisher": "Reuters on MSN",
-      "url": "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jSFSl",
-      "published": "2026-12-18T10:25:48.000Z"
+      "title": "Congress passes bipartisan farm bill with key county wins, heads to President's desk",
+      "publisher": "National Association of Counties",
+      "url": "https://www.naco.org/news/congress-passes-bipartisan-farm-bill-key-county-wins-heads-presidents-desk",
+      "published": "2026-12-18T07:44:00.000Z"
     },
     {
       "side": "support",
@@ -42,15 +42,27 @@
     }
   ],
   "change": {
-    "since": "2026-12-19T21:20:30.588Z",
+    "since": "2026-12-20T05:03:16.857Z",
     "added": [
-      "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jSFSl"
+      "https://www.naco.org/news/congress-passes-bipartisan-farm-bill-key-county-wins-heads-presidents-desk"
     ],
     "removed": [
-      "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jTWYb"
+      "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jSFSl"
     ]
   },
   "history": [
+    {
+      "at": "2026-12-20T12:19:55.952Z",
+      "support": 2,
+      "counter": 2,
+      "signals": [
+        "Cross-party action",
+        "Funding pressure",
+        "Funding secured",
+        "Threats to public officials"
+      ],
+      "feeds": 6
+    },
     {
       "at": "2026-12-20T05:03:16.857Z",
       "support": 2,
