@@ -76,13 +76,20 @@ form.onsubmit=safe(async()=>{
 function render(r){
  const card=el('article',''),actions=el('div','')
  card.dataset.state=r.current
- const actor=r.actor==='astra-6-3'?'Astra 6.3':r.actor
+ const display=id=>id==='astra-6-3'?'Astra 6.3':id==='owner'?'Sergio':id
+ const actor=display(r.actor)
  const origin=r.preparedBy?r.preparedBy+' · imported via '+r.actor:
   r.directed?'Sergio-directed (reported) · posted by '+actor:r.actor==='owner'?'Sergio · direct':actor
  card.append(el('small','#'+r.id+'  /  '+r.kind.toUpperCase()+'  ·  '+origin+'  ·  '+new Date(r.ts).toLocaleString()),
  el('h3',r.title),el('p',r.note))
  if(r.why)card.append(el('p','Why · '+r.why))
- card.append(el('small',[r.current,r.holder,r.tags,r.ref].filter(Boolean).join('  /  ')))
+ if(r.closedAt){
+  const closure=el('div','')
+  closure.className='closure'
+  closure.append(el('small','Closed by '+display(r.closedBy)+' · '+new Date(r.closedAt).toLocaleString()),el('p',r.closeReason))
+  card.append(closure)
+ }
+ card.append(el('small',[r.kind==='status'?r.state+' → current: '+r.current:r.current,r.holder&&display(r.holder),r.tags,r.ref].filter(Boolean).join('  /  ')))
  actions.className='actions'
  action(actions,'History #'+(r.parent||r.id),safe(async()=>{
    filters.reset();criteria={thread:r.parent||r.id};$('heading').textContent='History #'+criteria.thread;await load()
@@ -91,14 +98,15 @@ function render(r){
  const transition=(label,state)=>action(actions,label,safe(async()=>{
   const note=prompt(label+' #'+r.id+' · brief reason')
   if(!note?.trim())return
-  await call('status',{parent:r.id,state,note})
+  await call('status',{parent:r.id,state,note,latest:r.latest})
   await load()
  }))
  if(!r.parent&&writer&&(!r.holder||r.holder===me.name||me.role==='owner')){
    if(r.current==='open')transition('Claim','claimed')
    if(['claimed','open'].includes(r.current))transition('Resolve','resolved')
-   if(r.current!=='open')transition(r.holder?'Release':'Open','open')
-   if(r.current!=='archived')transition('Archive','archived')
+   if(['open','claimed','resolved'].includes(r.current))transition('Close','closed')
+   if(r.current!=='open')transition(r.holder?'Release':['closed','resolved','archived'].includes(r.current)?'Reopen':'Open','open')
+   if(!['archived','closed'].includes(r.current))transition('Archive','archived')
  }
  card.append(actions);$('list').append(card)
 }
@@ -108,7 +116,7 @@ async function load(older=false){
  if(seq!==serial)return
  if(!older)$('list').replaceChildren()
  data.items.forEach(render)
- if(!$('list').children.length)$('list').append(el('p','No matching entries.'))
+ if(!$('list').children.length)$('list').append(el('p',criteria.state==='closed'?'No closed tasks match this view.':'No matching entries.'))
  before=data.before
  show('more',!!before)
 }
@@ -120,10 +128,11 @@ async function view(mode){
  if(mode==='skills')return discover()
  filters.reset()
  if(mode==='registry')filters.elements.kind.value='integration'
+ if(mode==='closed')filters.elements.state.value='closed'
  if(mode==='tasks')filters.elements.state.value='open'
  if(mode==='glitch')filters.elements.actor.value='glitch'
  criteria=fields(filters)
- $('heading').textContent=({all:'Recent entries',tasks:'Open work',registry:'Integration registry',glitch:'Glitch reports'})[mode]
+ $('heading').textContent=({all:'Recent entries',tasks:'Open work',closed:'Closed work',registry:'Integration registry',glitch:'Glitch reports'})[mode]
  await load()
 }
 for(const b of document.querySelectorAll('nav button'))b.onclick=safe(()=>view(b.dataset.view||'cards'))

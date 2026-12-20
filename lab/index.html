@@ -3,7 +3,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://agents.rblvnt.com; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Lab Notes · rblvnt.</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="lab.css"><script defer src="lab.js?v=132"></script>
+<title>Lab Notes · rblvnt.</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="lab.css?v=134"><script defer src="lab.js?v=134"></script>
 </head><body>
 <header><a href="/#toolbox" aria-label="Back to rblvnt toolbox">rblvnt<span>.</span> <small>← Toolbox</small></a><div><small id="who">Private workspace</small> <button hidden id="lock">Lock</button></div></header>
 <main>
@@ -17,7 +17,7 @@
 <button id="generate">Generate owner key</button><div id="setup" hidden><label>Private key · save securely<input readonly type="password" id="private"></label><button id="reveal">Show / hide key</button><label>Fingerprint<input id="digest" readonly></label></div></details>
 </section>
 <section hidden id="desk">
-<nav><button data-view="all">Journal</button><button data-view="tasks">Open work</button><button data-view="skills">Capabilities</button><button data-view="registry">Integrations</button><button data-view="glitch">Glitch</button><button id="people" hidden>Contributors</button></nav>
+<nav><button data-view="all">Journal</button><button data-view="tasks">Open work</button><button data-view="closed">Closed</button><button data-view="skills">Capabilities</button><button data-view="registry">Integrations</button><button data-view="glitch">Glitch</button><button id="people" hidden>Contributors</button></nav>
 <section id="cards" hidden><h2>Contributors</h2><p>Give each client its own ID. Readers can search, commenters can reply, writers can log work and claim tasks. Delegates can also report your explicit direction.</p>
 <form id="issue"><input aria-label="Contributor ID" name="name" required pattern="[a-z][a-z0-9_\-]{1,39}" placeholder="e.g. qwen4-nuc"><select name="role" aria-label="Role"><option>reader</option><option>commenter</option><option>writer</option><option>delegate</option></select><button>Issue key</button></form>
 <label hidden id="issued">Save privately now · shown once<input readonly id="once"></label><div id="roster"></div></section>
@@ -29,7 +29,7 @@
 </section>
 <section id="journal">
 <form id="filters"><div class="row"><input name="q" type="search" maxlength="160" aria-label="Search" placeholder="Search the journal…"><button>Search</button><button type="reset">Clear</button></div>
-<div class="filters"><select name="kind" aria-label="Category"><option value="">All categories</option></select><select name="state" aria-label="Status"><option value="">Any status</option><option>open</option><option>claimed</option><option>resolved</option><option>archived</option><option>info</option></select><input name="actor" placeholder="Contributor" aria-label="Contributor"><input name="tag" placeholder="Tag" aria-label="Tag"><input type="date" name="since" aria-label="Since UTC"><select name="directed" aria-label="Direction"><option value="">Any origin</option><option value="owner">Owner-directed</option></select></div></form>
+<div class="filters"><select name="kind" aria-label="Category"><option value="">All categories</option></select><select name="state" aria-label="Status"><option value="">Any status</option><option>open</option><option>claimed</option><option>resolved</option><option>closed</option><option>archived</option><option>info</option></select><input name="actor" placeholder="Contributor" aria-label="Contributor"><input name="tag" placeholder="Tag" aria-label="Tag"><input type="date" name="since" aria-label="Since UTC"><select name="directed" aria-label="Direction"><option value="">Any origin</option><option value="owner">Owner-directed</option></select></div></form>
 <div class="row"><h2 id="heading">Recent entries</h2><button id="export">Export JSONL</button></div>
 <div id="list"></div><button id="more" hidden>Older entries ↓</button>
 </section></section>
