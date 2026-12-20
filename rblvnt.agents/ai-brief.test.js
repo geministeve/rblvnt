@@ -6,7 +6,7 @@ import {refreshBrief,serve,identity} from './worker.js'
 function database(){
   const sqlite=new DatabaseSync(':memory:')
   function wrap(sql,args=[]){
-    return {bind:(...values)=>wrap(sql,values),run:async()=>({meta:{changes:sqlite.prepare(sql).run(...args).changes}}),first:async()=>sqlite.prepare(sql).get(...args)??null}
+    return {bind:(...values)=>wrap(sql,values),run:async()=>({meta:{changes:sqlite.prepare(sql).run(...args).changes}}),all:async()=>({results:sqlite.prepare(sql).all(...args)}),first:async()=>sqlite.prepare(sql).get(...args)??null}
   }
   return {prepare:sql=>wrap(sql),batch:async statements=>Promise.all(statements.map(s=>s.run()))}
 }
@@ -73,5 +73,63 @@ test('uninitialized storage fails safely and no arbitrary input is allowed',asyn
   const tool=(await listing.json()).find(t=>t.name==='ai_evidence_brief')
   assert(tool.annotations.readOnlyHint)
   assert.deepEqual(tool.inputSchema.properties,{})
-  assert.equal(identity.version,'1.1.0')
+  assert.equal(identity.version,'1.2.0')
+})
+
+function grant(e,p){
+  Object.assign(e,{[p+'_FREE_CALLS']:'2',[p+'_FREE_ONLY']:'true',[p+'_API_KEY']:'fake-key',
+    [p+'_FREE_UNTIL']:new Date(time+5*24*hour).toISOString()})
+}
+test('free fallback uses a daily lock, permanent ceiling and redacted history',async t=>{
+  const e=env(null)
+  grant(e,'GROQ')
+  const mock=t.mock.method(globalThis,'fetch',async(url,options)=>{
+    assert.equal(JSON.parse(options.body).model,'openai/gpt-oss-120b')
+    return Response.json({choices:[{message:{content:JSON.stringify(answer)}}]})
+  })
+  const run=h=>refreshBrief(e,time+h*hour,()=>archive(time+h*hour))
+  await run(0)
+  await assert.rejects(run(6))
+  await run(24)
+  await assert.rejects(run(48))
+  assert.equal(mock.mock.callCount(),2)
+  const worker=(await import('./worker.js')).default
+  const status=await (await worker.fetch(new Request('https://agents.rblvnt.com/glitch.json'),e)).json()
+  assert.equal(status.providers.groq.remaining,0)
+  assert(!JSON.stringify(status).includes('fake-key'))
+  assert.equal((await call(e.OBS,'ai_evidence_brief')).result.structuredContent.provider,'groq')
+})
+test('invalid or expired grants and a key alone cannot trigger network traffic',async t=>{
+  const e=env(null)
+  grant(e,'GROQ')
+  e.GROQ_FREE_CALLS='31'
+  e.EXA_API_KEY='fake-key'
+  grant(e,'OPENROUTER')
+  e.OPENROUTER_FREE_UNTIL=new Date(time).toISOString()
+  const mock=t.mock.method(globalThis,'fetch',async()=>{throw Error()})
+  await assert.rejects(refreshBrief(e,time,()=>archive(time)))
+  assert.equal(mock.mock.callCount(),0)
+})
+test('outage consumes reservation, free router takes over, search reads only government leads',async t=>{
+  const e=env()
+  e.AI.run=async()=>{throw Error()}
+  for(const p of ['GROQ','OPENROUTER','EXA','TAVILY','FIRECRAWL'])grant(e,p)
+  const calls=[]
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const body=JSON.parse(options.body)
+    calls.push(body)
+    if(url.includes('groq')||url.includes('exa.ai'))return new Response('',{status:429})
+    if(url.includes('openrouter'))return Response.json({choices:[{message:{content:JSON.stringify(answer)}}]})
+    if(url.includes('tavily'))return Response.json({results:[{url:'https://example.org/'},{title:'Budget',url:'https://www.cbo.gov/'}]})
+    return Response.json({success:true,data:{markdown:'Public report'}})
+  })
+  const runs=await Promise.all([1,2].map(()=>refreshBrief(e,time,()=>archive(time))))
+  assert(runs.includes('refreshed'))
+  assert.equal(calls.length,5)
+  assert.equal(calls[1].model,'openrouter/free')
+  assert.equal(calls[4].url,'https://www.cbo.gov/')
+  const row=await e.OBS.prepare('SELECT body FROM glitch_memory').first()
+  assert.equal(JSON.parse(row.body).lead.excerpt,'Public report')
+  await assert.rejects(refreshBrief(e,time+6*hour,()=>archive(time+6*hour)))
+  assert.equal(calls.length,5)
 })
