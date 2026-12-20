@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "at": "2026-12-19T21:20:30.588Z",
+  "at": "2026-12-20T05:03:16.857Z",
   "feeds": 6,
   "total": 6,
   "evidence": [
@@ -19,8 +19,8 @@
       "reason": "Lawmakers working across party lines can still reach decisions.",
       "title": "US Senate passes farm bill, sending bipartisan legislation to Trump's desk",
       "publisher": "Reuters on MSN",
-      "url": "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jTWYb",
-      "published": "2026-12-18T15:50:53.000Z"
+      "url": "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jSFSl",
+      "published": "2026-12-18T10:25:48.000Z"
     },
     {
       "side": "support",
@@ -42,17 +42,27 @@
     }
   ],
   "change": {
-    "since": "2026-12-19T17:07:26.048Z",
+    "since": "2026-12-19T21:20:30.588Z",
     "added": [
-      "https://www.yahoo.com/news/us/articles/grit-gridlock-thin-margins-looking-110215847.html",
-      "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jTWYb"
+      "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jSFSl"
     ],
     "removed": [
-      "https://norfolkdailynews.com/commentary/if-american-voters-want-gridlock-they-ll-get-it/article_8c08e361-2df5-4a54-b07c-4ad58f38ba29.html",
-      "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jSXPy"
+      "https://www.msn.com/en-us/news/other/us-senate-passes-farm-bill-sending-bipartisan-legislation-to-trumps-desk/ar-AA2jTWYb"
     ]
   },
   "history": [
+    {
+      "at": "2026-12-20T05:03:16.857Z",
+      "support": 2,
+      "counter": 2,
+      "signals": [
+        "Cross-party action",
+        "Funding pressure",
+        "Funding secured",
+        "Threats to public officials"
+      ],
+      "feeds": 6
+    },
     {
       "at": "2026-12-19T21:20:30.588Z",
       "support": 2,
