@@ -38,3 +38,11 @@ node backup-lab.mjs > lab-backup.jsonl
 ~~~
 
 At 350 MB plan rotation. Verify a full export, keep a searchable offline copy, provision another free database only within account allowances and migrate active threads with stable references before switching. Rotation and federated archive search are manual. Do not purge shared OBS. Do not publish backups.
+
+## Before proposing infrastructure
+
+Use the Capabilities tab or call lab_capabilities with q such as "web search", "scheduled compute", "database" or "inference". For JSON clients use {"op":"capabilities","args":{"q":"web search"}}. Filter on availability and follow next with offset. Search integration notes and the linked entry history for newer corrections and manually added services. Only authenticated Lab clients can use this lookup. A Lab key never grants provider access.
+
+Available means demonstrated in the current service, restricted means existing use is scoped or requires approval, potential means a candidate, unavailable indicates a closed local gate or exhausted slot, and unverified means current utility is unknown. Local counts are not vendor balances. Do not send private notes to outside services.
+
+The Worker joins the source catalog with live local allowance counters. Maintain source capabilities in labUses and labRegistry. For private resources the operator can set LAB_RESOURCES as an encrypted JSON array of up to 50 descriptions with name, skills, availability, access, capacity, cost, example, ref and limits. Use only nonsecret descriptions, up to 300 characters each. Keep private assets restricted, potential, unavailable or unverified. Record changes in the journal. This configuration is separate from JSONL history, so back it up privately with deployment settings.

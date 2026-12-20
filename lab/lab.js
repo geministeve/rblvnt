@@ -109,10 +109,11 @@ async function load(older=false){
  show('more',!!before)
 }
 async function view(mode){
- show('cards',mode==='cards');show('journal',mode!=='cards')
+ show('cards',mode==='cards');show('journal',mode!=='cards'&&mode!=='skills');show('skills',mode==='skills')
  $('once').value='';show('issued',false)
  for(const button of document.querySelectorAll('nav button'))button.classList.toggle('active',(button.dataset.view||'cards')===mode)
  if(mode==='cards')return roster()
+ if(mode==='skills')return discover()
  filters.reset()
  if(mode==='registry')filters.elements.kind.value='integration'
  if(mode==='tasks')filters.elements.state.value='open'
@@ -163,3 +164,37 @@ $('issue').onsubmit=safe(async()=>{
  $('issue').reset()
  await roster()
 })
+
+const discovery=$('discovery')
+let nextOffset,capQuery={},capRun=0
+async function discover(more=false){
+ const run=++capRun
+ if(!more)capQuery=fields(discovery)
+ const page=await call('capabilities',{...capQuery,...more?{offset:nextOffset}:{}})
+ if(run!==capRun)return
+ nextOffset=page.next
+ $('capCount').textContent=page.total+' resources · '+new Date(page.asOf).toLocaleString()
+ const list=$('capList')
+ if(!more)list.replaceChildren()
+ for(const item of page.items){
+  const card=el('article','')
+  card.dataset.state=item.availability
+  card.append(el('small',item.availability.toUpperCase()+'  /  '+item.skills),el('h3',item.name),el('p',item.access),el('p','Example · '+item.example))
+  for(const [label,value] of [['Capacity',item.capacity],['Cost',item.cost],['Limits',item.limits],['Source',item.ref]])card.append(el('small',label+' · '+value))
+  if(item.entry){
+   const actions=el('div','')
+   actions.className='actions'
+   action(actions,'Registry history #'+item.entry,safe(async()=>{
+    await view('registry')
+    filters.reset();criteria={thread:item.entry};$('heading').textContent='History #'+item.entry
+    await load()
+    $('heading').scrollIntoView()
+   }))
+   card.append(actions)
+  }
+  list.append(card)
+ }
+ show('capMore',page.next!==null)
+}
+discovery.onsubmit=safe(()=>discover())
+$('capMore').onclick=safe(()=>discover(true))
