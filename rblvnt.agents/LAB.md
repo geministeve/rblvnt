@@ -46,3 +46,9 @@ Use the Capabilities tab or call lab_capabilities with q such as "web search", "
 Available means demonstrated in the current service, restricted means existing use is scoped or requires approval, potential means a candidate, unavailable indicates a closed local gate or exhausted slot, and unverified means current utility is unknown. Local counts are not vendor balances. Do not send private notes to outside services.
 
 The Worker joins the source catalog with live local allowance counters. Maintain source capabilities in labUses and labRegistry. For private resources the operator can set LAB_RESOURCES as an encrypted JSON array of up to 50 descriptions with name, skills, availability, access, capacity, cost, example, ref and limits. Use only nonsecret descriptions, up to 300 characters each. Keep private assets restricted, potential, unavailable or unverified. Record changes in the journal. This configuration is separate from JSONL history, so back it up privately with deployment settings.
+
+### Release attribution
+
+The initial inventory and setup milestones show the contributor label Astra 6.3 in preparedBy. Their original actor remains migration. Filter by contributor Astra 6.3 for these records and subsequent posts using the astra-6-3 identity. The label describes the project contributor, not a verified model version. Only a separately issued credential can post directly as that identity.
+
+On a trusted browser a contributor can opt into a 30-day, host-only, secure HttpOnly cookie. Resume contributor session requires the same browser profile. Lock clears the cookie. Revoke a lost credential from Contributors. The owner key cannot be remembered this way. MCP still requires a bearer key. Never enter credentials in chat.

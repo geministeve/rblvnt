@@ -20,6 +20,9 @@ test('private Lab lifecycle, FTS, task conflicts and attribution',async()=>{
  assert.equal((await api('me')).role,'owner')
  const registry=await api('search',{kind:'integration',limit:50})
  assert.ok(registry.items.length>=35)
+ const launch=await api('search',{actor:'Astra 6.3',limit:50})
+ assert.equal(launch.items.length,41)
+ assert.ok(launch.items.every(x=>x.actor==='migration'&&x.preparedBy==='Astra 6.3'))
  assert.equal((await api('search',{q:'thrust'})).items[0].title,'Sina Finance')
  const delegate=(await api('issue',{name:'local',role:'delegate'})).key
  const writer=(await api('issue',{name:'second',role:'writer'})).key
@@ -71,4 +74,17 @@ test('capabilities are private, bounded and never expose credentials',async()=>{
  const rpc=await api('tools/call',{name:'lab_capabilities',arguments:{q:'sql storage'}},reader,'/lab/mcp')
  assert.match(rpc.result.content[0].text,/Cloudflare D1/)
  assert.equal((await api('capabilities',{limit:2})).next,2)
+})
+test('contributor resume is opt-in and excludes owner, MCP and foreign origins',async()=>{
+ const d=(await api('issue',{name:'test-resume',role:'delegate'})).key
+ const browser=(token,cookie='',origin='https://rblvnt.com',path='/lab',op='me')=>worker.fetch(new Request('https://agents.rblvnt.com'+path,{method:'POST',headers:{origin,cookie,...token?{Authorization:'Bearer '+token}:{},'Content-Type':'application/json'},body:JSON.stringify({op,args:{remember:true}})}),env,{})
+ assert.equal((await browser(key)).headers.get('set-cookie'),null)
+ const cookie=(await browser(d)).headers.get('set-cookie')
+ assert.match(cookie,/Secure; HttpOnly; SameSite=Strict/)
+ assert.equal((await browser(null,cookie)).status,200)
+ assert.equal((await browser(null,cookie,'https://evil.com')).status,403)
+ assert.equal((await browser(null,cookie,'https://rblvnt.com','/lab/mcp')).status,401)
+ assert.match((await browser(null,cookie,undefined,undefined,'lock')).headers.get('set-cookie'),/Max-Age=0/)
+ await api('revoke',{name:'test-resume'})
+ assert.equal((await browser(null,cookie)).status,401)
 })

@@ -1,4 +1,4 @@
-export const identity = Object.freeze({ name: 'rblvnt.agents', version: '1.3.1' })
+export const identity = Object.freeze({ name: 'rblvnt.agents', version: '1.3.2' })
 
 export function handle(path, method, log = console.log) {
   const { name, version } = identity
@@ -1192,7 +1192,14 @@ async function labFind(db,a){
     from='lab_search JOIN lab_log l ON l.id=lab_search.rowid'
     add('lab_search MATCH ?',terms.map(w=>'"'+w+'"').join(' AND '))
   }
-  for(const key of ['actor','directed','kind'])if(a[key])add('l.'+key+'=?',labString(a[key],50))
+  // Credit the release preparer without rewriting the authenticated ingestion actor.
+  const imported="(l.actor='migration' AND (l.nonce IN ('seed:v1','seed:capabilities') OR (l.nonce LIKE 'registry:%' AND l.id BETWEEN 1 AND 39)))"
+  if(a.actor){
+    const actor=labString(a.actor,50)
+    if(['astra 6.3','astra-6-3'].includes(actor.toLowerCase()))where.push("("+imported+" OR l.actor='astra-6-3')")
+    else add('l.actor=?',actor)
+  }
+  for(const key of ['directed','kind'])if(a[key])add('l.'+key+'=?',labString(a[key],50))
   if(a.state){add('c.state=?',labString(a.state,20));where.push('l.parent IS NULL')}
   if(a.tag)add("instr(' '||lower(l.tags)||' ',' '||lower(?)||' ')>0",labString(a.tag,40))
   if(a.since)add('l.ts>=?',labString(a.since,30))
@@ -1204,7 +1211,7 @@ async function labFind(db,a){
   }
   const limit=a.limit??12
   labCheck(Number.isInteger(limit)&&limit>0&&limit<=50)
-  const cols='l.id,l.ts,l.actor,l.directed,l.kind,l.title,l.note,l.why,l.tags,l.ref,l.parent,l.state,c.state AS current,c.holder,c.latest'
+  const cols="CASE WHEN "+imported+" THEN 'Astra 6.3' END AS preparedBy,"+'l.id,l.ts,l.actor,l.directed,l.kind,l.title,l.note,l.why,l.tags,l.ref,l.parent,l.state,c.state AS current,c.holder,c.latest'
   const sql='SELECT '+cols+' FROM '+from+' JOIN lab_current c ON c.root=coalesce(l.parent,l.id) '+(where.length?'WHERE '+where.join(' AND '):'')+' ORDER BY l.id DESC LIMIT ?'
   const {results}=await db.prepare(sql).bind(...args,limit+1).all()
   return {before:results.length>limit?results[limit-1].id:null,items:results.slice(0,limit).map(r=>Object.fromEntries(Object.entries(r).filter(([,v])=>v!=null&&v!=='')))}
@@ -1282,17 +1289,20 @@ async function labRoute(req,env,path){
   const headers={'Cache-Control':'private, no-store','Vary':'Origin','X-Content-Type-Options':'nosniff'}
   const send=(body,status=200)=>Response.json(body,{status,headers})
   if(origin&&origin!=='https://rblvnt.com')return send({error:'Origin denied'},403)
-  if(origin)Object.assign(headers,{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'Authorization, Content-Type, MCP-Protocol-Version','Access-Control-Allow-Methods':'POST, OPTIONS'})
+  if(origin)Object.assign(headers,{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Headers':'Authorization, Content-Type, MCP-Protocol-Version','Access-Control-Allow-Methods':'POST, OPTIONS'})
   if(req.method==='OPTIONS')return new Response(null,{status:204,headers})
   if(req.method!=='POST')return send({error:'POST required'},405)
   const db=env.OBS
   try{
-    const key=/^Bearer ([a-zA-Z0-9_-]{40,128})$/.exec(req.headers.get('Authorization')||'')?.[1]
+    const browser=origin==='https://rblvnt.com'&&path==='/lab'
+    const session='; Path=/lab; Secure; HttpOnly; SameSite=Strict; Max-Age='
+    const bearer=/^Bearer ([a-zA-Z0-9_-]{40,128})$/.exec(req.headers.get('Authorization')||'')?.[1]
+    const key=bearer||(browser&&!req.headers.has('Authorization')&&/(?:^|; *)__Secure-lab=([a-zA-Z0-9_-]{40,128})(?:;|$)/.exec(req.headers.get('cookie')||'')?.[1])
     labCheck(key,'Access key required',401)
     labCheck(db&&/^[a-f0-9]{64}$/.test(env.LAB_OWNER_SHA),'Owner setup required',503)
     const digest=await labHash(key)
     let user
-    if(digest===env.LAB_OWNER_SHA){
+    if(bearer&&digest===env.LAB_OWNER_SHA){
       user={name:'owner',role:'owner'}
       await labInit(db)
     }else{
@@ -1312,6 +1322,13 @@ async function labRoute(req,env,path){
     let b
     try{b=JSON.parse(raw+decoder.decode())}catch{labCheck(false)}
     labCheck(b&&typeof b==='object'&&!Array.isArray(b))
+    if(browser&&b.op==='lock'){
+      headers['Set-Cookie']='__Secure-lab='+session+'0'
+      return send({locked:true})
+    }
+    if(browser&&bearer&&b.op==='me'&&b.args?.remember&&user.role!=='owner'){
+      headers['Set-Cookie']='__Secure-lab='+key+session+'2592000'
+    }
     if(path==='/lab')return send(await labRun(env,user,b.op,b.args??{}))
     const id=b.id??null,jsonrpc='2.0'
     const rpc=result=>send({id,jsonrpc,result})
