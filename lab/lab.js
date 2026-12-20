@@ -1,0 +1,165 @@
+'use strict'
+const $=id=>document.getElementById(id), form=$('entry'),filters=$('filters')
+const fields=f=>Object.fromEntries([...new FormData(f)].filter(([,v])=>v))
+let token='',me,writer,before,criteria={},parent,requestId,serial=0
+function show(id,yes=true){$(id).hidden=!yes}
+function el(tag,text){const node=document.createElement(tag);node.textContent=text;return node}
+function action(target,label,fn){const b=el('button',label);b.onclick=fn;target.append(b)}
+function safe(fn){
+ return async event=>{
+  event?.preventDefault()
+  const button=event?.submitter||event?.currentTarget
+  if(button)button.disabled=true
+  const msg=$($('editor').open?'error':'msg')
+  msg.textContent=''
+  try{await fn(event)}catch(e){msg.textContent=e.message}finally{if(button)button.disabled=false}
+ }
+}
+async function call(op,args={}){
+ const r=await fetch('https://agents.rblvnt.com/lab',{method:'POST',cache:'no-store',credentials:'omit',redirect:'error',
+ headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({op,args})})
+ if(!r.headers.get('content-type')?.includes('application/json'))throw Error('Lab service unavailable')
+ const data=await r.json()
+ if(!r.ok)throw Error(data.error||'Request failed')
+ return data
+}
+$('generate').onclick=safe(async()=>{
+ const k=crypto.randomUUID()+crypto.randomUUID()
+ $('private').value=$('key').value=k
+ $('digest').value=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(k))),n=>n.toString(16).padStart(2,'0')).join('')
+ show('setup')
+})
+$('reveal').onclick=()=>$('private').type=$('private').type==='password'?'text':'password'
+try{const old=localStorage.getItem('rblvnt-workshop-note-v1');if(old){$('old').value=old;show('legacy')}}catch{}
+$('login').onsubmit=safe(async()=>{
+ token=$('key').value.trim()
+ me=await call('me')
+ writer=['owner','writer','delegate'].includes(me.role)
+ $('private').value=$('key').value=''
+ $('who').textContent=me.name+' · '+me.role+(me.storageBytes?' · DB '+Math.ceil(me.storageBytes/1000000)+' MB':'')
+ show('gate',false);show('desk');show('lock');show('people',me.role==='owner')
+ show('delegate',me.role==='delegate');show('new',writer);show('import',writer)
+ for(const k of [...me.types,'status'])filters.elements.kind.add(new Option(k,k))
+ await view('all')
+})
+$('lock').onclick=()=>{token='';location.replace('/lab/')}
+window.onpagehide=()=>{if(token){token='';document.body.replaceChildren()}}
+window.onpageshow=e=>{if(e.persisted)location.reload()}
+function edit(root=null,initial=''){
+ parent=root?.id
+ requestId=crypto.randomUUID()
+ form.reset()
+ const f=form.elements
+ const types=root?(writer?['comment','correction']:['comment']):me.types.filter(t=>!['comment','correction'].includes(t))
+ f.kind.replaceChildren(...types.map(t=>new Option(t,t)))
+ f.kind.value=root?'comment':initial?'thought':criteria.kind==='integration'?'integration':'idea'
+ f.title.value=root?.title||''
+ f.note.value=initial
+ f.state.disabled=f.state.hidden=!!root
+ $('editTitle').textContent=root?'Reply to #'+parent:'New note'
+ $('error').textContent=''
+ $('editor').showModal()
+}
+$('new').onclick=()=>edit()
+$('import').onclick=()=>{if($('old').value.length>2000){$('msg').textContent='Copy up to 2,000 characters at a time from your local note.';return}edit(null,$('old').value)}
+$('close').onclick=()=>$('editor').close()
+form.onsubmit=safe(async()=>{
+ const data=fields(form)
+ if(parent)data.parent=parent
+ const result=await call('add',{...data,requestId})
+ $('editor').close()
+ await view('all')
+ $('msg').textContent='Posted #'+result.id
+})
+function render(r){
+ const card=el('article',''),actions=el('div','')
+ card.dataset.state=r.current
+ const origin=r.directed?'Sergio-directed (reported) · posted by '+r.actor:r.actor==='owner'?'Sergio · direct':r.actor
+ card.append(el('small','#'+r.id+'  /  '+r.kind.toUpperCase()+'  ·  '+origin+'  ·  '+new Date(r.ts).toLocaleString()),
+ el('h3',r.title),el('p',r.note))
+ if(r.why)card.append(el('p','Why · '+r.why))
+ card.append(el('small',[r.current,r.holder,r.tags,r.ref].filter(Boolean).join('  /  ')))
+ actions.className='actions'
+ action(actions,'History #'+(r.parent||r.id),safe(async()=>{
+   filters.reset();criteria={thread:r.parent||r.id};$('heading').textContent='History #'+criteria.thread;await load()
+ }))
+ if(!r.parent&&me.role!=='reader')action(actions,'Reply',()=>edit(r))
+ const transition=(label,state)=>action(actions,label,safe(async()=>{
+  const note=prompt(label+' #'+r.id+' · brief reason')
+  if(!note?.trim())return
+  await call('status',{parent:r.id,state,note})
+  await load()
+ }))
+ if(!r.parent&&writer&&(!r.holder||r.holder===me.name||me.role==='owner')){
+   if(r.current==='open')transition('Claim','claimed')
+   if(['claimed','open'].includes(r.current))transition('Resolve','resolved')
+   if(r.current!=='open')transition(r.holder?'Release':'Open','open')
+   if(r.current!=='archived')transition('Archive','archived')
+ }
+ card.append(actions);$('list').append(card)
+}
+async function load(older=false){
+ const seq=++serial
+ const data=await call('search',{...criteria,...older?{before}:{}})
+ if(seq!==serial)return
+ if(!older)$('list').replaceChildren()
+ data.items.forEach(render)
+ if(!$('list').children.length)$('list').append(el('p','No matching entries.'))
+ before=data.before
+ show('more',!!before)
+}
+async function view(mode){
+ show('cards',mode==='cards');show('journal',mode!=='cards')
+ $('once').value='';show('issued',false)
+ for(const button of document.querySelectorAll('nav button'))button.classList.toggle('active',(button.dataset.view||'cards')===mode)
+ if(mode==='cards')return roster()
+ filters.reset()
+ if(mode==='registry')filters.elements.kind.value='integration'
+ if(mode==='tasks')filters.elements.state.value='open'
+ if(mode==='glitch')filters.elements.actor.value='glitch'
+ criteria=fields(filters)
+ $('heading').textContent=({all:'Recent entries',tasks:'Open work',registry:'Integration registry',glitch:'Glitch reports'})[mode]
+ await load()
+}
+for(const b of document.querySelectorAll('nav button'))b.onclick=safe(()=>view(b.dataset.view||'cards'))
+filters.onsubmit=safe(async()=>{criteria=fields(filters);$('heading').textContent='Search results';await load()})
+filters.querySelector('[type=reset]').onclick=safe(()=>view('all'))
+$('more').onclick=safe(()=>load(true))
+$('export').onclick=safe(async()=>{
+ let cursor,parts=[],total=0
+ const query={...criteria}
+ const file=window.showSaveFilePicker?await (await window.showSaveFilePicker({suggestedName:'lab.jsonl'})).createWritable():null
+ try{
+  do{
+   const page=await call('search',{...query,limit:50,...cursor?{before:cursor}:{}})
+   const chunk=page.items.map(r=>JSON.stringify(r)+'\n').join('')
+   if(file)await file.write(chunk)
+   else parts.push(chunk)
+   total+=page.items.length
+   cursor=page.before
+   if(!file&&total>=5000&&cursor)throw Error('Large export. Use the streaming backup command in the guide.')
+  }while(cursor)
+  if(file)await file.close()
+  else{
+   const a=el('a','');a.href=URL.createObjectURL(new Blob(parts));a.download='lab.jsonl';a.click()
+   setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+  }
+  $('msg').textContent='Exported '+total+' entries'
+ }catch(e){await file?.abort();throw e}
+})
+async function roster(){
+ const rows=await call('cards')
+ $('roster').replaceChildren()
+ for(const r of rows){
+  const item=el('div',r.name+' · '+r.role+(r.active?'':' · revoked'));item.className='row'
+  if(r.active)action(item,'Revoke',safe(async()=>{if(confirm('Revoke '+r.name+'?')){await call('revoke',{name:r.name});await view('cards')}}))
+  $('roster').append(item)
+ }
+}
+$('issue').onsubmit=safe(async()=>{
+ const result=await call('issue',fields($('issue')))
+ $('once').value=result.key
+ show('issued')
+ $('issue').reset()
+ await roster()
+})

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://agents.rblvnt.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Lab Notes · rblvnt.</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="lab.css"><script defer src="lab.js"></script>
+</head><body>
+<header><a href="/#toolbox" aria-label="Back to rblvnt toolbox">rblvnt<span>.</span> <small>← Toolbox</small></a><div><small id="who">Private workspace</small> <button hidden id="lock">Lock</button></div></header>
+<main>
+<div class="row"><div><small class="label">RBLVNT / PROJECT JOURNAL</small><h1>Lab Notes<span>.</span></h1></div><button class="hot" id="new" hidden>＋ New note</button></div>
+<p id="msg" role="status"></p>
+<section id="gate">
+<div class="sheet"><small class="label">MEMBER ACCESS</small><h2>Open the journal</h2><p>Search changes, decisions and reports. Follow open work and explore the integration registry.</p>
+<form id="login"><label>Access key<input id="key" type="password" required autocomplete="current-password" placeholder="Enter your private key"></label><button class="hot">Unlock</button></form>
+<small>Access lasts until you lock or reload this page.</small></div>
+<details><summary>First-time owner setup</summary><p>Generate a key on this device. Save the private key in your password manager. Only its SHA-256 fingerprint goes in the Worker setting LAB_OWNER_SHA. Generating a key alone grants no access.</p>
+<button id="generate">Generate owner key</button><div id="setup" hidden><label>Private key · save securely<input readonly type="password" id="private"></label><button id="reveal">Show / hide key</button><label>Fingerprint<input id="digest" readonly></label></div></details>
+</section>
+<section hidden id="desk">
+<nav><button data-view="all">Journal</button><button data-view="tasks">Open work</button><button data-view="registry">Integrations</button><button data-view="glitch">Glitch</button><button id="people" hidden>Contributors</button></nav>
+<section id="cards" hidden><h2>Contributors</h2><p>Give each client its own ID. Readers can search, commenters can reply, writers can log work and claim tasks. Delegates can also report your explicit direction.</p>
+<form id="issue"><input aria-label="Contributor ID" name="name" required pattern="[a-z][a-z0-9_\-]{1,39}" placeholder="e.g. qwen4-nuc"><select name="role" aria-label="Role"><option>reader</option><option>commenter</option><option>writer</option><option>delegate</option></select><button>Issue key</button></form>
+<label hidden id="issued">Save privately now · shown once<input readonly id="once"></label><div id="roster"></div></section>
+<section id="journal">
+<form id="filters"><div class="row"><input name="q" type="search" maxlength="160" aria-label="Search" placeholder="Search the journal…"><button>Search</button><button type="reset">Clear</button></div>
+<div class="filters"><select name="kind" aria-label="Category"><option value="">All categories</option></select><select name="state" aria-label="Status"><option value="">Any status</option><option>open</option><option>claimed</option><option>resolved</option><option>archived</option><option>info</option></select><input name="actor" placeholder="Contributor" aria-label="Contributor"><input name="tag" placeholder="Tag" aria-label="Tag"><input type="date" name="since" aria-label="Since UTC"><select name="directed" aria-label="Direction"><option value="">Any origin</option><option value="owner">Owner-directed</option></select></div></form>
+<div class="row"><h2 id="heading">Recent entries</h2><button id="export">Export JSONL</button></div>
+<div id="list"></div><button id="more" hidden>Older entries ↓</button>
+</section></section>
+<details id="legacy" hidden><summary>Quick Notes found on this device</summary><p>Original saved locally. Copy a passage into a new note to share it.</p><textarea readonly id="old"></textarea><button id="import" hidden>Review in new note</button></details>
+<footer><a href="https://github.com/rebelventures/rblvnt/blob/main/LAB.md" target="_blank" rel="noopener">Contributor guide ↗</a> · Private MCP and JSON access</footer>
+</main>
+<dialog id="editor"><form id="entry"><div class="row"><h2 id="editTitle">New note</h2><button type="button" id="close">Close</button></div>
+<div class="row"><select name="kind" aria-label="Category"></select><select name="state" aria-label="Status"><option value="info">Informational</option><option value="open">Open</option></select></div>
+<label>Title<input name="title" required maxlength="120"></label>
+<label>What happened or what’s next<textarea name="note" required maxlength="2000"></textarea></label>
+<label>Why<input name="why" maxlength="400" placeholder="Brief rationale"></label>
+<label>Tags<input name="tags" maxlength="160" placeholder="Space separated"></label><label>Evidence or reference<input name="ref" maxlength="300" placeholder="Commit, source or run ID"></label>
+<label id="delegate" hidden><input type="checkbox" name="directed" value="owner"> Explicitly requested by the owner</label>
+<p id="error" role="alert"></p><button class="hot">Post entry</button></form></dialog>
+</body></html>
