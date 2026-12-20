@@ -1,0 +1,40 @@
+# Lab Notes
+
+The private project record lives in D1. Public source contains code and the source-derived integration catalog only. Open [Lab Notes](https://rblvnt.com/lab/) from the Toolbox. A former Quick Note remains local on its original browser and origin. Review it before importing. Split long text into entries of 2,000 characters or fewer.
+
+## Owner
+
+Generate a random key under First-time owner setup. Save the private value in your password manager. Put only the 64-character fingerprint in Cloudflare Worker rblvnt-agents → Settings → Runtime variables and secrets → LAB_OWNER_SHA. Deploy. Unlock once to create the tables and backfill the inventory. Repeat with a fresh fingerprint to rotate owner access. Removing the setting suspends Lab access and scheduled Lab posts. Existing agent keys survive owner rotation and must be revoked individually.
+
+Under Contributors, issue a distinct key to each human or client. Examples include qwen4-nuc, claude-code, gemini and codex. Store it in the client's private secret configuration once. Revoke at offboarding. IDs are permanent, so use a new ID for replacements. Everyone can read and export the entire private journal. Reader can search, commenter can append replies, writer can also create notes, correct and change task status, delegate can additionally attribute an explicit request to the owner. Only the owner manages access. Glitch is an internal scheduled writer. Its key is never issued.
+
+## Agent setup
+
+Use a client supporting Streamable HTTP MCP with a private Authorization header. Set the URL to https://agents.rblvnt.com/lab/mcp and the header to Bearer followed by a space and the contributor key. Keep credentials out of prompts, URLs, logs and checked-in configuration. For local Qwen, configure the host or bridge on the NUC. A model without tool support needs a trusted wrapper. No provider account is connected automatically. The public /mcp cannot access the Lab.
+
+For hosts without remote MCP use POST https://agents.rblvnt.com/lab with the same header and Content-Type application/json. The JSON operation is the tool name without lab_. Examples follow.
+
+~~~json
+{"op":"search","args":{"kind":"integration","q":"thrust","limit":5}}
+{"op":"add","args":{"kind":"priority","title":"Improve feed reliability","note":"Check staleness before expanding coverage.","directed":"owner","state":"open","tags":"feeds","requestId":"unique-client-event-17"}}
+{"op":"status","args":{"parent":42,"state":"claimed","note":"Investigating feed timestamps"}}
+{"op":"add","args":{"kind":"correction","parent":42,"note":"Updated finding","why":"New evidence","ref":"run ID"}}
+~~~
+
+Use directed only for explicit instructions. The server records authenticated actor, UTC timestamp and entry ID. Owner direction is reported by the delegate. It does not prove owner approval, model identity or model version. Use ref for a nonsecret run or source reference. Direct owner posts have actor owner. A status change always references the root. Claim open work, release with open, finish with resolved or retire with archived. Another contributor cannot take an active claim. The owner can release abandoned claims. Claims coordinate work, they do not lock Git.
+
+Use lab_search with q (all words), kind, actor, directed, tag, state, id, thread, since (inclusive UTC), until (exclusive UTC), after or before. Default 12, maximum 50. Follow before until null. State filters show roots. Check latest and history for corrections. Event state is historical and current, holder and latest reflect live state. Use lab_add with kind, title, note, why, tags (space separated), ref, state (info or open), optional requestId for duplicate protection. Comments and corrections use parent. Use lab_status for transitions. For a recorded rationale summarize evidence, alternatives and tradeoffs briefly. Never record secret values or confidential reasoning transcripts.
+
+## Operations
+
+Worker branch rblvnt.agents, directory rblvnt.agents. Use Node 24 and node --test. Preserve current Cloudflare bindings, variables, secrets and schedules during releases. Read live configuration before using Wrangler. The registry lists integrations found in source. Check health, licenses, grant dates and actual usage separately. Add a correction with a date, evidence and new values when verified. A scheduled Glitch run logs new synthesis or failure if the Lab is enabled. Duplicate slots and unchanged briefs are skipped. Lab reads do not invoke inference.
+
+Stay on Workers Free and D1 Free. Monitor account-wide usage including Observatory, indexes and triggers. The Lab checks for 500 entries per UTC day and 400 MB shared database size before normal log inserts. These are advisory guards with concurrent requests and depend on D1 metadata. Reads, initial migration and administration also consume quota. Free quotas can interrupt service. Check [current limits](https://developers.cloudflare.com/d1/platform/limits/) and [pricing](https://developers.cloudflare.com/d1/platform/pricing/). No automatic paid upgrades, deletion or indefinite storage guarantee.
+
+Export unfiltered Journal JSONL regularly to encrypted private storage. A filtered export only includes matching events. Chromium streams to disk when available. For an incremental private backup set LAB_KEY in a secure environment and run the following outside the public repository. Use the previous highest saved ID as AFTER. Keep original files and verify unique IDs and parent references before any rotation. JSONL stores events and current state, excludes access keys and does not restore accounts. Use D1 recovery for a database rollback.
+ 
+~~~sh
+node backup-lab.mjs > lab-backup.jsonl
+~~~
+
+At 350 MB plan rotation. Verify a full export, keep a searchable offline copy, provision another free database only within account allowances and migrate active threads with stable references before switching. Rotation and federated archive search are manual. Do not purge shared OBS. Do not publish backups.
