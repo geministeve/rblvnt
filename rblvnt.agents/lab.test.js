@@ -6,7 +6,7 @@ import worker from './worker.js'
 const key=crypto.randomUUID()+crypto.randomUUID()
 const sqlite=new DatabaseSync(':memory:')
 const wrap=(sql,args=[])=>({
- bind:(...v)=>wrap(sql,v),run:()=>{const r=sqlite.prepare(sql).run(...args);return {meta:{changes:r.changes,last_row_id:r.lastInsertRowid}}},
+ bind:(...v)=>wrap(sql,v),run:()=>{const total=()=>sqlite.prepare("SELECT total_changes() n").get().n;const before=total();const r=sqlite.prepare(sql).run(...args);return {meta:{changes:total()-before,last_row_id:r.lastInsertRowid}}},
  all:()=>({results:sqlite.prepare(sql).all(...args)}),first:()=>sqlite.prepare(sql).get(...args)
 })
 const env={LAB_OWNER_SHA:createHash('sha256').update(key).digest('hex'),OBS:{prepare:wrap,batch:list=>list.map(q=>q.run())}}
@@ -87,4 +87,14 @@ test('contributor resume is opt-in and excludes owner, MCP and foreign origins',
  assert.match((await browser(null,cookie,undefined,undefined,'lock')).headers.get('set-cookie'),/Max-Age=0/)
  await api('revoke',{name:'test-resume'})
  assert.equal((await browser(null,cookie)).status,401)
+})
+test('owner post returns the event ID despite extra writes from indexing triggers',async()=>{
+ const before=sqlite.prepare('SELECT total_changes() n').get().n
+ const args={kind:'report',title:'Tested deployment',note:'Sanity check',requestId:'test-owner'}
+ const post=await api('add',args)
+ assert.equal(post.code,200)
+ assert.ok(sqlite.prepare('SELECT total_changes() n').get().n-before>1)
+ assert.equal((await api('search',{id:post.id})).items[0].title,args.title)
+ assert.equal((await api('add',args)).code,409)
+ assert.equal((await api('search',{q:'sanity'})).items.length,1)
 })

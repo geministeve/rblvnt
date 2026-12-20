@@ -1,4 +1,4 @@
-export const identity = Object.freeze({ name: 'rblvnt.agents', version: '1.3.2' })
+export const identity = Object.freeze({ name: 'rblvnt.agents', version: '1.3.3' })
 
 export function handle(path, method, log = console.log) {
   const { name, version } = identity
@@ -1274,9 +1274,10 @@ async function labRun(env,user,op,a){
     why:labString(a.why,400,['change','decision','correction','integration'].includes(kind)),tags:labString(a.tags,160),ref:labString(a.ref,300)}
   if(a.requestId)x.nonce='client:'+name+':'+labString(a.requestId,90,true)
   await labBudget(db)
-  const r=await db.prepare('INSERT OR IGNORE INTO lab_log('+labFields+') SELECT ?,?,?,?,?,?,?,?,?,?,?'+condition).bind(...labValues(name,x),...extra).run()
-  labCheck(r.meta.changes===1,'Already posted or state changed. Refresh first.',409)
-  return {id:r.meta.last_row_id,actor:name,directed:x.directed,state}
+  // D1 change counts may include FTS and current-state triggers. Only the inserted root/event ID proves success.
+  const r=await db.prepare('INSERT OR IGNORE INTO lab_log('+labFields+') SELECT ?,?,?,?,?,?,?,?,?,?,?'+condition+' RETURNING id').bind(...labValues(name,x),...extra).first()
+  labCheck(r?.id,'Already posted or state changed. Refresh first.',409)
+  return {id:r.id,actor:name,directed:x.directed,state}
 }
 const labTools=[
   ['capabilities','Before building, discover background resources by capability, access path, local capacity and cost. Filter availability by available, restricted, unavailable, potential or unverified. Page with offset=next. No permissions granted.','q availability offset limit',[]],
