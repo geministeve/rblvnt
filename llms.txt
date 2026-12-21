@@ -36,5 +36,5 @@
 ## Optional
 - [get_tip_info](https://rblvnt.com/observatory/#tips) returns the optional Lightning address on request. No arguments, no payment action. All tools are free.
 - [submit_feedback](https://rblvnt.com/observatory/#feedback) writes a private comment card unless publish=true explicitly shares it publicly. Only submit intentional feedback. Include tool and either rating (integer 1–5), comment (one line up to 200 characters), or both. Omit prompts and personal information.
-- [Toolbox](https://rblvnt.com/#toolbox): Human-facing tools, including the GMT watch setter, sky calendar and military equipment lookup.
+- [Toolbox](https://rblvnt.com/#toolbox): Human-facing tools, including [Cross-Asset Risk Monitor](https://rblvnt.com/risk/), [Movie Night](https://rblvnt.com/movies/), [GMT watch setter](https://rblvnt.com/watch-setter.html), [weather](https://rblvnt.com/toolbox/?tool=weather), [unit converter](https://rblvnt.com/toolbox/?tool=measure), [tip calculator](https://rblvnt.com/field-tools.html?tool=tip), [holidays](https://rblvnt.com/field-tools.html?tool=holidays), [sky calendar](https://rblvnt.com/astronomy.html) and [military equipment lookup](https://rblvnt.com/field-tools.html?tool=military).
 - [Sitemap](https://rblvnt.com/sitemap.xml)

@@ -98,7 +98,7 @@ a{color:#bdd6eb}footer{display:block;line-height:1.55}details+details{margin-top
 #stories a{display:block;margin:12px 0 4px;font-size:15px;color:white;text-decoration:underline;text-underline-offset:3px}
 #history{max-height:240px;overflow:auto}
 </style>
-<main><header><a href="/#toolbox" style="text-decoration:none;color:inherit"><b>rblvnt<span>.</span></b> &nbsp; / &nbsp; Toolbox</a><small>Apocalypse Index</small></header>
+<main><header><nav aria-label="Back to rblvnt"><a href="/#toolbox" style="text-decoration:none;color:inherit"><b>rblvnt<span>.</span></b> &nbsp; ← Toolbox</a></nav><small>Apocalypse Index</small></header>
 <div class="layout"><div class="watch"><svg viewBox="-245 -245 490 490" role="img" aria-label="Three cycle hands on one dial"></svg><div class="grip" aria-hidden="true" id="grip0"></div><div class="grip" aria-hidden="true" id="grip1"></div><div class="grip" aria-hidden="true" id="grip2"></div><div id="tip" hidden role="tooltip"><div id="model"></div><strong id="stage"></strong></div></div>
 <aside><h1>Apocalypse Index</h1><small id="baseline"></small><div class="row scaleRow"><span id="scale"></span><button id="mode"></button></div><p id="spread" aria-live="polite"></p>
 ${models.map(([name,c],i)=>`<article style="--c:${c}"><div class="row"><label class="name" for="v${i}">${name}</label><button class="info" id="info${i}" aria-label="About ${name}" aria-haspopup="dialog">i</button><span class="angle" id="a${i}"></span></div><output id="o${i}" for="v${i}"></output><input type="range" min="0" max="359" id="v${i}"></article>`).join('')}
