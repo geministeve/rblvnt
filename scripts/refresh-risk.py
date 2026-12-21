@@ -3,8 +3,10 @@ import concurrent.futures, csv, datetime as dt, io, json, math, pathlib, re, sys
 from time import sleep
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 START="2018-01-01"
-FRED=['DCPF3M','DTWEXBGS','RIFSPPNA2P2D07NB','RIFSPPNAAD07NB']
+FRED=['DCPF3M','RIFSPPNA2P2D07NB','RIFSPPNAAD07NB']
 H10={'DEXMXUS':('mx','Mexican Peso'),'DEXBZUS':('bz','Brazilian Real'),'DEXSFUS':('sf','South African Rand')}
+H10_BROAD_URL='https://www.federalreserve.gov/releases/h10/summary/jrxwtfb_nb.htm'
+H10_BROAD_TITLE='Nominal Broad Dollar Index - Daily Index'
 # CFTC Traders in Financial Futures, futures only, official contract codes.
 COT_CODES={'1170E1':'COT_VIX','13874C':'COT_FIN','13874F':'COT_IND',
            '13874I':'COT_TECH','138748':'COT_STAP','13874J':'COT_UTIL',
@@ -45,16 +47,7 @@ def load_fred(k):
     try: return {k:parse_fred(download(url),k)}
     except Exception:
         return {k:parse_fred(download(url+'&cosd='+START),k)}
-def load_h10(key):
-    # Official country history tables contain the same H.10 rate series as FRED.
-    country,title=H10[key]
-    html=download('https://www.federalreserve.gov/Releases/H10/hist/dat00_'+country+'.htm')
-    out=parse_h10(html,title)
-    if len(out)<126: raise ValueError('Insufficient H.10 rows')
-    return {key:out}
-def parse_h10(html,title):
-    if 'Historical Rates for the '+title not in html:
-        raise ValueError('Unexpected H.10 country table')
+def parse_h10_rows(html):
     out={}
     for date,value in re.findall(r'<th\b[^>]*>\s*(\d{1,2}-[A-Z]{3}-\d{2})\s*</th>\s*<td\b[^>]*>\s*([^<]+?)\s*</td>',html):
         try: d=dt.datetime.strptime(date,'%d-%b-%y').date().isoformat()
@@ -62,6 +55,32 @@ def parse_h10(html,title):
         x=valid(d,value)
         if x and x[1]>0: out[x[0]]=x[1]
     return out
+def parse_h10(html,title):
+    if 'Historical Rates for the '+title not in html:
+        raise ValueError('Unexpected H.10 country table')
+    return parse_h10_rows(html)
+def parse_h10_broad(html):
+    if H10_BROAD_TITLE not in html:
+        raise ValueError('Unexpected H.10 broad dollar table')
+    return parse_h10_rows(html)
+def load_h10(key):
+    # Official country history tables contain the same H.10 rate series as FRED.
+    country,title=H10[key]
+    html=download('https://www.federalreserve.gov/Releases/H10/hist/dat00_'+country+'.htm')
+    out=parse_h10(html,title)
+    if len(out)<126: raise ValueError('Insufficient H.10 rows')
+    return {key:out}
+def load_broad_dollar():
+    # Official Fed H.10 table matches FRED DTWEXBGS exactly; keep FRED as fallback.
+    try:
+        out=parse_h10_broad(download(H10_BROAD_URL))
+        if len(out)<126: raise ValueError('Insufficient H.10 broad dollar rows')
+        return {'DTWEXBGS':out}
+    except Exception as h10_err:
+        try:
+            return load_fred('DTWEXBGS')
+        except Exception as fred_err:
+            raise RuntimeError(f'H.10 failed ({h10_err}); FRED fallback failed ({fred_err})')
 def parse_treasury(text, fields):
     rows=csv.DictReader(io.StringIO(text)); names={k.lower():k for k in rows.fieldnames or []}
     if not all(field.lower() in names for field in fields.values()): raise ValueError('Missing Treasury columns')
@@ -131,10 +150,11 @@ def load_cot():
 def main():
     target=ROOT/'risk'/'public-series.json'
     old=json.loads(target.read_text()) if target.exists() else {'series':{}}
-    allowed=set(FRED)|set(H10)|set(COT_CODES.values())|set(OFR_COLS.values())|{'DGS2','DGS10','DGS3MO','DFII5','T10YIE','SOFR','EFFR'}
+    allowed=set(FRED)|{'DTWEXBGS'}|set(H10)|set(COT_CODES.values())|set(OFR_COLS.values())|{'DGS2','DGS10','DGS3MO','DFII5','T10YIE','SOFR','EFFR'}
     series={k:v for k,v in old.get('series',{}).items() if k in allowed}; errors={}; received=[]
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         futures={pool.submit(load_fred,k):k for k in FRED}
+        futures[pool.submit(load_broad_dollar)]='DTWEXBGS'
         for k in H10: futures[pool.submit(load_h10,k)]=k
         futures[pool.submit(lambda:parse_ofr(download(OFR)))]='OFR'
         futures[pool.submit(treasury)]='Treasury'
