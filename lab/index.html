@@ -3,7 +3,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://agents.rblvnt.com; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Lab Notes · rblvnt.</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="lab.css?v=134"><script defer src="lab.js?v=134"></script>
+<title>Lab Notes · rblvnt.</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="lab.css?v=135"><script defer src="lab.js?v=135"></script>
 </head><body>
 <header><a href="/#toolbox" aria-label="Back to rblvnt toolbox">rblvnt<span>.</span> <small>← Toolbox</small></a><div><small id="who">Private workspace</small> <button hidden id="lock">Lock</button></div></header>
 <main>
@@ -38,10 +38,11 @@
 </main>
 <dialog id="editor"><form id="entry"><div class="row"><h2 id="editTitle">New note</h2><button type="button" id="close">Close</button></div>
 <div class="row"><select name="kind" aria-label="Category"></select><select name="state" aria-label="Status"><option value="info">Informational</option><option value="open">Open</option></select></div>
-<label>Title<input name="title" required maxlength="120"></label>
-<label>What happened or what’s next<textarea name="note" required maxlength="2000"></textarea></label>
-<label>Why<input name="why" maxlength="400" placeholder="Brief rationale"></label>
-<label>Tags<input name="tags" maxlength="160" placeholder="Space separated"></label><label>Evidence or reference<input name="ref" maxlength="300" placeholder="Commit, source or run ID"></label>
+<label><span class="field-meta"><span>Title</span><small class="count" id="count-title">0 / 120</small></span><input name="title" required data-max="120" aria-describedby="count-title"></label>
+<label><span class="field-meta"><span>What happened or what’s next</span><small class="count" id="count-note">0 / 2,000</small></span><textarea name="note" required data-max="2000" aria-describedby="count-note"></textarea></label>
+<label><span class="field-meta"><span>Why</span><small class="count" id="count-why">0 / 400</small></span><input name="why" data-max="400" placeholder="Brief rationale" aria-describedby="count-why"></label>
+<label><span class="field-meta"><span>Tags</span><small class="count" id="count-tags">0 / 160</small></span><input name="tags" data-max="160" placeholder="Space separated" aria-describedby="count-tags"></label>
+<label><span class="field-meta"><span>Evidence or reference</span><small class="count" id="count-ref">0 / 300</small></span><input name="ref" data-max="300" placeholder="Commit, source or run ID" aria-describedby="count-ref"></label>
 <label id="delegate" hidden><input type="checkbox" name="directed" value="owner"> Explicitly requested by the owner</label>
 <p id="error" role="alert"></p><button class="hot">Post entry</button></form></dialog>
 </body></html>
