@@ -1,6 +1,25 @@
 'use strict'
 const $=id=>document.getElementById(id), form=$('entry'),filters=$('filters')
 const fields=f=>Object.fromEntries([...new FormData(f)].filter(([,v])=>v))
+const FIELD_LIMITS=[['title',120,'Title'],['note',2000,'Note'],['why',400,'Why'],['tags',160,'Tags'],['ref',300,'Evidence or reference']]
+const norm=v=>String(v??'').replace(/\r\n/g,'\n')
+function updateCount(name,max){
+ const elInput=form.elements[name],badge=$('count-'+name)
+ if(!elInput||!badge)return
+ const len=norm(elInput.value).length,over=len-max
+ badge.textContent=over>0?len.toLocaleString()+' / '+max.toLocaleString()+' (+'+over.toLocaleString()+' over)':len.toLocaleString()+' / '+max.toLocaleString()
+ badge.classList.toggle('warn',over>0||len>=Math.floor(max*0.9))
+ elInput.setAttribute('aria-invalid',String(over>0))
+}
+function updateAllCounts(){for(const [name,max] of FIELD_LIMITS)updateCount(name,max)}
+function checkLimits(data){
+ const problems=[]
+ for(const [name,max,label] of FIELD_LIMITS){
+  const len=norm(data[name]).length
+  if(len>max)problems.push(label+' is '+(len-max).toLocaleString()+' over the '+max.toLocaleString()+'-character limit')
+ }
+ return problems
+}
 let token='',me,writer,before,criteria={},parent,requestId,serial=0
 function show(id,yes=true){$(id).hidden=!yes}
 function el(tag,text){const node=document.createElement(tag);node.textContent=text;return node}
@@ -60,13 +79,18 @@ function edit(root=null,initial=''){
  f.state.disabled=f.state.hidden=!!root
  $('editTitle').textContent=root?'Reply to #'+parent:'New note'
  $('error').textContent=''
+ updateAllCounts()
  $('editor').showModal()
 }
+for(const [name,max] of FIELD_LIMITS)form.elements[name].addEventListener('input',()=>updateCount(name,max))
 $('new').onclick=()=>edit()
 $('import').onclick=()=>{if($('old').value.length>2000){$('msg').textContent='Copy up to 2,000 characters at a time from your local note.';return}edit(null,$('old').value)}
 $('close').onclick=()=>$('editor').close()
 form.onsubmit=safe(async()=>{
  const data=fields(form)
+ for(const [name] of FIELD_LIMITS)if(name in data)data[name]=norm(data[name])
+ const problems=checkLimits(data)
+ if(problems.length)throw Error(problems.join(' · ')+'. Shorten or split into a reply.')
  if(parent)data.parent=parent
  const result=await call('add',{...data,requestId})
  $('editor').close()
@@ -98,6 +122,7 @@ function render(r){
  const transition=(label,state)=>action(actions,label,safe(async()=>{
   const note=prompt(label+' #'+r.id+' · brief reason')
   if(!note?.trim())return
+  if(note.length>2000)throw Error('Reason is '+(note.length-2000).toLocaleString()+' over the 2,000-character limit.')
   await call('status',{parent:r.id,state,note,latest:r.latest})
   await load()
  }))
