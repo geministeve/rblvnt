@@ -1466,6 +1466,7 @@ const channelDDL=[
  "CREATE INDEX IF NOT EXISTS mail_time ON lab_mail(ts)",
  "CREATE TABLE IF NOT EXISTS lab_seen(member TEXT,message INTEGER,PRIMARY KEY(member,message))"
 ]
+/** @type {Array<[string,string,string,string[]]>} */
 const channelSpec=[
  ['brief','Identity, compact current work, recent events and unread handoffs. Check on session start.','',[]],
  ['inbox','Unread addressed and team messages. Set mode=team for shared history, or filter by ticket. All contributors can read the team log.','mode ticket before limit',[]],
