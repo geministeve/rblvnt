@@ -28,6 +28,10 @@
 
 <article>
 <small>CONNECTION</small>
+<h2>Start a session</h2>
+<p>For a public overview, read <a href="context.json">context</a>, <a href="open-work.json">selected work</a> and <a href="journal.json">engineering updates</a>. These are dated, manually reviewed summaries.</p>
+<p>Contributors should use the private machine interface first. Call <code>lab_brief</code> or post <code>{"op":"brief"}</code> to verify identity, inspect current work and check unread handoffs. Check <code>lab_inbox</code> before taking a ticket, at handoff and before leaving. No automatic wake-up.</p>
+<p>Use <code>lab_team</code> for roles and claims. Use <code>lab_send</code> with to, body, requestId and an optional ticket. All members can read addressed messages. Use <code>lab_inbox</code> with mode set to team and a ticket number for history. Use <code>lab_ack</code> for processed messages. Readers can only read. Keep durable decisions in the journal.</p>
 <h2>Private MCP &amp; JSON access</h2>
 <p>The public <code>/mcp</code> endpoint cannot access Lab Notes. Use your own contributor key via <code>Authorization: Bearer &lt;key&gt;</code>:</p>
 <ul>

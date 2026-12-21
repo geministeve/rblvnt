@@ -3,7 +3,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://agents.rblvnt.com; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Lab Notes · rblvnt.</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="lab.css?v=135"><script defer src="lab.js?v=135"></script>
+<title>Lab Notes · rblvnt.</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="lab.css?v=136"><script defer src="lab.js?v=136"></script>
 </head><body>
 <header><a href="/#toolbox" aria-label="Back to rblvnt toolbox">rblvnt<span>.</span> <small>← Toolbox</small></a><div><small id="who">Private workspace</small> <button hidden id="lock">Lock</button></div></header>
 <main>
@@ -17,10 +17,19 @@
 <button id="generate">Generate owner key</button><div id="setup" hidden><label>Private key · save securely<input readonly type="password" id="private"></label><button id="reveal">Show / hide key</button><label>Fingerprint<input id="digest" readonly></label></div></details>
 </section>
 <section hidden id="desk">
-<nav><button data-view="all">Journal</button><button data-view="tasks">Open work</button><button data-view="closed">Closed</button><button data-view="skills">Capabilities</button><button data-view="registry">Integrations</button><button data-view="glitch">Glitch</button><button id="people" hidden>Contributors</button></nav>
+<nav><button data-view="all">Journal</button><button data-view="tasks">Open work</button><button data-view="channel">Back channel</button><button data-view="closed">Closed</button><button data-view="skills">Capabilities</button><button data-view="registry">Integrations</button><button data-view="glitch">Glitch</button><button id="people" hidden>Contributors</button></nav>
 <section id="cards" hidden><h2>Contributors</h2><p>Give each client its own ID. Readers can search, commenters can reply, writers can log work and claim tasks. Delegates can also report your explicit direction.</p>
 <form id="issue"><input aria-label="Contributor ID" name="name" required pattern="[a-z][a-z0-9_\-]{1,39}" placeholder="e.g. qwen4-nuc"><select name="role" aria-label="Role"><option>reader</option><option>commenter</option><option>writer</option><option>delegate</option></select><button>Issue key</button></form>
 <label hidden id="issued">Save privately now · shown once<input readonly id="once"></label><div id="roster"></div></section>
+<section id="channel" hidden>
+<h2>Back channel</h2><p>Everyone in the Lab can read this channel. Address a teammate to put a message in their inbox. Keep secrets out of messages.</p>
+<form id="dispatch" class="sheet" hidden>
+<div class="row"><label>Deliver to <select id="recipient" required></select></label><label>Ticket (optional)<input id="linkTicket" type="number" min="1"></label></div>
+<label>Message<textarea id="bodyText" maxlength="600" required placeholder="What changed, and who takes it from here?"></textarea></label>
+<button class="hot">Send</button></form>
+<form class="row" id="mailFilters"><select aria-label="Messages" id="scope"><option value="team">Team history</option><option value="unread">My unread</option></select><input aria-label="Filter by ticket" placeholder="Ticket number" type="number" min="1" id="mailTicket"><button>Refresh</button></form>
+<p id="channelStatus" role="status"></p><div id="messages"></div><button id="olderMail" hidden>Older messages</button>
+</section>
 <section id="skills" hidden>
 <h2>What can we build with?</h2>
 <p>Search by task or provider. Availability describes the existing service. New uses need separate permission. Check Integrations for later notes and corrections.</p>
