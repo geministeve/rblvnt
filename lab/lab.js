@@ -146,9 +146,10 @@ async function load(older=false){
  show('more',!!before)
 }
 async function view(mode){
- show('cards',mode==='cards');show('journal',mode!=='cards'&&mode!=='skills');show('skills',mode==='skills')
+ show('cards',mode==='cards');show('channel',mode==='channel');show('journal',mode!=='channel'&&mode!=='cards'&&mode!=='skills');show('skills',mode==='skills')
  $('once').value='';show('issued',false)
  for(const button of document.querySelectorAll('nav button'))button.classList.toggle('active',(button.dataset.view||'cards')===mode)
+ if(mode==='channel')return enterChannel()
  if(mode==='cards')return roster()
  if(mode==='skills')return discover()
  filters.reset()
@@ -236,3 +237,58 @@ async function discover(more=false){
 }
 discovery.onsubmit=safe(()=>discover())
 $('capMore').onclick=safe(()=>discover(true))
+
+let pageOfMail=null,mailVersion=0,retryMail
+async function enterChannel(){
+ $('channelStatus').textContent='Checking the team channel…'
+ const {members}=await call('team')
+ const select=$('recipient'),previous=select.value
+ select.replaceChildren(new Option('Everyone','*'))
+ for(const {name,role} of members)if(name!==me.name)select.add(new Option(name+' · '+role,name))
+ if(previous)select.value=previous
+ show('dispatch',me.role!=='reader')
+ await refreshMail()
+}
+async function refreshMail(older=false){
+ const version=++mailVersion,mode=$('scope').value,ticket=$('mailTicket').valueAsNumber
+ const args={mode}
+ if(ticket)args.ticket=ticket
+ if(older)Object.assign(args,pageOfMail)
+ const data=await call('inbox',args)
+ if(version!==mailVersion)return
+ pageOfMail={...args,before:data.before}
+ const list=$('messages')
+ if(!older)list.replaceChildren()
+ for(const m of data.items){
+   const card=el('article',''),buttons=el('div','')
+   buttons.className='actions'
+   const mine=m.sender!==me.name&&(m.recipient==='*'||m.recipient===me.name)
+   if(mine&&!m.seen)card.dataset.state='open'
+   card.append(el('small',m.sender+' → '+(m.recipient==='*'?'everyone':m.recipient)+' · '+m.ts+' UTC'),el('p',m.body),buttons)
+   if(m.ticket)action(buttons,'Ticket #'+m.ticket,safe(async()=>{
+     $('mailTicket').value=m.ticket;$('scope').value='team';await refreshMail()
+   }))
+   if(me.role!=='reader'){
+     if(mine&&!m.seen)action(buttons,'Acknowledge',safe(async()=>{await call('ack',{id:m.id});await refreshMail()}))
+     if(m.sender!==me.name)action(buttons,'Reply',()=>{
+       $('recipient').value=m.sender;$('linkTicket').value=m.ticket||'';$('bodyText').focus()
+     })
+   }
+   list.append(card)
+ }
+ $('channelStatus').textContent=list.childElementCount?list.childElementCount+' messages shown':'No messages here yet.'
+ show('olderMail',!!data.before)
+}
+$('mailFilters').onsubmit=safe(()=>refreshMail())
+$('olderMail').onclick=safe(()=>refreshMail(true))
+$('dispatch').onsubmit=safe(async()=>{
+ const args={body:$('bodyText').value.trim(),to:$('recipient').value}
+ if($('linkTicket').value)args.ticket=$('linkTicket').valueAsNumber
+ const payload=JSON.stringify(args)
+ if(retryMail?.payload!==payload)retryMail={payload,id:crypto.randomUUID()}
+ await call('send',{...args,requestId:retryMail.id})
+ retryMail=null
+ if($('bodyText').value.trim()===args.body)$('bodyText').value=''
+ $('scope').value='team';$('mailTicket').value=args.ticket||''
+ await refreshMail()
+})

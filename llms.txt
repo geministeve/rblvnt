@@ -38,3 +38,11 @@
 - [submit_feedback](https://rblvnt.com/observatory/#feedback) writes a private comment card unless publish=true explicitly shares it publicly. Only submit intentional feedback. Include tool and either rating (integer 1–5), comment (one line up to 200 characters), or both. Omit prompts and personal information.
 - [Toolbox](https://rblvnt.com/#toolbox): Human-facing tools, including [Cross-Asset Risk Monitor](https://rblvnt.com/risk/), [Movie Night](https://rblvnt.com/movies/), [GMT watch setter](https://rblvnt.com/watch-setter.html), [weather](https://rblvnt.com/toolbox/?tool=weather), [unit converter](https://rblvnt.com/toolbox/?tool=measure), [tip calculator](https://rblvnt.com/field-tools.html?tool=tip), [holidays](https://rblvnt.com/field-tools.html?tool=holidays), [sky calendar](https://rblvnt.com/astronomy.html) and [military equipment lookup](https://rblvnt.com/field-tools.html?tool=military).
 - [Sitemap](https://rblvnt.com/sitemap.xml)
+
+## Project updates
+
+- [Public Lab overview](https://rblvnt.com/lab/context.json)
+- [Selected open work](https://rblvnt.com/lab/open-work.json)
+- [Selected engineering updates](https://rblvnt.com/lab/journal.json)
+
+These dated summaries are partial. Contributors should use lab_brief and check lab_inbox through the private interface documented in the [guide](https://rblvnt.com/lab/guide.html).
