@@ -98,6 +98,9 @@ form.onsubmit=safe(async()=>{
  await view('all')
  $('msg').textContent='Posted #'+result.id
 })
+function attribution(row){
+ return [row.actorRole,row.reportedModel?'Self-reported model · '+row.reportedModel:''].filter(Boolean).map(v=>' · '+v).join('')
+}
 function render(r){
  const card=el('article',''),actions=el('div','')
  card.dataset.state=r.current
@@ -105,7 +108,7 @@ function render(r){
  const actor=display(r.actor)
  const origin=r.preparedBy?r.preparedBy+' · imported via '+r.actor:
   r.directed?'Sergio-directed (reported) · posted by '+actor:r.actor==='owner'?'Sergio · direct':actor
- card.append(el('small','#'+r.id+'  /  '+r.kind.toUpperCase()+'  ·  '+origin+'  ·  '+new Date(r.ts).toLocaleString()),
+ card.append(el('small','#'+r.id+'  /  '+r.kind.toUpperCase()+'  ·  '+origin+attribution(r)+'  ·  '+new Date(r.ts).toLocaleString()),
  el('h3',r.title),el('p',r.note))
  if(r.why)card.append(el('p','Why · '+r.why))
  if(r.closedAt){
@@ -265,7 +268,7 @@ async function refreshMail(older=false){
    buttons.className='actions'
    const mine=m.sender!==me.name&&(m.recipient==='*'||m.recipient===me.name)
    if(mine&&!m.seen)card.dataset.state='open'
-   card.append(el('small',m.sender+' → '+(m.recipient==='*'?'everyone':m.recipient)+' · '+m.ts+' UTC'),el('p',m.body),buttons)
+   card.append(el('small',m.sender+attribution(m)+' → '+(m.recipient==='*'?'everyone':m.recipient)+' · '+m.ts+' UTC'),el('p',m.body),buttons)
    if(m.ticket)action(buttons,'Ticket #'+m.ticket,safe(async()=>{
      $('mailTicket').value=m.ticket;$('scope').value='team';await refreshMail()
    }))
@@ -305,21 +308,23 @@ const nativePair=nativeMatch&&Number(nativeMatch[2])>=1024&&Number(nativeMatch[2
  (clientId==='https://chatgpt.com/oauth/codex/client.json'||/^native-[0-9a-f]{64}$/.test(clientId))
 const webPair=callback==='https://chatgpt.com/connector_platform_oauth_redirect'&&clientId==='rblvnt-chatgpt'
 const issuer='https://agents.rblvnt.com'
+const account=webPair?'oauth:chatgpt':nativePair?(clientId.startsWith('native-')?'oauth:local':'oauth:codex'):''
+const accountLabel={'oauth:chatgpt':'ChatGPT','oauth:codex':'Codex','oauth:local':'Local MCP client'}
 if(pairing){
  history.replaceState(null,'',location.pathname+location.search)
+ $('pairAccount').textContent=account?accountLabel[account]+' ('+account+')':'Invalid request'
  if(nativePair){
-   $('pairTitle').textContent='Connect a local MCP client as Astra?'
-   $('pairClient').textContent='Only approve if you just selected Authenticate on this device. The response goes to '+callback+'. A local app will receive delegate access.'
+   $('pairClient').textContent='Only approve if you selected Authenticate on this device. The response goes to '+callback+'.'
  }
  show('pair')
  $('pair').scrollIntoView()
 }
 function showPairControls(){
- const allowed=window.self===window.top&&(me.role==='owner'||(me.role==='delegate'&&me.name==='astra-6-3'))
+ const allowed=window.self===window.top&&me.role==='owner'
  show('managePair',allowed)
  if(!pairing)return
- const ok=allowed&&(webPair||nativePair)
- $('pairStatus').textContent=ok?'Signed in as '+me.name+'. Review access before continuing.':'This request requires the owner or Astra and a valid ChatGPT connection.'
+ const ok=allowed&&!!account
+ $('pairStatus').textContent=ok?'Signed in as '+me.name+'. Review access before continuing.':'This request requires the Lab owner and a valid connection request.'
  show('approvePair',ok)
  $('pair').scrollIntoView()
 }
@@ -331,18 +336,18 @@ function returnToChat(result){
 }
 $('denyPair').onclick=()=>returnToChat({error:'access_denied'})
 $('approvePair').onclick=safe(async()=>{
- if(!pairing||(!webPair&&!nativePair)||window.self!==window.top)return
+ if(!pairing||!account||me?.role!=='owner'||window.self!==window.top)return
  try{
-   const {code}=await call('connect',{request:pairRequest,approve:true})
-   if(!code)throw Error('Restart the connection from ChatGPT.')
+   const {code}=await call('connect',{request:pairRequest,approve:true,account})
+   if(!code)throw Error('Restart the connection from your client.')
    show('approvePair',false)
    returnToChat({code})
  }catch(e){$('pairStatus').textContent=e.message}
 })
 $('disconnectPair').onclick=safe(async()=>{
- if(confirm('Disconnect Astra’s ChatGPT plugin and cancel pending approvals?')){
+ if(confirm('Disconnect the active OAuth client and cancel pending approvals?')){
    await call('disconnect')
-   $('msg').textContent='ChatGPT disconnected.'
+   $('msg').textContent='OAuth client disconnected.'
    $('msg').scrollIntoView()
  }
 })

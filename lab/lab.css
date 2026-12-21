@@ -2,3 +2,6 @@
 article[data-state=closed]{border-left-color:#479a78}.closure{border-top:1px solid var(--edge);padding-top:12px;margin:12px 0}.closure small{font-weight:bold}.closure p{margin:4px 0 0}
 .field-meta{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}.count{font-weight:400;color:var(--mute)}.count.warn{font-weight:600;color:#a53812}[aria-invalid=true]{border-color:#a53812}@media(prefers-color-scheme:dark){.count.warn{color:#ffa676}[aria-invalid=true]{border-color:#ffa676}}
 #mailFilters{margin:20px 0 12px}#dispatch textarea{min-height:76px}#messages article{padding:14px 18px}#messages p{margin:8px 0}#dispatch .row>*{flex:1 1 200px}#recipient{display:block;width:100%}
+.pairFacts{display:flex;flex-wrap:wrap;gap:16px 36px;padding:16px 0;border-block:1px solid var(--edge)}
+.pairFacts dt{font-size:14px;color:var(--mute)}.pairFacts dd{font-weight:650;margin:4px 0 0;overflow-wrap:anywhere}
+#pairClient,#pairAccount{overflow-wrap:anywhere}#pairStatus{color:var(--mute)}
