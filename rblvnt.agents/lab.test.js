@@ -160,3 +160,47 @@ test('cookie-free sessions, team delivery, isolation, paging, duplicate retries 
  await api('revoke',{name:'client-a'})
  assert.equal((await api('tools/list',{},a,'/lab/mcp')).code,401)
 })
+
+test('ChatGPT consent, PKCE, scoped sessions, renewal and disconnect',async()=>{
+ const base='https://agents.rblvnt.com',resource=base+'/lab/mcp',redirect_uri='https://chatgpt.com/connector_platform_oauth_redirect'
+ const delegate=(await api('issue',{name:'astra-6-3',role:'delegate'})).key
+ const other=(await api('issue',{name:'outsider',role:'writer'})).key
+ const fetchLab=(path,init)=>worker.fetch(new Request(base+path,init),env,{})
+ const unauth=await fetchLab('/lab/mcp',{method:'POST'})
+ assert.match(unauth.headers.get('WWW-Authenticate'),/oauth-protected-resource/)
+ assert.equal((await (await fetchLab('/.well-known/oauth-protected-resource/lab/mcp')).json()).resource,resource)
+ const verifier=crypto.randomUUID()+crypto.randomUUID()
+ const common={client_id:'rblvnt-chatgpt',resource}
+ const auth={...common,response_type:'code',state:'session-1',redirect_uri,scope:'lab',code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')}
+ const start=async(extra={})=>fetchLab('/lab/authorize?'+new URLSearchParams({...auth,...extra}))
+ for(const a of [{redirect_uri:'https://example.org'},{scope:'owner'},{code_challenge_method:'plain'},{resource:base}])assert.equal((await start(a)).status,400)
+ const response=await start()
+ assert.equal(response.status,302)
+ const request=decodeURIComponent(new URL(response.headers.get('Location')).hash.slice(9))
+ const consent=async(token,raw=request)=>fetchLab('/lab',{method:'POST',headers:{Origin:'https://rblvnt.com',Authorization:'Bearer '+token,Cookie:response.headers.get('Set-Cookie').split(';')[0],'Content-Type':'application/json'},body:JSON.stringify({op:'connect',args:{request:raw,approve:true}})})
+ assert.equal((await consent(other)).status,403)
+ assert.equal((await consent(delegate,request+'&state=changed')).status,403)
+ assert.equal((await api('connect',{request,approve:true},delegate)).code,403)
+ const {code}=await (await consent(key)).json()
+ assert.ok(code)
+ const exchange=async fields=>(await fetchLab('/lab/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','Content-Length':String(new URLSearchParams(fields).toString().length)},body:new URLSearchParams(fields)})).json()
+ const grant={...common,grant_type:'authorization_code',code,code_verifier:verifier,redirect_uri}
+ assert.equal((await exchange({...grant,code_verifier:'x'.repeat(50)})).error,'invalid_grant')
+ const first=await exchange(grant)
+ assert.ok(first.access_token)
+ assert.equal((await exchange(grant)).error,'invalid_grant')
+ const call=async(token,name,args={})=>api('tools/call',{name,arguments:args},token,'/lab/mcp')
+ assert.equal((await api('me',{},first.access_token)).code,401)
+ const brief=await call(first.access_token,'lab_brief')
+ assert.equal(JSON.parse(brief.result.content[0].text).name,'astra-6-3')
+ const renew={...common,grant_type:'refresh_token',refresh_token:first.refresh_token}
+ const next=await exchange(renew)
+ assert.equal((await exchange(renew)).error,'invalid_grant')
+ assert.equal((await call(first.access_token,'lab_inbox')).code,401)
+ const sent=await call(next.access_token,'lab_send',{to:'*',body:'Test',requestId:'oauth-1'})
+ assert.equal(JSON.parse(sent.result.content[0].text).sender,'astra-6-3')
+ assert.equal((await api('disconnect',{},other)).code,403)
+ assert.equal((await api('disconnect',{},delegate)).disconnected,true)
+ assert.equal((await call(next.access_token,'lab_inbox')).code,401)
+ assert.equal((await exchange({...renew,refresh_token:next.refresh_token})).error,'invalid_grant')
+})

@@ -1099,6 +1099,7 @@ async fetch(req,env,ctx){
 
 async function routeRequest(req,env,ctx){
   const path=new URL(req.url).pathname
+  if([labMetadata,'/.well-known/oauth-protected-resource','/.well-known/oauth-authorization-server','/lab/authorize','/lab/token'].includes(path))return labOAuth(req,env,path)
   if(path==='/lab'||path==='/lab/mcp')return labRoute(req,env,path)
   if(path==='/glitch.json' && req.method==='GET'){
     try{return Response.json(await glitchStatus(env),{headers:publicHeaders})}
@@ -1307,7 +1308,10 @@ const labTools=[
 async function labRoute(req,env,path){
   const origin=req.headers.get('Origin')
   const headers={'Cache-Control':'private, no-store','Vary':'Origin'}
-  const send=(body,status=200)=>Response.json(body,{status,headers})
+  const send=(body,status=200)=>{
+    if(status===401&&path==='/lab/mcp')headers['WWW-Authenticate']='Bearer resource_metadata="'+labIssuer+labMetadata+'", scope="lab"'
+    return Response.json(body,{status,headers})
+  }
   if(origin&&origin!=='https://rblvnt.com')return send({error:'Origin denied'},403)
   if(origin)Object.assign(headers,{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Headers':'Authorization, Content-Type, MCP-Protocol-Version','Access-Control-Allow-Methods':'POST, OPTIONS'})
   if(req.method==='OPTIONS')return new Response(null,{status:204,headers})
@@ -1322,7 +1326,12 @@ async function labRoute(req,env,path){
     labCheck(db&&/^[a-f0-9]{64}$/.test(env.LAB_OWNER_SHA),'Owner setup required',503)
     const digest=await labHash(key)
     let user
-    if(bearer&&digest===env.LAB_OWNER_SHA){
+    if(bearer?.startsWith('la_')){
+      labCheck(path==='/lab/mcp'&&new URL(req.url).origin===labIssuer,'MCP only',401)
+      const now=oauthNow()
+      user=await db.prepare("SELECT c.name,c.role FROM lab_oauth_session s JOIN lab_cards c ON c.name=s.actor WHERE s.actor=? AND s.access_hash=? AND s.expires>? AND s.until_ts>? AND c.digest IS NOT NULL AND c.role='delegate'").bind(labActor,digest,now,now).first()
+      labCheck(user,'Expired or revoked',401)
+    }else if(bearer&&digest===env.LAB_OWNER_SHA){
       user={name:'owner',role:'owner'}
       await labInit(db)
     }else{
@@ -1342,6 +1351,11 @@ async function labRoute(req,env,path){
     let b
     try{b=JSON.parse(raw+decoder.decode())}catch{labCheck(false)}
     labCheck(b&&typeof b==='object'&&!Array.isArray(b))
+    if(browser&&['connect','disconnect'].includes(b.op)){
+      const result=await labConsent(db,user,b.op,b.args??{},req)
+      headers['Set-Cookie']='__Host-labflow=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'
+      return send(result)
+    }
     if(browser&&b.op==='lock'){
       headers['Set-Cookie']='__Secure-lab='+session+'0'
       return send({locked:true})
@@ -1356,7 +1370,7 @@ async function labRoute(req,env,path){
     if(b.method?.startsWith('notifications/'))return new Response(null,{status:202,headers})
     if(b.method==='ping')return rpc({})
     const available=user.role==='reader'?2:user.role==='commenter'?3:4
-    const tools=labTools.slice(0,available).concat(channelTools(user.role))
+    const tools=labTools.slice(0,available).concat(channelTools(user.role)).map(tool=>({...tool,annotations:{readOnlyHint:['lab_search','lab_capabilities','lab_brief','lab_inbox','lab_team'].includes(tool.name),destructiveHint:tool.name==='lab_status',openWorldHint:false}}))
     if(b.method==='tools/list')return rpc({tools})
     if(b.method==='tools/call'&&tools.some(t=>t.name===b.params?.name)){
       try{
@@ -1533,4 +1547,90 @@ async function channel(db,user,op,a){
  labCheck(old,'Daily message limit reached',429)
  labCheck(old.recipient===to&&old.ticket===(a.ticket??null)&&old.body===body,'Reused requestId',409)
  return {id:old.id,sender:name}
+}
+
+// ChatGPT is a public PKCE client. Only a signed-in human can approve the
+// existing delegate. Client metadata never grants access to the journal.
+const labIssuer='https://agents.rblvnt.com',labResource=labIssuer+'/lab/mcp'
+const labCallback='https://chatgpt.com/connector_platform_oauth_redirect'
+const labClient='rblvnt-chatgpt',labActor='astra-6-3'
+const labMetadata='/.well-known/oauth-protected-resource/lab/mcp'
+const grantRandom=()=>crypto.randomUUID()+crypto.randomUUID()
+const oauthNow=()=>Math.floor(Date.now()/1000)
+const grantSchema=[
+ 'CREATE TABLE IF NOT EXISTS lab_oauth_pending(hash TEXT PRIMARY KEY,challenge TEXT NOT NULL,expires INTEGER NOT NULL)',
+ 'CREATE TABLE IF NOT EXISTS lab_oauth_session(actor TEXT PRIMARY KEY,access_hash TEXT UNIQUE,refresh_hash TEXT UNIQUE,expires INTEGER,until_ts INTEGER)'
+]
+async function pkce(verifier){
+ const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier)))
+ return btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
+}
+function validAuthorization(a){
+ return a.client_id===labClient&&a.redirect_uri===labCallback&&a.resource===labResource&&
+   a.response_type==='code'&&a.code_challenge_method==='S256'&&/^[A-Za-z0-9_-]{43}$/.test(a.code_challenge||'')&&
+   (!a.scope||a.scope==='lab')&&typeof a.state==='string'&&a.state.length>0&&a.state.length<=2048
+}
+async function labConsent(db,user,op,args,req){
+ labCheck(user.role==='owner'||(user.name===labActor&&user.role==='delegate'),'Restricted to the owner or Astra',403)
+ await db.batch(grantSchema.map(sql=>db.prepare(sql)))
+ if(op==='disconnect'){
+   await db.batch(['DELETE FROM lab_oauth_pending','DELETE FROM lab_oauth_session'].map(sql=>db.prepare(sql)))
+   return {disconnected:true}
+ }
+ const raw=args.request
+ labCheck(typeof raw==='string'&&raw.length<=5000&&args.approve===true)
+ const a=Object.fromEntries(new URLSearchParams(raw))
+ const cookie=/(?:^|; *)__Host-labflow=([a-f0-9]{64})(?:;|$)/.exec(req.headers.get('Cookie')||'')
+ labCheck(validAuthorization(a)&&cookie&&cookie[1]===await labHash(raw),'Restart the connection from ChatGPT',403)
+ labCheck(await db.prepare("SELECT name FROM lab_cards WHERE name=? AND role='delegate' AND digest IS NOT NULL").bind(labActor).first(),'Astra delegate unavailable',403)
+ const code=grantRandom()
+ await db.batch([db.prepare('DELETE FROM lab_oauth_pending'),db.prepare('INSERT INTO lab_oauth_pending(hash,challenge,expires) VALUES(?,?,?)').bind(await labHash(code),a.code_challenge,oauthNow()+120)])
+ return {code}
+}
+async function labOAuth(req,env,path){
+ const headers={'Cache-Control':'no-store','Pragma':'no-cache','X-Frame-Options':'DENY'}
+ const json=(value,status=200)=>Response.json(value,{headers,status})
+ const fail=(error='invalid_request')=>json({error},400)
+ const url=new URL(req.url)
+ if(url.origin!==labIssuer)return fail()
+ if(req.method==='GET'&&path.startsWith('/.well-known/')){
+   headers['Access-Control-Allow-Origin']='*'
+   if(path.includes('oauth-protected-resource'))return json({resource:labResource,authorization_servers:[labIssuer],scopes_supported:['lab'],bearer_methods_supported:['header']})
+   return json({issuer:labIssuer,authorization_endpoint:labIssuer+'/lab/authorize',token_endpoint:labIssuer+'/lab/token',
+     authorization_response_iss_parameter_supported:true,scopes_supported:['lab'],response_types_supported:['code'],
+     grant_types_supported:['authorization_code','refresh_token'],token_endpoint_auth_methods_supported:['none'],code_challenge_methods_supported:['S256']})
+ }
+ if(req.method==='GET'&&path==='/lab/authorize'){
+   const raw=url.search.slice(1)
+   if(raw.length>5000||!validAuthorization(Object.fromEntries(url.searchParams)))return fail()
+   headers['Set-Cookie']='__Host-labflow='+await labHash(raw)+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600'
+   headers.Location='https://rblvnt.com/lab/?v=137#connect='+encodeURIComponent(raw)
+   return new Response(null,{status:302,headers})
+ }
+ if(path!=='/lab/token'||req.method!=='POST'||!req.headers.get('Content-Type')?.startsWith('application/x-www-form-urlencoded'))return fail()
+ const size=Number(req.headers.get('Content-Length'))
+ if(!size||size>8192)return fail()
+ const a=Object.fromEntries(new URLSearchParams(await req.text()))
+ if(a.client_id!==labClient||a.resource!==labResource||(a.scope&&a.scope!=='lab'))return fail()
+ const db=env.OBS,now=oauthNow(),access='la_'+grantRandom(),refresh='lr_'+grantRandom()
+ if(!db||!/^[a-f0-9]{64}$/.test(env.LAB_OWNER_SHA))return fail('invalid_grant')
+ const accessHash=await labHash(access),refreshHash=await labHash(refresh)
+ try{
+   const active="EXISTS (SELECT 1 FROM lab_cards WHERE name=? AND role='delegate' AND digest IS NOT NULL)"
+   if(a.grant_type==='authorization_code'){
+     if(a.redirect_uri!==labCallback||!a.code||!/^[a-zA-Z0-9._~-]{43,128}$/.test(a.code_verifier||''))return fail('invalid_grant')
+     const codeHash=await labHash(a.code),challenge=await pkce(a.code_verifier)
+     const [issued]=await db.batch([
+       db.prepare('INSERT OR REPLACE INTO lab_oauth_session(actor,access_hash,refresh_hash,expires,until_ts) SELECT ?,?,?,?,? FROM lab_oauth_pending WHERE hash=? AND challenge=? AND expires>? AND '+active)
+         .bind(labActor,accessHash,refreshHash,now+3600,now+30*86400,codeHash,challenge,now,labActor),
+       db.prepare('DELETE FROM lab_oauth_pending WHERE hash=? AND challenge=?').bind(codeHash,challenge)
+     ])
+     if(!issued.meta.changes)return fail('invalid_grant')
+   }else if(a.grant_type==='refresh_token'&&a.refresh_token){
+     const row=await db.prepare('UPDATE lab_oauth_session SET access_hash=?,refresh_hash=?,expires=? WHERE actor=? AND refresh_hash=? AND until_ts>? AND '+active+' RETURNING actor')
+       .bind(accessHash,refreshHash,now+3600,labActor,await labHash(a.refresh_token),now,labActor).first()
+     if(!row)return fail('invalid_grant')
+   }else return fail('unsupported_grant_type')
+   return json({access_token:access,refresh_token:refresh,expires_in:3600,token_type:'Bearer',scope:'lab'})
+ }catch{return fail('invalid_grant')}
 }
