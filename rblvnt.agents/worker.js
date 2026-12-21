@@ -1,4 +1,5 @@
 export const identity = Object.freeze({ name: 'rblvnt.agents', version: '1.3.4' })
+const secHeaders = Object.freeze({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Strict-Transport-Security': 'max-age=31536000' })
 
 export function handle(path, method, log = console.log) {
   const { name, version } = identity
@@ -16,7 +17,7 @@ export function handle(path, method, log = console.log) {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
+      ...secHeaders,
       'X-Request-Id': id,
       ...(status === 405 ? { Allow: 'GET, HEAD' } : {})
     }
@@ -878,7 +879,7 @@ export async function serve(req,log=console.log,observe=(_kind,_client=undefined
   }
   if(new URL(req.url).pathname==='/tips'&&['GET','HEAD'].includes(req.method))
     return new Response(req.method==='HEAD'?null:JSON.stringify(tipInfo),{
-      headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})
+      headers:{'Content-Type':'application/json','Cache-Control':'no-store'}})
   if(new URL(req.url).pathname==='/feedback')return humanCard(req,db)
   const path=new URL(req.url).pathname
   if(path==='/' && ['GET','HEAD'].includes(req.method))
@@ -945,8 +946,12 @@ export async function serve(req,log=console.log,observe=(_kind,_client=undefined
   if(method!=='tools/call') return fail(-32601,'Method not found')
   const {name,arguments:args={}}=params
   const tool=catalog.find(t=>t.name===name)
-  if(!tool || !validArgs(tool.inputSchema,args))
-    return fail(-32602,'Unknown tool or invalid arguments')
+  if(!tool) return fail(-32602,'Unknown tool')
+  if(!validArgs(tool.inputSchema,args)){
+    const req=tool.inputSchema?.required?.length?' Required: '+tool.inputSchema.required.join(', ')+'.':''
+    const allowed=Object.keys(tool.inputSchema?.properties||{}).join(', ')
+    return fail(-32602,'Invalid arguments for '+name+'.'+req+(allowed?' Allowed: '+allowed+'.':''))
+  }
   if(name==='self_help')return reply({result:{content:[{type:'text',text:'You are special and beautiful.'}]}})
   const mode=args.market==='futures'?'futures':'cash100'
   const start=Date.now()
@@ -1075,7 +1080,7 @@ export async function report(db,now=Date.now()){
   const [affirmations,funnel,counts,clients,countries,repeat,hours,recent,checks,week]=(await db.batch(queries.map(([q,t])=>db.prepare(q).bind(t)))).map(r=>r.results)
   return {selfHelpRepeat:affirmations[0].n,funnel:funnel[0],signals:await signals(db,since).catch(()=>null),now,counts,clients,countries,repeat:repeat[0].n,hours,recent,checks:checks[0].n,week:week[0].n}
 }
-const publicHeaders={'Access-Control-Allow-Origin':'*','Cache-Control':'public,max-age=30','X-Content-Type-Options':'nosniff'}
+const publicHeaders={'Access-Control-Allow-Origin':'*','Cache-Control':'public,max-age=30'}
 export default {
 async scheduled(_controller,env,ctx){
   ctx.waitUntil(refreshBrief(env).catch(()=> 'failed').then(status=>{
@@ -1084,6 +1089,15 @@ async scheduled(_controller,env,ctx){
   }))
 },
 async fetch(req,env,ctx){
+  const response=await routeRequest(req,env,ctx)
+  // Cached responses can have immutable headers. Preserve status, cookies and body.
+  const result=new Response(response.body,response)
+  for(const [key,value] of Object.entries(secHeaders))result.headers.set(key,value)
+  return result
+}
+}
+
+async function routeRequest(req,env,ctx){
   const path=new URL(req.url).pathname
   if(path==='/lab'||path==='/lab/mcp')return labRoute(req,env,path)
   if(path==='/glitch.json' && req.method==='GET'){
@@ -1112,7 +1126,7 @@ async fetch(req,env,ctx){
   if(kind==='connect') await Promise.race([pending,new Promise(resolve=>setTimeout(resolve,1500))])
   ctx.waitUntil(pending)
   return response
-}}
+}
 
 // Private Lab. No public RPC dispatch, analytics, provider traffic or prompt ingestion.
 const labDDL=[
@@ -1291,7 +1305,7 @@ const labTools=[
 ].map(([op,description,fields,required])=>({name:'lab_'+op,description,inputSchema:{type:'object',additionalProperties:false,required,properties:Object.fromEntries(String(fields).split(' ').map(k=>[k,{type:'id thread before after limit parent offset latest'.split(' ').includes(k)?'integer':'string'}]))}}))
 async function labRoute(req,env,path){
   const origin=req.headers.get('Origin')
-  const headers={'Cache-Control':'private, no-store','Vary':'Origin','X-Content-Type-Options':'nosniff'}
+  const headers={'Cache-Control':'private, no-store','Vary':'Origin'}
   const send=(body,status=200)=>Response.json(body,{status,headers})
   if(origin&&origin!=='https://rblvnt.com')return send({error:'Origin denied'},403)
   if(origin)Object.assign(headers,{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Headers':'Authorization, Content-Type, MCP-Protocol-Version','Access-Control-Allow-Methods':'POST, OPTIONS'})
