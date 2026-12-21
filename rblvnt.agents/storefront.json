@@ -1,7 +1,7 @@
 {
  "treasury": {
   "source": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml?data=daily_treasury_yield_curve&field_tdr_date_value=2026",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
@@ -50,7 +50,7 @@
  },
  "auctions": {
   "source": "https://www.treasurydirect.gov/TA_WS/securities/announced?format=json",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
@@ -92,7 +92,7 @@
  },
  "moon": {
   "source": "https://aa.usno.navy.mil/api/moon/phases/date?date=2026-12-21&nump=12",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
@@ -147,7 +147,7 @@
  },
  "energy": {
   "source": "https://www.eia.gov/totalenergy/data/browser/csv.php?tbl=T01.01",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
@@ -274,7 +274,7 @@
  },
  "trade": {
   "source": "https://www.census.gov/foreign-trade/balance/c0004.html",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
@@ -401,7 +401,7 @@
  },
  "ai": {
   "source": "https://metr.org/assets/benchmark_results_1_1.yaml",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
@@ -548,7 +548,7 @@
  },
  "apps": {
   "source": "https://rss.marketingtools.apple.com/api/v2/us/apps/top-paid/10/apps.json",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
@@ -562,15 +562,15 @@
     "name": "HotSchedules",
     "url": "https://apps.apple.com/us/app/hotschedules/id294934058",
     "rank": 2,
-    "previousRank": 3,
-    "change": 1
+    "previousRank": 2,
+    "change": 0
    },
    {
     "name": "2AM CAM",
     "url": "https://apps.apple.com/us/app/2am-cam/id6793744610",
     "rank": 3,
-    "previousRank": 2,
-    "change": -1
+    "previousRank": 3,
+    "change": 0
    },
    {
     "name": "Procreate Pocket",
@@ -594,39 +594,39 @@
     "change": 0
    },
    {
-    "name": "Tiny Computers",
-    "url": "https://apps.apple.com/us/app/tiny-computers/id6816896250",
+    "name": "Pod Duo",
+    "url": "https://apps.apple.com/us/app/pod-duo/id6845293451",
     "rank": 7,
-    "previousRank": 7,
-    "change": 0
-   },
-   {
-    "name": "TypeDraw: Your Notebook",
-    "url": "https://apps.apple.com/us/app/typedraw-your-notebook/id6822194774",
-    "rank": 8,
-    "previousRank": 8,
-    "change": 0
-   },
-   {
-    "name": "TonalEnergy Tuner & Metronome",
-    "url": "https://apps.apple.com/us/app/tonalenergy-tuner-metronome/id497716362",
-    "rank": 9,
     "previousRank": null,
     "change": null
    },
    {
-    "name": "YourPod",
-    "url": "https://apps.apple.com/us/app/yourpod/id6848137130",
-    "rank": 10,
-    "previousRank": 9,
+    "name": "Tiny Computers",
+    "url": "https://apps.apple.com/us/app/tiny-computers/id6816896250",
+    "rank": 8,
+    "previousRank": 7,
     "change": -1
+   },
+   {
+    "name": "TypeDraw: Your Notebook",
+    "url": "https://apps.apple.com/us/app/typedraw-your-notebook/id6822194774",
+    "rank": 9,
+    "previousRank": 8,
+    "change": -1
+   },
+   {
+    "name": "ipodME: Retro Music Player",
+    "url": "https://apps.apple.com/us/app/ipodme-retro-music-player/id6841396712",
+    "rank": 10,
+    "previousRank": null,
+    "change": null
    }
   ],
-  "previousCheck": "2026-12-20T21:56:59+00:00"
+  "previousCheck": "2026-12-21T06:21:37+00:00"
  },
  "games": {
   "source": "https://store.steampowered.com/api/featuredcategories?cc=us&l=english",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
@@ -644,67 +644,67 @@
     "change": -1
    },
    {
-    "name": "Steam Deck",
-    "url": "https://store.steampowered.com/app/1675200/",
+    "name": "Steam Machine",
+    "url": "https://store.steampowered.com/app/4165910/",
     "rank": 3,
-    "previousRank": 6,
-    "change": 3
-   },
-   {
-    "name": "Steam Deck",
-    "url": "https://store.steampowered.com/app/1675200/",
-    "rank": 4,
-    "previousRank": 6,
+    "previousRank": 5,
     "change": 2
    },
    {
     "name": "Steam Machine",
     "url": "https://store.steampowered.com/app/4165910/",
+    "rank": 4,
+    "previousRank": 5,
+    "change": 1
+   },
+   {
+    "name": "Steam Deck",
+    "url": "https://store.steampowered.com/app/1675200/",
     "rank": 5,
     "previousRank": 3,
     "change": -2
    },
    {
-    "name": "Steam Machine",
-    "url": "https://store.steampowered.com/app/4165910/",
+    "name": "Steam Deck",
+    "url": "https://store.steampowered.com/app/1675200/",
     "rank": 6,
     "previousRank": 3,
     "change": -3
    },
    {
-    "name": "Bodycam",
-    "url": "https://store.steampowered.com/app/2406770/",
+    "name": "Steam Controller",
+    "url": "https://store.steampowered.com/app/4165870/",
     "rank": 7,
-    "previousRank": 8,
-    "change": 1
+    "previousRank": null,
+    "change": null
+   },
+   {
+    "name": "Defilade",
+    "url": "https://store.steampowered.com/app/5246700/",
+    "rank": 8,
+    "previousRank": null,
+    "change": null
    },
    {
     "name": "Baldur's Gate 3",
     "url": "https://store.steampowered.com/app/1086940/",
-    "rank": 8,
-    "previousRank": 10,
-    "change": 2
-   },
-   {
-    "name": "Call of Duty®: Modern Warfare® 4",
-    "url": "https://store.steampowered.com/app/4435490/",
     "rank": 9,
-    "previousRank": null,
-    "change": null
+    "previousRank": 8,
+    "change": -1
    },
    {
     "name": "ELDEN RING",
     "url": "https://store.steampowered.com/app/1245620/",
     "rank": 10,
-    "previousRank": 9,
-    "change": -1
+    "previousRank": 10,
+    "change": 0
    }
   ],
-  "previousCheck": "2026-12-20T21:56:59+00:00"
+  "previousCheck": "2026-12-21T06:21:37+00:00"
  },
  "shoes": {
   "source": "https://www.allbirds.com/collections/mens-shoes?sort_by=best-selling",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
@@ -778,11 +778,11 @@
     "change": 0
    }
   ],
-  "previousCheck": "2026-12-20T21:56:59+00:00"
+  "previousCheck": "2026-12-21T06:21:37+00:00"
  },
  "BTC": {
   "source": "https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=86400",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    [
@@ -2749,7 +2749,7 @@
  },
  "ETH": {
   "source": "https://api.exchange.coinbase.com/products/ETH-USD/candles?granularity=86400",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    [
@@ -4716,14 +4716,14 @@
  },
  "world": {
   "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=international%20diplomacy%20global%20economy",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
     "title": "G20 diplomacy: Moving Nigeria from the periphery to the centre",
-    "publisher": "The Punch on MSN",
-    "url": "https://www.msn.com/en-xl/africa/nigeria/g20-diplomacy-moving-nigeria-from-the-periphery-to-the-centre/ar-AA2k105M",
-    "date": "2026-12-20T17:01:09+00:00"
+    "publisher": "The Punch",
+    "url": "https://punchng.com/g20-diplomacy-moving-nigeria-from-the-periphery-to-the-centre/",
+    "date": "2026-12-20T11:38:00+00:00"
    },
    {
     "title": "Florida’s economy, global diplomacy, and protests at the G20 Summit",
@@ -4744,6 +4744,12 @@
     "date": "2026-12-11T01:49:01+00:00"
    },
    {
+    "title": "Trust at its lowest point since WW2, but global economy stays resilient, WEF official tells Euronews",
+    "publisher": "Euronews on MSN",
+    "url": "https://www.msn.com/en-us/money/general/trust-at-its-lowest-point-since-ww2-but-global-economy-stays-resilient-wef-official-tells-euronews/ar-AA2j7wYn",
+    "date": "2026-12-08T06:32:04+00:00"
+   },
+   {
     "title": "Beyond geopolitics: Why economic diplomacy matters for Bangladesh",
     "publisher": "The Business Standard",
     "url": "https://www.tbsnews.net/thoughts/beyond-geopolitics-why-economic-diplomacy-matters-bangladesh-1626826",
@@ -4753,26 +4759,32 @@
  },
  "technology": {
   "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=AI%20technology%20regulation",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
-    "title": "AI safety risks rise as technology outpaces safeguards, warns former DeepMind researcher",
+    "title": "Sherrill unveils AI safety framework in NJ to boost tech accountability",
+    "publisher": "NJBIZ",
+    "url": "https://njbiz.com/nj-ai-safety-framework-sherrill-frontier-ai/",
+    "date": "2026-12-21T06:54:00+00:00"
+   },
+   {
+    "title": "Mint Explainer | Why Big Tech is pushing for AI regulation, but governments aren't",
     "publisher": "Mint",
-    "url": "https://www.livemint.com/technology/ai-safety-risks-rise-as-technology-outpaces-safeguards-warns-former-deepmind-researcher-11797824752536.html",
-    "date": "2026-12-20T19:45:00+00:00"
+    "url": "https://www.livemint.com/ai/artificial-intelligence/trump-amodei-india-world-divided-ai-regulation-governments-treaty-us-eu-china-binding-rules-11797853021958.html",
+    "date": "2026-12-21T04:43:00+00:00"
    },
    {
-    "title": "Calls To Rein In AI Are Growing Among Cultural And Political Figures. Timothée Chalamet Is The Latest To Weigh In.",
-    "publisher": "International Business Times on MSN",
-    "url": "https://www.msn.com/en-us/news/other/calls-to-rein-in-ai-are-growing-among-cultural-and-political-figures-timoth%C3%A9e-chalamet-is-the-latest-to-weigh-in/ar-AA2jZL59",
-    "date": "2026-12-20T10:45:55+00:00"
+    "title": "VIEWPOINT: To Contain AI Agents, Look To Biotechnology World",
+    "publisher": "National Defense Magazine",
+    "url": "https://www.nationaldefensemagazine.org/articles/2026/12/21/viewpoint-to-contain-ai-agents-look-to-biotechnology-world",
+    "date": "2026-12-20T16:00:00+00:00"
    },
    {
-    "title": "We’re finally seeing a desire for national AI regulation",
-    "publisher": "The Wall Street Journal on MSN",
-    "url": "https://www.msn.com/en-us/technology/artificial-intelligence/we-re-finally-seeing-a-desire-for-national-ai-regulation/ar-AA2jVMxk",
-    "date": "2026-12-19T07:00:00+00:00"
+    "title": "AI moving fast, needs measured regulation, not innovation-stifling heavy-handed rules: Zscaler CEO",
+    "publisher": "Press Trust of India on MSN",
+    "url": "https://www.msn.com/en-in/news/other/ai-moving-fast-needs-measured-regulation-not-innovation-stifling-heavy-handed-rules-zscaler-ceo/ar-AA2jYrqp",
+    "date": "2026-12-20T05:40:44+00:00"
    },
    {
     "title": "Kevin McCarthy warns AI regulation could cost America the technology race with China",
@@ -4785,31 +4797,19 @@
     "publisher": "APG of Wisconsin",
     "url": "https://www.apg-wi.com/rice_lake_chronotype/news/the-push-is-on-for-ai-regulations-and-oversight-who-will-it-protect-and-who/article_911a80d6-945a-5718-b225-af0c12b91f5e.html",
     "date": "2026-12-19T05:20:00+00:00"
-   },
-   {
-    "title": "Hakeem Jeffries unveils 10-point 'AI Bill of Rights' to keep technology under human control",
-    "publisher": "MEAWW News",
-    "url": "https://news.meaww.com/hakeem-jeffries-unveils-10-point-ai-bill-of-rights-to-keep-technology-under-human-control",
-    "date": "2026-12-16T21:51:00+00:00"
    }
   ]
  },
  "economy": {
   "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=US%20economy",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
-    "title": "US Economy",
-    "publisher": "CNBC",
-    "url": "https://www.cnbc.com/us-economy/",
-    "date": "2026-12-18T08:37:00+00:00"
-   },
-   {
-    "title": "Population decline is on the horizon. What it means for the US economy",
-    "publisher": "Barron's on MSN",
-    "url": "https://www.msn.com/en-us/news/other/population-decline-is-on-the-horizon-what-it-means-for-the-us-economy/ar-AA2jR2eH",
-    "date": "2026-12-18T03:30:00+00:00"
+    "title": "US, EU, Canada trade deals to open access to USD 60 trillion market: Goyal",
+    "publisher": "Press Trust of India on MSN",
+    "url": "https://www.msn.com/en-in/money/economy/us-eu-canada-trade-deals-to-open-access-to-usd-60-trillion-market-goyal/ar-AA2k27ej",
+    "date": "2026-12-21T07:54:25+00:00"
    },
    {
     "title": "Azerbaijan deepens US economic ties and backs 'stability belt' at Miami G20",
@@ -4818,10 +4818,10 @@
     "date": "2026-12-17T03:08:38+00:00"
    },
    {
-    "title": "The Latest: Trump Administration Begins Tracking How AI Is Transforming the US Economy",
-    "publisher": "U.S. News & World Report",
-    "url": "https://www.usnews.com/news/politics/articles/2026-12-16/the-latest-trump-gives-xi-vip-treatment-at-g20-with-little-substance-showing-from-their-meetings",
-    "date": "2026-12-16T00:44:00+00:00"
+    "title": "Dollar Supported by Better-Than-Expected US Economic News",
+    "publisher": "Yahoo Finance",
+    "url": "https://finance.yahoo.com/markets/currencies/articles/dollar-supported-better-expected-us-154112308.html",
+    "date": "2026-12-15T07:41:00+00:00"
    },
    {
     "title": "US economy faces ‘a new kind of fragility’ as cyber risks grow, Fed official warns",
@@ -4834,49 +4834,49 @@
     "publisher": "The New York Times",
     "url": "https://www.nytimes.com/2026/12/14/business/g20-economy-tariffs-us-china.html",
     "date": "2026-12-14T02:03:00+00:00"
+   },
+   {
+    "title": "The AI boom is crushing the US economy",
+    "publisher": "Insider",
+    "url": "https://www.businessinsider.com/ai-boom-crushing-us-economy-money-jobs-2026-12",
+    "date": "2026-12-14T01:27:00+00:00"
    }
   ]
  },
  "defense": {
   "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=US%20defense%20budget",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
-    "title": "US defense spending bill stalls in Senate, leaving it for Democratic-controlled Congress",
-    "publisher": "Reuters on MSN",
-    "url": "https://www.msn.com/en-us/news/other/us-defense-spending-bill-stalls-in-senate-leaving-it-for-democratic-controlled-congress/ar-AA2k1fv8",
-    "date": "2026-12-20T18:19:46+00:00"
+    "title": "The war in Iran derails $1.15 trillion US defense bill. Congress' 65-year streak is now in jeopardy.",
+    "publisher": "International Business Times on MSN",
+    "url": "https://www.msn.com/en-us/news/other/the-war-in-iran-derails-1-15-trillion-us-defense-bill-congress-65-year-streak-is-now-in-jeopardy/ar-AA2k3dvC",
+    "date": "2026-12-21T07:19:46+00:00"
    },
    {
-    "title": "US Senate blocks defense policy bill; approves FISA renewal",
+    "title": "US defense spending bill stalls in Senate, leaving it for Democratic-controlled Congress",
     "publisher": "Reuters on MSN",
-    "url": "https://www.msn.com/en-us/news/other/us-senate-blocks-defense-policy-bill-approves-fisa-renewal/ar-AA2jYkMB",
-    "date": "2026-12-20T01:17:02+00:00"
+    "url": "https://www.msn.com/en-us/news/other/us-defense-spending-bill-stalls-in-senate-leaving-it-for-democratic-controlled-congress/ar-AA2k3daY",
+    "date": "2026-12-21T06:45:09+00:00"
    },
    {
     "title": "China May Now Outspend US on Military Equipment, New Study Estimates",
     "publisher": "Military.com",
     "url": "https://www.military.com/china-may-now-outspend-us-on-military-equipment-new-study-estimates",
     "date": "2026-12-17T09:09:00+00:00"
-   },
-   {
-    "title": "Canada defends military spending as US moves to bar it from war games",
-    "publisher": "Newsweek on MSN",
-    "url": "https://www.msn.com/en-us/news/other/canada-defends-military-spending-as-us-moves-to-bar-it-from-war-games/ar-AA2j6UrF",
-    "date": "2026-12-08T10:11:00+00:00"
    }
   ]
  },
  "alliances": {
   "source": "https://rblvnt-news.nvk8bvbqk5.chatgpt.site/api/news?q=NATO%20defense%20spending",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
     "title": "Neither at war nor at peace, NATO weighs security needs on its eastern flank as new challenges loom",
-    "publisher": "The Dallas Morning News",
-    "url": "https://www.dallasnews.com/news/world/article/neither-at-war-nor-at-peace-nato-weighs-security-22590071.php",
+    "publisher": "Houston Chronicle",
+    "url": "https://www.houstonchronicle.com/news/world/article/neither-at-war-nor-at-peace-nato-weighs-security-22590071.php",
     "date": "2026-12-20T04:31:00+00:00"
    },
    {
@@ -4894,26 +4894,26 @@
    {
     "title": "Trump demanded higher defense spending from NATO allies - America accounted for 64% of their combined military expenditure in 2024",
     "publisher": "FORGOTTEN HISTORY on MSN",
-    "url": "https://www.msn.com/en-au/news/other/trump-demanded-higher-defense-spending-from-nato-allies-america-accounted-for-64-of-their-combined-military-expenditure-in-2024/vi-AA2jAxwc",
+    "url": "https://www.msn.com/en-nz/news/other/trump-demanded-higher-defense-spending-from-nato-allies-america-accounted-for-64-of-their-combined-military-expenditure-in-2024/vi-AA2jAxwc",
     "date": "2026-12-15T02:21:37+00:00"
-   },
-   {
-    "title": "Britain in talks with Nato over what counts as defence spending as 2035 target looms",
-    "publisher": "LBC",
-    "url": "https://www.lbc.co.uk/article/john-heasley-nato-britain-defence-spending-broaden-5HjdpMp_2/",
-    "date": "2026-12-13T12:03:00+00:00"
    },
    {
     "title": "John Healey begs NATO to redefine defence spending as Chancellor scrambles to reach target",
     "publisher": "GB News on MSN",
     "url": "https://www.msn.com/en-gb/money/general/john-healey-begs-nato-to-redefine-defence-spending-as-chancellor-scrambles-to-reach-target/ar-AA2jt4z5",
     "date": "2026-12-13T12:01:19+00:00"
+   },
+   {
+    "title": "Healey indicates UK may seek to redefine defence spending to meet Nato target",
+    "publisher": "The Guardian",
+    "url": "https://www.theguardian.com/politics/2026/dec/13/healey-indicates-uk-may-seek-to-redefine-defence-spending-to-meet-nato-target",
+    "date": "2026-12-13T04:20:00+00:00"
    }
   ]
  },
  "fomc": {
   "source": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
-  "checked": "2026-12-21T06:21:37+00:00",
+  "checked": "2026-12-21T16:16:23+00:00",
   "failed": false,
   "items": [
    {
@@ -5523,7 +5523,7 @@
  "reports1067983": {
   "source": "https://stockanalysis.com/stocks/brk.b/filings/",
   "failed": true,
-  "attempted": "2026-12-21T06:21:37+00:00",
+  "attempted": "2026-12-21T16:16:23+00:00",
   "ticker": "BRK.B",
   "name": "Berkshire Hathaway"
  },
