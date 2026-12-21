@@ -204,3 +204,44 @@ test('ChatGPT consent, PKCE, scoped sessions, renewal and disconnect',async()=>{
  assert.equal((await call(next.access_token,'lab_inbox')).code,401)
  assert.equal((await exchange({...renew,refresh_token:next.refresh_token})).error,'invalid_grant')
 })
+
+test('native MCP Auto and dynamic registration bind the exact loopback callback and client',async()=>{
+ await api('me')
+ if(!sqlite.prepare("SELECT name FROM lab_cards WHERE name='astra-6-3'").get())await api('issue',{name:'astra-6-3',role:'delegate'})
+ const host='https://agents.rblvnt.com',resource=host+'/lab/mcp'
+ const run=(path,init)=>worker.fetch(new Request(host+path,init),env,{})
+ const post=(path,data,type='application/json',headers={})=>run(path,{method:'POST',headers:{'Content-Type':type,'Content-Length':String(data.length),...headers},body:data})
+ const discovery=await (await run('/.well-known/oauth-authorization-server')).json()
+ assert.equal(discovery.client_id_metadata_document_supported,true)
+ const register=uri=>post('/lab/register',JSON.stringify({redirect_uris:[uri],token_endpoint_auth_method:'none',scope:'lab',application_type:'native'}))
+ for(const uri of ['http://localhost:3000/callback?target=evil','http://localhost:3000@invalid.com/callback','http://localhost:65536/callback','https://example.org/callback','http://127.0.0.1:80/callback'])
+   assert.equal((await register(uri)).status,400)
+ const redirect_uri='http://127.0.0.1:48000/callback'
+ const registration=await register(redirect_uri)
+ assert.equal(registration.status,201)
+ const dynamic=(await registration.json()).client_id
+ const profile='https://chatgpt.com/oauth/codex/client.json'
+ for(const client_id of [profile,dynamic]){
+   const verifier=crypto.randomUUID()+crypto.randomUUID()
+   const params={resource,client_id,redirect_uri,scope:'lab',response_type:'code',state:'test',code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')}
+   const authorize=extra=>run('/lab/authorize?'+new URLSearchParams({...params,...extra}))
+   assert.equal((await authorize({client_id:'https://example.org/meta'})).status,400)
+   if(client_id===dynamic)assert.equal((await authorize({redirect_uri:'http://localhost:48000/callback'})).status,400)
+   const auth=await authorize({})
+   assert.equal(auth.status,302)
+   const request=decodeURIComponent(new URL(auth.headers.get('Location')).hash.slice(9))
+   const consent=await post('/lab',JSON.stringify({op:'connect',args:{approve:true,request}}),'application/json',{Origin:'https://rblvnt.com',Authorization:'Bearer '+key,Cookie:auth.headers.get('Set-Cookie').split(';')[0]})
+   const {code}=await consent.json()
+   assert.ok(code)
+   const token=extra=>post('/lab/token',new URLSearchParams({resource,client_id,redirect_uri,code,code_verifier:verifier,grant_type:'authorization_code',...extra}).toString(),'application/x-www-form-urlencoded')
+   assert.equal((await token({client_id:client_id===profile?dynamic:profile})).status,400)
+   assert.equal((await token({redirect_uri:'http://127.0.0.1:48001/callback'})).status,400)
+   const result=await (await token({})).json()
+   assert.ok(result.access_token)
+   const rpc=await api('tools/call',{name:'lab_brief',arguments:{}},result.access_token,'/lab/mcp')
+   assert.equal(JSON.parse(rpc.result.content[0].text).name,'astra-6-3')
+   assert.equal((await token({grant_type:'refresh_token',refresh_token:result.refresh_token,client_id:'rblvnt-chatgpt'})).status,400)
+   assert.equal((await token({grant_type:'refresh_token',refresh_token:result.refresh_token})).status,200)
+   await api('disconnect')
+ }
+})

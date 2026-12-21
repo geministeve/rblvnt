@@ -1099,7 +1099,7 @@ async fetch(req,env,ctx){
 
 async function routeRequest(req,env,ctx){
   const path=new URL(req.url).pathname
-  if([labMetadata,'/.well-known/oauth-protected-resource','/.well-known/oauth-authorization-server','/lab/authorize','/lab/token'].includes(path))return labOAuth(req,env,path)
+  if([labMetadata,'/.well-known/oauth-protected-resource','/.well-known/oauth-authorization-server','/lab/authorize','/lab/register','/lab/token'].includes(path))return labOAuth(req,env,path)
   if(path==='/lab'||path==='/lab/mcp')return labRoute(req,env,path)
   if(path==='/glitch.json' && req.method==='GET'){
     try{return Response.json(await glitchStatus(env),{headers:publicHeaders})}
@@ -1565,8 +1565,22 @@ async function pkce(verifier){
  const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier)))
  return btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
 }
-function validAuthorization(a){
- return a.client_id===labClient&&a.redirect_uri===labCallback&&a.resource===labResource&&
+// Pin the native client profile. Do not fetch arbitrary client-supplied URLs.
+const codexProfile='https://chatgpt.com/oauth/codex/client.json'
+function localCallback(uri){
+ const m=typeof uri==='string'&&/^http:\/\/(127\.0\.0\.1|localhost):([1-9]\d{0,4})\/callback(?:\/[A-Za-z0-9_-]{1,128})?$/.exec(uri)
+ return !!m&&Number(m[2])>=1024&&Number(m[2])<=65535
+}
+async function clientMatches(id,uri){
+ if(id===labClient)return uri===labCallback
+ if(!localCallback(uri))return false
+ if(id===codexProfile)return uri.endsWith('/callback')
+ return id==='native-'+await labHash(uri)
+}
+const grantBinding=(code,a)=>labHash(JSON.stringify([code,a.client_id,a.redirect_uri]))
+const renewalBinding=(token,id)=>id===labClient?labHash(token):labHash(JSON.stringify([token,id]))
+async function validAuthorization(a){
+ return await clientMatches(a.client_id,a.redirect_uri)&&a.resource===labResource&&
    a.response_type==='code'&&a.code_challenge_method==='S256'&&/^[A-Za-z0-9_-]{43}$/.test(a.code_challenge||'')&&
    (!a.scope||a.scope==='lab')&&typeof a.state==='string'&&a.state.length>0&&a.state.length<=2048
 }
@@ -1581,10 +1595,10 @@ async function labConsent(db,user,op,args,req){
  labCheck(typeof raw==='string'&&raw.length<=5000&&args.approve===true)
  const a=Object.fromEntries(new URLSearchParams(raw))
  const cookie=/(?:^|; *)__Host-labflow=([a-f0-9]{64})(?:;|$)/.exec(req.headers.get('Cookie')||'')
- labCheck(validAuthorization(a)&&cookie&&cookie[1]===await labHash(raw),'Restart the connection from ChatGPT',403)
+ labCheck(await validAuthorization(a)&&cookie&&cookie[1]===await labHash(raw),'Restart the connection from ChatGPT',403)
  labCheck(await db.prepare("SELECT name FROM lab_cards WHERE name=? AND role='delegate' AND digest IS NOT NULL").bind(labActor).first(),'Astra delegate unavailable',403)
  const code=grantRandom()
- await db.batch([db.prepare('DELETE FROM lab_oauth_pending'),db.prepare('INSERT INTO lab_oauth_pending(hash,challenge,expires) VALUES(?,?,?)').bind(await labHash(code),a.code_challenge,oauthNow()+120)])
+ await db.batch([db.prepare('DELETE FROM lab_oauth_pending'),db.prepare('INSERT INTO lab_oauth_pending(hash,challenge,expires) VALUES(?,?,?)').bind(await grantBinding(code,a),a.code_challenge,oauthNow()+120)])
  return {code}
 }
 async function labOAuth(req,env,path){
@@ -1597,29 +1611,43 @@ async function labOAuth(req,env,path){
    headers['Access-Control-Allow-Origin']='*'
    if(path.includes('oauth-protected-resource'))return json({resource:labResource,authorization_servers:[labIssuer],scopes_supported:['lab'],bearer_methods_supported:['header']})
    return json({issuer:labIssuer,authorization_endpoint:labIssuer+'/lab/authorize',token_endpoint:labIssuer+'/lab/token',
+     client_id_metadata_document_supported:true,registration_endpoint:labIssuer+'/lab/register',
      authorization_response_iss_parameter_supported:true,scopes_supported:['lab'],response_types_supported:['code'],
      grant_types_supported:['authorization_code','refresh_token'],token_endpoint_auth_methods_supported:['none'],code_challenge_methods_supported:['S256']})
  }
  if(req.method==='GET'&&path==='/lab/authorize'){
    const raw=url.search.slice(1)
-   if(raw.length>5000||!validAuthorization(Object.fromEntries(url.searchParams)))return fail()
+   if(raw.length>5000||!await validAuthorization(Object.fromEntries(url.searchParams)))return fail()
    headers['Set-Cookie']='__Host-labflow='+await labHash(raw)+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600'
-   headers.Location='https://rblvnt.com/lab/?v=137#connect='+encodeURIComponent(raw)
+   headers.Location='https://rblvnt.com/lab/?v=138#connect='+encodeURIComponent(raw)
    return new Response(null,{status:302,headers})
+ }
+ // Public loopback clients have no secret. Bind each registration to one
+ // exact callback without allocating persistent records for anonymous calls.
+ if(path==='/lab/register'&&req.method==='POST'){
+   const size=Number(req.headers.get('Content-Length'))
+   if(!size||size>8192||!req.headers.get('Content-Type')?.startsWith('application/json'))return fail()
+   const info=await req.json().catch(()=>null)
+   const uris=info?.redirect_uris
+   if(!Array.isArray(uris)||uris.length!==1||!localCallback(uris[0]))return fail('invalid_redirect_uri')
+   if(info.token_endpoint_auth_method!=='none'||(info.scope&&info.scope!=='lab')||
+      (info.application_type&&info.application_type!=='native'))return fail('invalid_client_metadata')
+   return json({client_id:'native-'+await labHash(uris[0]),redirect_uris:uris,application_type:'native',scope:'lab',
+     token_endpoint_auth_method:'none',grant_types:['authorization_code','refresh_token'],response_types:['code']},201)
  }
  if(path!=='/lab/token'||req.method!=='POST'||!req.headers.get('Content-Type')?.startsWith('application/x-www-form-urlencoded'))return fail()
  const size=Number(req.headers.get('Content-Length'))
  if(!size||size>8192)return fail()
  const a=Object.fromEntries(new URLSearchParams(await req.text()))
- if(a.client_id!==labClient||a.resource!==labResource||(a.scope&&a.scope!=='lab'))return fail()
+ if(!a.client_id||a.resource!==labResource||(a.scope&&a.scope!=='lab'))return fail()
  const db=env.OBS,now=oauthNow(),access='la_'+grantRandom(),refresh='lr_'+grantRandom()
  if(!db||!/^[a-f0-9]{64}$/.test(env.LAB_OWNER_SHA))return fail('invalid_grant')
- const accessHash=await labHash(access),refreshHash=await labHash(refresh)
+ const accessHash=await labHash(access),refreshHash=await renewalBinding(refresh,a.client_id)
  try{
    const active="EXISTS (SELECT 1 FROM lab_cards WHERE name=? AND role='delegate' AND digest IS NOT NULL)"
    if(a.grant_type==='authorization_code'){
-     if(a.redirect_uri!==labCallback||!a.code||!/^[a-zA-Z0-9._~-]{43,128}$/.test(a.code_verifier||''))return fail('invalid_grant')
-     const codeHash=await labHash(a.code),challenge=await pkce(a.code_verifier)
+     if(!await clientMatches(a.client_id,a.redirect_uri)||!a.code||!/^[a-zA-Z0-9._~-]{43,128}$/.test(a.code_verifier||''))return fail('invalid_grant')
+     const codeHash=await grantBinding(a.code,a),challenge=await pkce(a.code_verifier)
      const [issued]=await db.batch([
        db.prepare('INSERT OR REPLACE INTO lab_oauth_session(actor,access_hash,refresh_hash,expires,until_ts) SELECT ?,?,?,?,? FROM lab_oauth_pending WHERE hash=? AND challenge=? AND expires>? AND '+active)
          .bind(labActor,accessHash,refreshHash,now+3600,now+30*86400,codeHash,challenge,now,labActor),
@@ -1628,7 +1656,7 @@ async function labOAuth(req,env,path){
      if(!issued.meta.changes)return fail('invalid_grant')
    }else if(a.grant_type==='refresh_token'&&a.refresh_token){
      const row=await db.prepare('UPDATE lab_oauth_session SET access_hash=?,refresh_hash=?,expires=? WHERE actor=? AND refresh_hash=? AND until_ts>? AND '+active+' RETURNING actor')
-       .bind(accessHash,refreshHash,now+3600,labActor,await labHash(a.refresh_token),now,labActor).first()
+       .bind(accessHash,refreshHash,now+3600,labActor,await renewalBinding(a.refresh_token,a.client_id),now,labActor).first()
      if(!row)return fail('invalid_grant')
    }else return fail('unsupported_grant_type')
    return json({access_token:access,refresh_token:refresh,expires_in:3600,token_type:'Bearer',scope:'lab'})
