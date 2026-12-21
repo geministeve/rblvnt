@@ -59,6 +59,7 @@ async function login(resume){
  show('gate',false);show('desk');show('lock');show('people',me.role==='owner')
  show('delegate',me.role==='delegate');show('new',writer);show('import',writer)
  for(const k of [...me.types,'status'])filters.elements.kind.add(new Option(k,k))
+ if(me)showPairControls()
  await view('all')
 }
 $('login').onsubmit=safe(()=>login(false))
@@ -291,4 +292,47 @@ $('dispatch').onsubmit=safe(async()=>{
  if($('bodyText').value.trim()===args.body)$('bodyText').value=''
  $('scope').value='team';$('mailTicket').value=args.ticket||''
  await refreshMail()
+})
+
+// Never forward a credential or a caller-supplied redirect URL to ChatGPT.
+const pairing=location.hash.startsWith('#connect=')&&window.self===window.top
+const pairRequest=pairing?new URLSearchParams(location.hash.slice(1)).get('connect'):''
+const pairParams=new URLSearchParams(pairRequest)
+const callback='https://chatgpt.com/connector_platform_oauth_redirect'
+const issuer='https://agents.rblvnt.com'
+if(pairing){
+ history.replaceState(null,'',location.pathname+location.search)
+ show('pair')
+ $('pair').scrollIntoView()
+}
+function showPairControls(){
+ const allowed=window.self===window.top&&(me.role==='owner'||(me.role==='delegate'&&me.name==='astra-6-3'))
+ show('managePair',allowed)
+ if(!pairing)return
+ const ok=allowed&&pairParams.get('redirect_uri')===callback&&pairParams.get('client_id')==='rblvnt-chatgpt'
+ $('pairStatus').textContent=ok?'Signed in as '+me.name+'. Review access before continuing.':'This request requires the owner or Astra and a valid ChatGPT connection.'
+ show('approvePair',ok)
+ $('pair').scrollIntoView()
+}
+function returnToChat(result){
+ const url=new URL(callback)
+ url.search=new URLSearchParams({...result,iss:issuer,state:pairParams.get('state')||''})
+ location.replace(url.href)
+}
+$('denyPair').onclick=()=>returnToChat({error:'access_denied'})
+$('approvePair').onclick=safe(async()=>{
+ if(!pairing||window.self!==window.top)return
+ try{
+   const {code}=await call('connect',{request:pairRequest,approve:true})
+   if(!code)throw Error('Restart the connection from ChatGPT.')
+   show('approvePair',false)
+   returnToChat({code})
+ }catch(e){$('pairStatus').textContent=e.message}
+})
+$('disconnectPair').onclick=safe(async()=>{
+ if(confirm('Disconnect Astra’s ChatGPT plugin and cancel pending approvals?')){
+   await call('disconnect')
+   $('msg').textContent='ChatGPT disconnected.'
+   $('msg').scrollIntoView()
+ }
 })
