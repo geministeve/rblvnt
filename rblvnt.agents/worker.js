@@ -1235,6 +1235,7 @@ async function labRun(env,user,op,a){
   const db=env.OBS
   const {name,role}=user,owner=role==='owner'
   labCheck(a&&typeof a==='object'&&!Array.isArray(a))
+  if(channelSpec.some(row=>row[0]===op))return channel(db,user,op,a)
   if(op==='me'){
     const r=await db.prepare('SELECT max(id) AS last FROM lab_log').all()
     return {...user,types:labTypes,storageBytes:r.meta?.size_after??null}
@@ -1355,7 +1356,7 @@ async function labRoute(req,env,path){
     if(b.method?.startsWith('notifications/'))return new Response(null,{status:202,headers})
     if(b.method==='ping')return rpc({})
     const available=user.role==='reader'?2:user.role==='commenter'?3:4
-    const tools=labTools.slice(0,available)
+    const tools=labTools.slice(0,available).concat(channelTools(user.role))
     if(b.method==='tools/list')return rpc({tools})
     if(b.method==='tools/call'&&tools.some(t=>t.name===b.params?.name)){
       try{
@@ -1455,4 +1456,80 @@ async function labCapabilities(env,a){
     return terms.every(t=>text.includes(t))
   })
   return {asOf:new Date(now).toISOString(),scope:'Inventory only. Availability does not grant access. Check lab_search for updates and new integration notes.',total:matches.length,next:offset+limit<matches.length?offset+limit:null,items:matches.slice(offset,offset+limit)}
+}
+
+// Authenticated team channel. Addressing controls inbox delivery, not secrecy.
+const channelDDL=[
+ "CREATE TABLE IF NOT EXISTS lab_mail(id INTEGER PRIMARY KEY AUTOINCREMENT,ts TEXT DEFAULT CURRENT_TIMESTAMP,sender TEXT NOT NULL,recipient TEXT NOT NULL,ticket INTEGER,body TEXT NOT NULL,nonce TEXT NOT NULL,UNIQUE(sender,nonce))",
+ "CREATE INDEX IF NOT EXISTS mail_thread ON lab_mail(ticket,id)",
+ "CREATE INDEX IF NOT EXISTS mail_target ON lab_mail(recipient,id)",
+ "CREATE INDEX IF NOT EXISTS mail_time ON lab_mail(ts)",
+ "CREATE TABLE IF NOT EXISTS lab_seen(member TEXT,message INTEGER,PRIMARY KEY(member,message))"
+]
+const channelSpec=[
+ ['brief','Identity, compact current work, recent events and unread handoffs. Check on session start.','',[]],
+ ['inbox','Unread addressed and team messages. Set mode=team for shared history, or filter by ticket. All contributors can read the team log.','mode ticket before limit',[]],
+ ['team','Active contributor roles and claims. No presence tracking.','',[]],
+ ['send','Shared team message. Address a contributor or * for all. Use a unique requestId and optional ticket.','to body ticket requestId',['to','body','requestId']],
+ ['ack','Acknowledge an addressed or team message for yourself only.','id',['id']]
+]
+function channelTools(role){
+ return channelSpec.slice(0,role==='reader'?3:5).map(([op,description,fields,required])=>({
+   name:'lab_'+op,description,inputSchema:{type:'object',additionalProperties:false,required,
+   properties:Object.fromEntries(fields.split(' ').filter(Boolean).map(k=>[k,{type:['ticket','id','before','limit'].includes(k)?'integer':'string'}]))}
+ }))
+}
+async function channel(db,user,op,a){
+ const {name,role}=user
+ const spec=channelSpec.find(row=>row[0]===op)
+ labCheck(Object.keys(a).every(k=>spec[2].split(' ').includes(k)))
+ const positive=n=>Number.isSafeInteger(n)&&n>0
+ for(const k of ['ticket','id','before','limit'])if(k in a)labCheck(positive(a[k]))
+ if(op==='team'){
+   const members=(await db.prepare('SELECT name,role FROM lab_cards WHERE digest IS NOT NULL ORDER BY name').all()).results
+   const claims=(await db.prepare("SELECT root,holder FROM lab_current WHERE state='claimed' ORDER BY root").all()).results
+   return {members:[{name:'owner',role:'owner'},...members],claims}
+ }
+ if(op==='brief'){
+   const compact=async opts=>{
+     const {items,before}=await labFind(db,opts)
+     return {before,items:items.map(({id,title,kind,parent,actor,current,holder,latest})=>({id,title,kind,parent,actor,current,holder,latest}))}
+   }
+   return {name,role,open:await compact({state:'open',limit:20}),claimed:await compact({state:'claimed',limit:10}),recent:await compact({limit:5}),inbox:await channel(db,user,'inbox',{limit:3})}
+ }
+ if(op!=='inbox')labCheck(role!=='reader','Read only',403)
+ // Existing installations can upgrade without requiring the owner to sign in.
+ if(!await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='lab_seen'").first())
+   await db.batch(channelDDL.map(sql=>db.prepare(sql)))
+ if(op==='inbox'){
+   labCheck(['team','unread'].includes(a.mode??'unread'))
+   const limit=a.limit??10
+   labCheck(limit<=25)
+   const where=['1=1'],params=[name]
+   if(a.mode!=='team'){
+     where.push("m.recipient IN (?, '*') AND m.sender<>? AND s.message IS NULL")
+     params.push(name,name)
+   }
+   if(a.ticket){where.push('m.ticket=?');params.push(a.ticket)}
+   if(a.before){where.push('m.id<?');params.push(a.before)}
+   const sql="SELECT m.id,m.ts,m.sender,m.recipient,m.ticket,m.body,s.message IS NOT NULL AS seen FROM lab_mail m LEFT JOIN lab_seen s ON s.member=? AND s.message=m.id WHERE "+where.join(' AND ')+' ORDER BY m.id DESC LIMIT ?'
+   const {results}=await db.prepare(sql).bind(...params,limit+1).all()
+   return {items:results.slice(0,limit),before:results.length>limit?results[limit-1].id:null}
+ }
+ if(op==='ack'){
+   labCheck(positive(a.id))
+   labCheck(await db.prepare("SELECT id FROM lab_mail WHERE id=? AND recipient IN (?, '*') AND sender<>?").bind(a.id,name,name).first(),'Not in your inbox',404)
+   await db.prepare('INSERT OR IGNORE INTO lab_seen(member,message) VALUES(?,?)').bind(name,a.id).run()
+   return {acknowledged:a.id}
+ }
+ const to=labString(a.to,40,true),body=labString(a.body,600,true),nonce=labString(a.requestId,100,true)
+ labCheck(to==='*'||to==='owner'||await db.prepare('SELECT name FROM lab_cards WHERE name=? AND digest IS NOT NULL').bind(to).first(),'Unknown recipient')
+ if(a.ticket)labCheck(await db.prepare('SELECT root FROM lab_current WHERE root=?').bind(a.ticket).first(),'Unknown ticket')
+ await labBudget(db)
+ const row=await db.prepare("INSERT OR IGNORE INTO lab_mail(sender,recipient,ticket,body,nonce) SELECT ?,?,?,?,? WHERE (SELECT count(*) FROM lab_mail WHERE ts>=date('now'))<200 RETURNING id").bind(name,to,a.ticket??null,body,nonce).first()
+ if(row)return {id:row.id,sender:name}
+ const old=await db.prepare('SELECT id,recipient,ticket,body FROM lab_mail WHERE sender=? AND nonce=?').bind(name,nonce).first()
+ labCheck(old,'Daily message limit reached',429)
+ labCheck(old.recipient===to&&old.ticket===(a.ticket??null)&&old.body===body,'Reused requestId',409)
+ return {id:old.id,sender:name}
 }
