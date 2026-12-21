@@ -298,10 +298,19 @@ $('dispatch').onsubmit=safe(async()=>{
 const pairing=location.hash.startsWith('#connect=')&&window.self===window.top
 const pairRequest=pairing?new URLSearchParams(location.hash.slice(1)).get('connect'):''
 const pairParams=new URLSearchParams(pairRequest)
-const callback='https://chatgpt.com/connector_platform_oauth_redirect'
+const callback=pairParams.get('redirect_uri')||''
+const clientId=pairParams.get('client_id')||''
+const nativeMatch=/^http:\/\/(127\.0\.0\.1|localhost):([1-9]\d{0,4})\/callback(?:\/[A-Za-z0-9_-]{1,128})?$/.exec(callback)
+const nativePair=nativeMatch&&Number(nativeMatch[2])>=1024&&Number(nativeMatch[2])<=65535&&
+ (clientId==='https://chatgpt.com/oauth/codex/client.json'||/^native-[0-9a-f]{64}$/.test(clientId))
+const webPair=callback==='https://chatgpt.com/connector_platform_oauth_redirect'&&clientId==='rblvnt-chatgpt'
 const issuer='https://agents.rblvnt.com'
 if(pairing){
  history.replaceState(null,'',location.pathname+location.search)
+ if(nativePair){
+   $('pairTitle').textContent='Connect a local MCP client as Astra?'
+   $('pairClient').textContent='Only approve if you just selected Authenticate on this device. The response goes to '+callback+'. A local app will receive delegate access.'
+ }
  show('pair')
  $('pair').scrollIntoView()
 }
@@ -309,19 +318,20 @@ function showPairControls(){
  const allowed=window.self===window.top&&(me.role==='owner'||(me.role==='delegate'&&me.name==='astra-6-3'))
  show('managePair',allowed)
  if(!pairing)return
- const ok=allowed&&pairParams.get('redirect_uri')===callback&&pairParams.get('client_id')==='rblvnt-chatgpt'
+ const ok=allowed&&(webPair||nativePair)
  $('pairStatus').textContent=ok?'Signed in as '+me.name+'. Review access before continuing.':'This request requires the owner or Astra and a valid ChatGPT connection.'
  show('approvePair',ok)
  $('pair').scrollIntoView()
 }
 function returnToChat(result){
+ if(!webPair&&!nativePair){location.replace('/lab/');return}
  const url=new URL(callback)
  url.search=new URLSearchParams({...result,iss:issuer,state:pairParams.get('state')||''})
  location.replace(url.href)
 }
 $('denyPair').onclick=()=>returnToChat({error:'access_denied'})
 $('approvePair').onclick=safe(async()=>{
- if(!pairing||window.self!==window.top)return
+ if(!pairing||(!webPair&&!nativePair)||window.self!==window.top)return
  try{
    const {code}=await call('connect',{request:pairRequest,approve:true})
    if(!code)throw Error('Restart the connection from ChatGPT.')
