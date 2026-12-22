@@ -295,3 +295,16 @@ test('pre-upgrade OAuth access is neutral and remains revocable',async()=>{
  await api('revoke',{name:'astra-6-3'})
  assert.equal((await brief()).code,401)
 })
+test('Lab API and OAuth endpoints reject plain-HTTP requests with 403',async()=>{
+ for(const [path,method,body] of [
+  ['/lab','POST',JSON.stringify({op:'brief'})],
+  ['/lab/mcp','POST',JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})],
+  ['/lab/authorize','GET',undefined],
+  ['/lab/token','POST','grant_type=authorization_code']
+ ]){
+  const headers=body?{'Content-Type':path==='/lab/token'?'application/x-www-form-urlencoded':'application/json'}:{}
+  const r=await worker.fetch(new Request('http://agents.rblvnt.com'+path,{method,headers,body}),env,{})
+  assert.equal(r.status,403)
+  assert.deepEqual(await r.json(),{error:'HTTPS required'})
+ }
+})
