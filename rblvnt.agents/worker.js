@@ -1,13 +1,14 @@
 export const identity = Object.freeze({ name: 'rblvnt.agents', version: '1.3.4' })
 const secHeaders = Object.freeze({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Strict-Transport-Security': 'max-age=31536000' })
 
-export function handle(path, method, log = console.log) {
+export function handle(path, method, log = console.log, gitSha = '') {
   const { name, version } = identity
   const id = crypto.randomUUID()
   const health = path === '/healthz'
   const allowed = ['GET', 'HEAD'].includes(method)
   const status = !health ? 404 : !allowed ? 405 : 200
-  const payload = status === 200 ? { service: name, version, status: 'ok' }
+  const sha = typeof gitSha === 'string' ? gitSha.trim() : ''
+  const payload = status === 200 ? { service: name, version, status: 'ok', ...(sha ? { gitSha: sha } : {}) }
     : { error: health ? 'method_not_allowed' : 'not_found' }
   const body = JSON.stringify(payload)
   log(JSON.stringify({ time: new Date().toISOString(), id, status,
@@ -842,7 +843,7 @@ async function humanCard(req,db,board='feedback'){
   return Response.json({message},{status:Number(status),headers})
 }
 
-export async function serve(req,log=console.log,observe=(_kind,_client=undefined)=>{},db) {
+export async function serve(req,log=console.log,observe=(_kind,_client=undefined)=>{},db,gitSha='') {
   const route=new URL(req.url).pathname
   if(['/.well-known/ai-catalog.json','/mcp/server-card'].includes(route)){
     if(!['GET','HEAD'].includes(req.method)) return new Response(null,{status:405,headers:{Allow:'GET, HEAD'}})
@@ -885,7 +886,7 @@ export async function serve(req,log=console.log,observe=(_kind,_client=undefined
   if(path==='/' && ['GET','HEAD'].includes(req.method))
     return new Response(req.method==='HEAD'?null:JSON.stringify({service:identity.name,version:identity.version,
       transport:'Streamable HTTP',endpoint:'https://agents.rblvnt.com/mcp',tools}),{headers:{'Content-Type':'application/json'}})
-  if(path!=='/mcp') return handle(path,req.method,log)
+  if(path!=='/mcp') return handle(path,req.method,log,gitSha)
   const origin=req.headers.get('Origin')
   if(origin!==null && !['https://rblvnt.com','https://agents.rblvnt.com'].includes(origin)) return new Response(null,{status:403})
   if(req.method!=='POST') return new Response(null,{status:405,headers:{Allow:'POST'}})
@@ -1118,7 +1119,7 @@ async function routeRequest(req,env,ctx){
   }
   const started=Date.now()
   let kind,client
-  const response=await serve(req,console.log,(k,c)=>{kind=k;client=c},env?.OBS)
+  const response=await serve(req,console.log,(k,c)=>{kind=k;client=c},env?.OBS,env?.GIT_SHA)
   if(!kind || !env?.OBS) return response
   const sid=kind==='connect'?crypto.randomUUID():req.headers.get('Mcp-Session-Id')||''
   if(kind==='connect') response.headers.set('Mcp-Session-Id',sid)
