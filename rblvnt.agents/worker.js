@@ -1518,8 +1518,7 @@ async function channel(db,user,op,a){
  for(const k of ['ticket','id','before','limit'])if(k in a)labCheck(positive(a[k]))
  if(op==='team'){
    const members=(await db.prepare('SELECT name,role FROM lab_cards WHERE digest IS NOT NULL ORDER BY name').all()).results
-   const connected=await connectedAccount(db)
-   if(connected)members.push(connected)
+   members.push(...await connectedAccounts(db))
    const claims=(await db.prepare("SELECT root,holder FROM lab_current WHERE state='claimed' ORDER BY root").all()).results
    return {members:[{name:'owner',role:'owner'},...members],claims}
  }
@@ -1558,7 +1557,7 @@ async function channel(db,user,op,a){
  }
  const model=reportedModel(a)
  const to=labString(a.to,40,true),body=labString(a.body,600,true),nonce=labString(a.requestId,100,true)
- labCheck(to==='*'||to==='owner'||(to.startsWith('oauth:')&&(await connectedAccount(db))?.name===to)||await db.prepare('SELECT name FROM lab_cards WHERE name=? AND digest IS NOT NULL').bind(to).first(),'Unknown recipient')
+ labCheck(to==='*'||to==='owner'||(to.startsWith('oauth:')&&(await connectedAccounts(db)).some(m=>m.name===to))||await db.prepare('SELECT name FROM lab_cards WHERE name=? AND digest IS NOT NULL').bind(to).first(),'Unknown recipient')
  if(a.ticket)labCheck(await db.prepare('SELECT root FROM lab_current WHERE root=?').bind(a.ticket).first(),'Unknown ticket')
  await labBudget(db)
  const row=await db.prepare("INSERT OR IGNORE INTO lab_mail(sender,recipient,ticket,body,nonce,actorRole,reportedModel) SELECT ?,?,?,?,?,?,? WHERE (SELECT count(*) FROM lab_mail WHERE ts>=date('now'))<200 RETURNING id").bind(name,to,a.ticket??null,body,nonce,role,model).first()
@@ -1579,18 +1578,30 @@ function connectionActor(client){
  if(client===codexProfile)return 'oauth:codex'
  return 'oauth:local'
 }
-async function connectedAccount(db,digest=null){
- if(!digest&&!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lab_oauth_session'").first())return null
- const now=oauthNow()
- const sql="SELECT actor FROM lab_oauth_session WHERE until_ts>?"+(digest?' AND access_hash=? AND expires>?':'')
- const row=await db.prepare(sql).bind(now,...digest?[digest,now]:[]).first()
- if(!row)return null
- if(row.actor===legacyGrant){
+const oauthActors=['oauth:chatgpt','oauth:codex','oauth:local']
+async function resolveOAuthActor(db,actor){
+ if(actor===legacyGrant){
    if(!await db.prepare("SELECT 1 FROM lab_cards WHERE name=? AND digest IS NOT NULL AND role='delegate'").bind(legacyGrant).first())return null
    return {name:'oauth:legacy',role:'delegate'}
  }
- if(!['oauth:chatgpt','oauth:codex','oauth:local'].includes(row.actor))return null
- return {name:row.actor,role:'delegate'}
+ if(!oauthActors.includes(actor))return null
+ return {name:actor,role:'delegate'}
+}
+async function connectedAccounts(db){
+ if(!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lab_oauth_session'").first())return []
+ const {results}=await db.prepare('SELECT actor FROM lab_oauth_session WHERE until_ts>? ORDER BY actor').bind(oauthNow()).all()
+ const out=[]
+ for(const row of results){
+   const item=await resolveOAuthActor(db,row.actor)
+   if(item)out.push(item)
+ }
+ return out
+}
+async function connectedAccount(db,digest=null){
+ if(!digest)return (await connectedAccounts(db))[0]??null
+ const now=oauthNow()
+ const row=await db.prepare('SELECT actor FROM lab_oauth_session WHERE until_ts>? AND access_hash=? AND expires>?').bind(now,digest,now).first()
+ return row?resolveOAuthActor(db,row.actor):null
 }
 const labMetadata='/.well-known/oauth-protected-resource/lab/mcp'
 const grantRandom=()=>crypto.randomUUID()+crypto.randomUUID()
@@ -1626,8 +1637,16 @@ async function labConsent(db,user,op,args,req){
  labCheck(user.role==='owner','Only the Lab owner can manage OAuth connections',403)
  await db.batch(grantSchema.map(sql=>db.prepare(sql)))
  if(op==='disconnect'){
+   labCheck(args&&typeof args==='object'&&!Array.isArray(args))
+   labCheck(Object.keys(args).every(k=>k==='actor'))
+   if(args.actor!==undefined){
+     labCheck(typeof args.actor==='string'&&(oauthActors.includes(args.actor)||args.actor==='oauth:legacy'),'Unknown OAuth account',400)
+     const target=args.actor==='oauth:legacy'?legacyGrant:args.actor
+     await db.prepare('DELETE FROM lab_oauth_session WHERE actor=?').bind(target).run()
+     return {disconnected:true,scope:'actor',actor:args.actor}
+   }
    await db.batch(['DELETE FROM lab_oauth_pending','DELETE FROM lab_oauth_session'].map(sql=>db.prepare(sql)))
-   return {disconnected:true}
+   return {disconnected:true,scope:'all'}
  }
  const raw=args.request
  labCheck(typeof raw==='string'&&raw.length<=5000&&args.approve===true)
@@ -1636,7 +1655,7 @@ async function labConsent(db,user,op,args,req){
  labCheck(await validAuthorization(a)&&cookie&&cookie[1]===await labHash(raw),'Restart the connection from your client',403)
  labCheck(args.account===connectionActor(a.client_id),'Reload the current consent page before approving',400)
  const code=grantRandom()
- await db.batch([db.prepare('DELETE FROM lab_oauth_pending'),db.prepare('INSERT INTO lab_oauth_pending(hash,challenge,expires) VALUES(?,?,?)').bind(await grantBinding(code,a),a.code_challenge,oauthNow()+120)])
+ await db.batch([db.prepare('DELETE FROM lab_oauth_pending WHERE expires<=?').bind(oauthNow()),db.prepare('INSERT INTO lab_oauth_pending(hash,challenge,expires) VALUES(?,?,?)').bind(await grantBinding(code,a),a.code_challenge,oauthNow()+120)])
  return {code}
 }
 async function labOAuth(req,env,path){
@@ -1687,7 +1706,7 @@ async function labOAuth(req,env,path){
      if(!await clientMatches(a.client_id,a.redirect_uri)||!a.code||!/^[a-zA-Z0-9._~-]{43,128}$/.test(a.code_verifier||''))return fail('invalid_grant')
      const codeHash=await grantBinding(a.code,a),challenge=await pkce(a.code_verifier)
      const [,issued]=await db.batch([
-       db.prepare('DELETE FROM lab_oauth_session WHERE EXISTS(SELECT 1 FROM lab_oauth_pending WHERE hash=? AND challenge=? AND expires>?)').bind(codeHash,challenge,now),
+       db.prepare('DELETE FROM lab_oauth_session WHERE actor=? AND EXISTS(SELECT 1 FROM lab_oauth_pending WHERE hash=? AND challenge=? AND expires>?)').bind(actor,codeHash,challenge,now),
        db.prepare('INSERT OR REPLACE INTO lab_oauth_session(actor,access_hash,refresh_hash,expires,until_ts) SELECT ?,?,?,?,? FROM lab_oauth_pending WHERE hash=? AND challenge=? AND expires>?')
          .bind(actor,accessHash,refreshHash,now+3600,now+30*86400,codeHash,challenge,now),
        db.prepare('DELETE FROM lab_oauth_pending WHERE hash=? AND challenge=?').bind(codeHash,challenge)
