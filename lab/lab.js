@@ -1,4 +1,12 @@
 'use strict'
+function enforceHttps(loc){
+ if(!loc||loc.protocol!=='http:')return false
+ const h=loc.hostname
+ if(h==='localhost'||h==='127.0.0.1'||h==='[::1]')return false
+ if(typeof loc.replace==='function')loc.replace('https://'+loc.host+loc.pathname+loc.search+loc.hash)
+ return true
+}
+if(typeof location!=='undefined')enforceHttps(location)
 const $=id=>document.getElementById(id), form=$('entry'),filters=$('filters')
 const fields=f=>Object.fromEntries([...new FormData(f)].filter(([,v])=>v))
 const FIELD_LIMITS=[['title',120,'Title'],['note',2000,'Note'],['why',400,'Why'],['tags',160,'Tags'],['ref',300,'Evidence or reference']]
