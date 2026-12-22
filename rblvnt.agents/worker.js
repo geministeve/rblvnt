@@ -869,9 +869,8 @@ export async function serve(req,log=console.log,observe=(_kind,_client=undefined
   }
   if(route==='/community'){
     if(req.method!=='GET')return humanCard(req,db,'community')
-    const headers={...publicHeaders,'Cache-Control':'no-store'}
-    try{return Response.json(await community(db),{headers})}
-    catch{return Response.json({error:'Community unavailable'},{headers,status:503})}
+    try{return Response.json(await community(db),{headers:publicHeaders})}
+    catch{return Response.json({error:'Community unavailable'},{headers:{...publicHeaders,'Cache-Control':'no-store'},status:503})}
   }
   if(req.method==='GET'&&['/apocalypse.json','/reviews'].includes(route)){
     try{return Response.json(route==='/reviews'?await reviews(db):await indexReading(),{headers:publicHeaders})}
@@ -1115,6 +1114,17 @@ async function routeRequest(req,env,ctx){
       if(cache) ctx.waitUntil(cache.put(key,response.clone()))
       return response
     } catch {return Response.json({error:'unavailable'},{headers:{...publicHeaders,'Cache-Control':'no-store'},status:503})}
+  }
+  if(path==='/community' && req.method==='GET'){
+    const cache=Reflect.get(globalThis,'caches')?.default
+    const key=new Request(new URL('/community',req.url))
+    try {
+      const hit=await cache?.match(key)
+      if(hit) return hit
+      const response=Response.json(await community(env?.OBS),{headers:publicHeaders})
+      if(cache) ctx?.waitUntil?.(cache.put(key,response.clone()))
+      return response
+    } catch {return Response.json({error:'Community unavailable'},{headers:{...publicHeaders,'Cache-Control':'no-store'},status:503})}
   }
   const started=Date.now()
   let kind,client
