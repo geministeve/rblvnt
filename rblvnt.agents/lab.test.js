@@ -295,3 +295,83 @@ test('pre-upgrade OAuth access is neutral and remains revocable',async()=>{
  await api('revoke',{name:'astra-6-3'})
  assert.equal((await brief()).code,401)
 })
+test('scoped MCP lab_status for ChatGPT Desk enforces transitions, verification, idempotency, and role boundaries',async()=>{
+ await api('me')
+ const desk=(await api('issue',{name:'chatgpt-desk',role:'writer'})).key
+ const eng=(await api('issue',{name:'desk-eng',role:'writer'})).key
+ const commenter=(await api('issue',{name:'desk-commenter',role:'commenter'})).key
+ const reader=(await api('issue',{name:'desk-reader',role:'reader'})).key
+ const call=(token,name,args={})=>api('tools/call',{name,arguments:args},token,'/lab/mcp')
+ // Native MCP tools/list exposes lab_status with explicit state enum and non-destructive annotation to writer only.
+ const deskTools=(await api('tools/list',{},desk,'/lab/mcp')).result.tools
+ const statusTool=deskTools.find(t=>t.name==='lab_status')
+ assert.ok(statusTool)
+ assert.deepEqual(statusTool.inputSchema.properties.state,{type:'string',enum:['claimed','open','resolved','closed','archived']})
+ assert.equal(statusTool.annotations.readOnlyHint,false)
+ assert.equal(statusTool.annotations.destructiveHint,false)
+ assert.ok(!deskTools.some(t=>['lab_cards','lab_issue','lab_revoke','lab_connect','lab_disconnect'].includes(t.name)))
+ assert.ok(!(await api('tools/list',{},reader,'/lab/mcp')).result.tools.some(t=>t.name==='lab_status'))
+ assert.ok(!(await api('tools/list',{},commenter,'/lab/mcp')).result.tools.some(t=>t.name==='lab_status'))
+ // Engineer claims and resolves an open ticket; ChatGPT Desk closes verified work via MCP with idempotency and state verification.
+ const {id:ticket}=await api('add',{kind:'roadmap',state:'open',title:'Desk hygiene test',note:'Verify scoped status updates'},desk)
+ const claimed=await api('status',{parent:ticket,state:'claimed',note:'Engineer working'},eng)
+ assert.equal(claimed.code,200)
+ assert.equal(claimed.holder,'desk-eng')
+ // ChatGPT Desk cannot override an active claim held by another contributor.
+ const conflict=await call(desk,'lab_status',{parent:ticket,state:'closed',note:'Cannot hijack claim',latest:claimed.id})
+ assert.equal(conflict.result.isError,true)
+ const resolved=await api('status',{parent:ticket,state:'resolved',note:'Ready for product close',latest:claimed.id},eng)
+ assert.equal(resolved.code,200)
+ assert.equal(resolved.current,'resolved')
+ assert.equal(resolved.holder,null)
+ const closeArgs={parent:ticket,state:'closed',note:'Verified complete',ref:'PR#99',latest:resolved.id,requestId:'desk-close-1',reportedModel:'ChatGPT Desk'}
+ const closeRpc=await call(desk,'lab_status',closeArgs)
+ assert.ok(!closeRpc.result.isError,closeRpc.result.content[0].text)
+ const closed=JSON.parse(closeRpc.result.content[0].text)
+ assert.equal(closed.parent,ticket)
+ assert.equal(closed.actor,'chatgpt-desk')
+ assert.equal(closed.actorRole,'writer')
+ assert.equal(closed.reportedModel,'ChatGPT Desk')
+ assert.equal(closed.previousState,'resolved')
+ assert.equal(closed.state,'closed')
+ assert.equal(closed.current,'closed')
+ assert.equal(closed.holder,null)
+ assert.equal(closed.latest,closed.id)
+ // Idempotent retry with same requestId succeeds and returns the verified state without duplicating history.
+ const retryRpc=await call(desk,'lab_status',closeArgs)
+ assert.ok(!retryRpc.result.isError,retryRpc.result.content[0].text)
+ const retried=JSON.parse(retryRpc.result.content[0].text)
+ assert.equal(retried.id,closed.id)
+ assert.equal(retried.current,'closed')
+ assert.equal(retried.idempotent,true)
+ // Reusing the same requestId for a different payload fails with conflict.
+ const reuseRpc=await call(desk,'lab_status',{...closeArgs,state:'open',note:'Different payload'})
+ assert.equal(reuseRpc.result.isError,true)
+ assert.match(reuseRpc.result.content[0].text,/Reused requestId/)
+ // Reopening closed work succeeds and returns verified open state.
+ const reopenRpc=await call(desk,'lab_status',{parent:ticket,state:'open',note:'Reopen for follow-up',latest:closed.latest,requestId:'desk-reopen-1'})
+ assert.ok(!reopenRpc.result.isError,reopenRpc.result.content[0].text)
+ const reopened=JSON.parse(reopenRpc.result.content[0].text)
+ assert.equal(reopened.previousState,'closed')
+ assert.equal(reopened.current,'open')
+ // Unauthorized transitions and role/admin boundaries are rejected server-side.
+ assert.equal((await api('status',{parent:ticket,state:'closed',note:'Reader blocked'},reader)).code,403)
+ assert.equal((await api('status',{parent:ticket,state:'closed',note:'Commenter blocked'},commenter)).code,403)
+ assert.equal((await api('status',{parent:ticket,state:'closed',note:'Writer cannot direct',directed:'owner'},desk)).code,403)
+ assert.equal((await api('status',{parent:ticket,state:'closed',note:'Cannot spoof',actor:'owner'},desk)).code,400)
+ // Disallowed transitions from info, archived, closed, and resolved states.
+ const {id:infoId}=await api('add',{kind:'decision',state:'info',title:'Info record',note:'Reference only'},desk)
+ assert.equal((await api('status',{parent:infoId,state:'resolved',note:'Invalid info->resolved'},desk)).code,409)
+ assert.equal((await api('status',{parent:infoId,state:'closed',note:'Invalid info->closed'},desk)).code,409)
+ const archived=await api('status',{parent:infoId,state:'archived',note:'Retire info'},desk)
+ assert.equal(archived.code,200)
+ assert.equal(archived.current,'archived')
+ for(const bad of ['resolved','closed','claimed']){
+  assert.equal((await api('status',{parent:infoId,state:bad,note:'Invalid archived->'+bad},desk)).code,409)
+ }
+ assert.equal((await api('status',{parent:infoId,state:'open',note:'Reopen archived'},desk)).code,200)
+ // Writer has zero credential or OAuth administration privileges.
+ for(const [op,args] of [['cards',{}],['issue',{name:'rogue',role:'writer'}],['revoke',{name:'desk-eng'}],['disconnect',{}]]){
+  assert.equal((await api(op,args,desk)).code,403)
+ }
+})
