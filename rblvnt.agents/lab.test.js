@@ -295,3 +295,66 @@ test('pre-upgrade OAuth access is neutral and remains revocable',async()=>{
  await api('revoke',{name:'astra-6-3'})
  assert.equal((await brief()).code,401)
 })
+test('concurrent OAuth clients stay active, replace only same actor, and support targeted or global disconnect',async()=>{
+ await api('me')
+ await api('disconnect')
+ const writer=(await api('issue',{name:'oauth-tester',role:'writer'})).key
+ const host='https://agents.rblvnt.com',resource=host+'/lab/mcp'
+ const run=(path,init)=>worker.fetch(new Request(host+path,init),env,{})
+ const post=(path,data,type='application/json',headers={})=>run(path,{method:'POST',headers:{'Content-Type':type,'Content-Length':String(data.length),...headers},body:data})
+ const approve=async({client_id,redirect_uri,account})=>{
+  const verifier=crypto.randomUUID()+crypto.randomUUID()
+  const params={resource,client_id,redirect_uri,scope:'lab',response_type:'code',state:'multi-'+account,code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')}
+  const auth=await run('/lab/authorize?'+new URLSearchParams(params))
+  assert.equal(auth.status,302)
+  const raw=decodeURIComponent(new URL(auth.headers.get('Location')).hash.slice(9))
+  const consent=await post('/lab',JSON.stringify({op:'connect',args:{approve:true,request:raw,account}}),'application/json',{Origin:'https://rblvnt.com',Authorization:'Bearer '+key,Cookie:auth.headers.get('Set-Cookie').split(';')[0]})
+  assert.equal(consent.status,200)
+  const {code}=await consent.json()
+  assert.ok(code)
+  return {client_id,redirect_uri,code,verifier}
+ }
+ const exchange=async({client_id,redirect_uri,code,verifier})=>{
+  const res=await post('/lab/token',new URLSearchParams({resource,client_id,redirect_uri,code,code_verifier:verifier,grant_type:'authorization_code'}).toString(),'application/x-www-form-urlencoded')
+  assert.equal(res.status,200)
+  return res.json()
+ }
+ const chatgptClient={client_id:'rblvnt-chatgpt',redirect_uri:'https://chatgpt.com/connector_platform_oauth_redirect',account:'oauth:chatgpt'}
+ const codexClient={client_id:'https://chatgpt.com/oauth/codex/client.json',redirect_uri:'http://127.0.0.1:48002/callback',account:'oauth:codex'}
+ // Concurrent pending approvals do not overwrite each other.
+ const pendingChatgpt=await approve(chatgptClient)
+ const pendingCodex=await approve(codexClient)
+ const chatgpt1=await exchange(pendingChatgpt)
+ const codex=await exchange(pendingCodex)
+ const call=(token,name,args={})=>api('tools/call',{name,arguments:args},token,'/lab/mcp')
+ assert.equal(JSON.parse((await call(chatgpt1.access_token,'lab_brief')).result.content[0].text).name,'oauth:chatgpt')
+ assert.equal(JSON.parse((await call(codex.access_token,'lab_brief')).result.content[0].text).name,'oauth:codex')
+ // Both appear in lab_team and both are valid lab_send recipients.
+ const teamNames=(await api('team')).members.map(m=>m.name)
+ assert.ok(teamNames.includes('oauth:chatgpt'))
+ assert.ok(teamNames.includes('oauth:codex'))
+ const msgGpt=await api('send',{to:'oauth:chatgpt',body:'Hello ChatGPT',requestId:'multi-oauth-chatgpt'})
+ const msgCodex=await api('send',{to:'oauth:codex',body:'Hello Codex',requestId:'multi-oauth-codex'})
+ assert.ok(msgGpt.id&&msgCodex.id)
+ assert.equal(JSON.parse((await call(chatgpt1.access_token,'lab_inbox')).result.content[0].text).items[0].id,msgGpt.id)
+ assert.equal(JSON.parse((await call(codex.access_token,'lab_inbox')).result.content[0].text).items[0].id,msgCodex.id)
+ // Re-connecting oauth:chatgpt replaces only oauth:chatgpt without evicting oauth:codex.
+ const chatgpt2=await exchange(await approve(chatgptClient))
+ assert.equal((await call(chatgpt1.access_token,'lab_brief')).code,401)
+ assert.equal(JSON.parse((await call(chatgpt2.access_token,'lab_brief')).result.content[0].text).name,'oauth:chatgpt')
+ assert.equal(JSON.parse((await call(codex.access_token,'lab_brief')).result.content[0].text).name,'oauth:codex')
+ // Targeted disconnect enforces owner auth and actor allowlist, revoking only the target actor.
+ assert.equal((await api('disconnect',{actor:'oauth:codex'},writer)).code,403)
+ assert.equal((await api('disconnect',{actor:'owner'})).code,400)
+ assert.equal((await api('disconnect',{actor:'oauth:unknown'})).code,400)
+ const scoped=await api('disconnect',{actor:'oauth:codex'})
+ assert.deepEqual({disconnected:scoped.disconnected,scope:scoped.scope,actor:scoped.actor},{disconnected:true,scope:'actor',actor:'oauth:codex'})
+ assert.equal((await call(codex.access_token,'lab_brief')).code,401)
+ assert.equal(JSON.parse((await call(chatgpt2.access_token,'lab_brief')).result.content[0].text).name,'oauth:chatgpt')
+ assert.equal((await api('send',{to:'oauth:codex',body:'Should fail',requestId:'multi-oauth-codex-revoked'})).code,400)
+ // Global disconnect remains backward-compatible and revokes all remaining OAuth sessions.
+ const global=await api('disconnect')
+ assert.deepEqual({disconnected:global.disconnected,scope:global.scope},{disconnected:true,scope:'all'})
+ assert.equal((await call(chatgpt2.access_token,'lab_brief')).code,401)
+ assert.ok(!(await api('team')).members.some(m=>m.name.startsWith('oauth:')))
+})
