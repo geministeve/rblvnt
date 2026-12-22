@@ -1329,6 +1329,7 @@ async function labRoute(req,env,path){
     if(status===401&&path==='/lab/mcp')headers['WWW-Authenticate']='Bearer resource_metadata="'+labIssuer+labMetadata+'", scope="lab"'
     return Response.json(body,{status,headers})
   }
+  if(new URL(req.url).protocol!=='https:')return send({error:'HTTPS required'},403)
   if(origin&&origin!=='https://rblvnt.com')return send({error:'Origin denied'},403)
   if(origin)Object.assign(headers,{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Headers':'Authorization, Content-Type, MCP-Protocol-Version','Access-Control-Allow-Methods':'POST, OPTIONS'})
   if(req.method==='OPTIONS')return new Response(null,{status:204,headers})
@@ -1644,6 +1645,7 @@ async function labOAuth(req,env,path){
  const json=(value,status=200)=>Response.json(value,{headers,status})
  const fail=(error='invalid_request')=>json({error},400)
  const url=new URL(req.url)
+ if(url.protocol!=='https:')return json({error:'HTTPS required'},403)
  if(url.origin!==labIssuer)return fail()
  if(req.method==='GET'&&path.startsWith('/.well-known/')){
    headers['Access-Control-Allow-Origin']='*'
