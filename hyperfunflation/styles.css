@@ -231,8 +231,9 @@ img {
   width: clamp(250px, 31vw, 440px);
   height: auto;
   filter:
-    drop-shadow(0 0 10px rgba(255, 56, 168, 0.45))
-    drop-shadow(0 0 24px rgba(45, 212, 255, 0.28));
+    drop-shadow(0 0 8px rgba(255, 56, 168, 0.55))
+    drop-shadow(0 0 22px rgba(255, 45, 155, 0.34))
+    drop-shadow(0 0 32px rgba(45, 212, 255, 0.32));
 }
 
 /* Main content */
@@ -263,8 +264,9 @@ img {
   width: clamp(275px, 39vw, 550px);
   height: auto;
   filter:
-    drop-shadow(0 0 10px rgba(255, 52, 164, 0.46))
-    drop-shadow(0 0 22px rgba(45, 212, 255, 0.36));
+    drop-shadow(0 0 8px rgba(255, 52, 164, 0.52))
+    drop-shadow(0 0 18px rgba(45, 212, 255, 0.42))
+    drop-shadow(0 0 32px rgba(255, 52, 164, 0.22));
 }
 
 /* 3-card neon showcase grid */

@@ -13,7 +13,7 @@ Files:
 - `index.html` — Semantic, accessible HTML5 page with skip link, top navigation (`Games`, `Wallpapers`, `About Us`, `Connect`), neon hero artwork, 3 game showcase cards (`Viper Island Slots`, `Luxury Waitlist: Texas Hold’em`, `Glitch’s Revenge: Blackjack`), honest coming-soon `<dialog>` placeholders (no email signup), and studio footer.
 - `styles.css` — Responsive dark-brick layout (`~35%` CSS black overlay + edge vignette), ambient neon light spill, pink/gold/cyan card framing, high-contrast typography, mobile single-column stacking, and `prefers-reduced-motion` support.
 - `app.js` — Progressive-enhancement `<dialog>` controller for honest coming-soon previews with Escape/backdrop close and focus restoration.
-- `favicon.svg` — Lightweight inline neon favicon.
+- `favicon.svg` — Neon-framed icon featuring the exact stylized italic cyan-and-gold **H** extracted from the Hyperfunflation™ logo.
 - `assets/*.svg` — Self-contained local production image derivatives (zero hotlinked Google Drive URLs, zero external CDNs, zero paid dependencies).
 
 ## Asset Provenance & Optimization
@@ -22,14 +22,14 @@ Original unedited source assets remain preserved in the approved Google Drive fo
 
 | Production Asset | Source Original (Google Drive) | Derivative Spec |
 |---|---|---|
-| `assets/logo.svg` | `Hyperfunflation-Logo-Original.jpeg` (`1IPHgZ8W4PpIJJMQagQpSxBRWJDuIzg_3`) | 680×244 transparent PNG matte (white background & letter counters removed; bright white neon cores and smooth alpha halo preserved), wrapped in UTF-8 SVG |
-| `assets/coming-soon.svg` | `Hyperfunflation-Coming-Soon-Original.jpeg` (`1SVTMGoLVRL1Fba9sEuz2SCXPwF0aBQWH`) | 720×98 transparent PNG matte (hollow neon tube interiors & background removed; neon cores preserved), wrapped in UTF-8 SVG |
-| `assets/brick-wall.svg` | `Hyperfunflation-Brick-Wall-Original.jpeg` (`103KUeiIneB0FKJSK8tVef2dDQCPCVgx1`) | 1440×810 optimized JPEG (q72), darkened via CSS overlay (`--brick-overlay: rgba(0, 0, 0, 0.35)`), wrapped in UTF-8 SVG |
-| `assets/viper-island-slots.svg` | `Viper-Island-Slots-Original.jpeg` (`1TPKSQqybnQx5dUcZu663R0UGMUCZwvTM`) | 880×495 optimized JPEG (q80), wrapped in UTF-8 SVG |
-| `assets/luxury-waitlist-dark.svg` | `Luxury-Waitlist-Dark-Original.jpeg` (`1_05Uj5Z_po-U782ojKGe73mQn06Ud8HF`) | 880×495 optimized JPEG (q80, preferred Dark Trevor variant), wrapped in UTF-8 SVG |
-| `assets/glitch-revenge-blackjack.svg` | `Glitch-Revenge-Blackjack.webp` (`1tbuG493grdMVF766NXVsMyfWUovDUtqG`) | 1536×864 original WebP, wrapped in UTF-8 SVG |
+| `assets/logo.svg` | `Hyperfunflation-Logo-Original.jpeg` (`1IPHgZ8W4PpIJJMQagQpSxBRWJDuIzg_3`) | 580×207 8-bit indexed RGBA PNG matte (tight clean cutout right to the neon glass tube rim; white background, haze halo, and letter counters removed; bright white neon cores preserved; 41 KB), wrapped in UTF-8 SVG |
+| `assets/coming-soon.svg` | `Hyperfunflation-Coming-Soon-Original.jpeg` (`1SVTMGoLVRL1Fba9sEuz2SCXPwF0aBQWH`) | 640×86 8-bit indexed RGBA PNG matte (uniform hollow neon glass tubes with white background & pastel fill cleanly stripped; bright white neon cores preserved; 22 KB), wrapped in UTF-8 SVG |
+| `assets/brick-wall.svg` | `Hyperfunflation-Brick-Wall-Original.jpeg` (`103KUeiIneB0FKJSK8tVef2dDQCPCVgx1`) | 880×495 optimized JPEG (q40, 31 KB), darkened via CSS overlay (`--brick-overlay: rgba(0, 0, 0, 0.35)`), wrapped in UTF-8 SVG |
+| `assets/viper-island-slots.svg` | `Viper-Island-Slots-Original.jpeg` (`1TPKSQqybnQx5dUcZu663R0UGMUCZwvTM`) | 540×304 optimized JPEG (q58, 32 KB), wrapped in UTF-8 SVG |
+| `assets/luxury-waitlist-dark.svg` | `Luxury-Waitlist-Dark-Original.jpeg` (`1_05Uj5Z_po-U782ojKGe73mQn06Ud8HF`) | 560×315 optimized JPEG (q68, 33 KB, preferred Dark Trevor variant), wrapped in UTF-8 SVG |
+| `assets/glitch-revenge-blackjack.svg` | `Glitch-Revenge-Blackjack.webp` (`1tbuG493grdMVF766NXVsMyfWUovDUtqG`) | 540×304 optimized JPEG (q58, 32 KB), wrapped in UTF-8 SVG |
 
-> **Why UTF-8 SVG wrappers?** The `rblvnt-github` MCP `push_files` tool commits UTF-8 text blobs only. Wrapping the optimized PNG/JPEG/WebP derivatives inside standard `<svg><image href="data:..."/></svg>` containers preserves exact image fidelity without binary corruption while rendering natively in all modern browsers with zero build step.
+> **Why UTF-8 SVG wrappers?** The `rblvnt-github` MCP `push_files` tool commits UTF-8 text blobs only. Wrapping the optimized PNG/JPEG derivatives inside standard `<svg><image href="data:..."/></svg>` containers preserves exact image fidelity without binary corruption while rendering natively in all modern browsers with zero build step.
 
 ## GitHub Pages Deployment & Porkbun Custom Domain DNS
 
