@@ -10,10 +10,11 @@ All site paths are strictly relative (`./styles.css`, `./app.js`, `./assets/...`
 2. Published directly as the root of a dedicated GitHub Pages repository (e.g., `rebelventures/hyperfunflation`) for a custom domain such as `hyperfunflation.com`.
 
 Files:
-- `index.html` — Semantic, accessible HTML5 page with skip link, top navigation (`Games`, `Wallpapers`, `About Us`, `Connect`), neon hero artwork, 3 game showcase cards (`Viper Island Slots`, `Luxury Waitlist: Texas Hold’em`, `Glitch’s Revenge: Blackjack`), honest coming-soon `<dialog>` placeholders (no email signup), and studio footer.
+- `index.html` — Semantic, accessible, SEO-ready HTML5 page for `https://hyperfunflation.com/` (canonical URL, Open Graph, Twitter Card, Schema.org JSON-LD `Organization` + `WebSite` + `ItemList`/`VideoGame` graph, skip link, top navigation `Games`, `Wallpapers`, `About Us`, `Connect`, neon hero artwork, 3 game showcase cards `Viper Island Slots™`, `Luxury Waitlist: Texas Hold’em™`, `Glitch’s Revenge: Blackjack™`, honest coming-soon `<dialog>` placeholders with no email signup, and studio footer).
 - `styles.css` — Responsive dark-brick layout (`~35%` CSS black overlay + edge vignette), ambient neon light spill, pink/gold/cyan card framing, high-contrast typography, mobile single-column stacking, and `prefers-reduced-motion` support.
 - `app.js` — Progressive-enhancement `<dialog>` controller for honest coming-soon previews with Escape/backdrop close and focus restoration.
-- `favicon.svg` — Neon-framed icon featuring the exact stylized italic cyan-and-gold **H** extracted from the Hyperfunflation™ logo.
+- `favicon.svg` — Lightweight neon favicon extracted from the italic cyan-and-gold **H** in the Hyperfunflation™ logo.
+- `robots.txt` & `sitemap.xml` — Search engine crawl directives and XML sitemap canonicalized to `https://hyperfunflation.com/`.
 - `assets/*.svg` — Self-contained local production image derivatives (zero hotlinked Google Drive URLs, zero external CDNs, zero paid dependencies).
 
 ## Asset Provenance & Optimization
@@ -29,7 +30,7 @@ Original unedited source assets remain preserved in the approved Google Drive fo
 | `assets/luxury-waitlist-dark.svg` | `Luxury-Waitlist-Dark-Original.jpeg` (`1_05Uj5Z_po-U782ojKGe73mQn06Ud8HF`) | 560×315 optimized JPEG (q68, 33 KB, preferred Dark Trevor variant), wrapped in UTF-8 SVG |
 | `assets/glitch-revenge-blackjack.svg` | `Glitch-Revenge-Blackjack.webp` (`1tbuG493grdMVF766NXVsMyfWUovDUtqG`) | 540×304 optimized JPEG (q58, 32 KB), wrapped in UTF-8 SVG |
 
-> **Why UTF-8 SVG wrappers?** The `rblvnt-github` MCP `push_files` tool commits UTF-8 text blobs only. Wrapping the optimized PNG/JPEG derivatives inside standard `<svg><image href="data:..."/></svg>` containers preserves exact image fidelity without binary corruption while rendering natively in all modern browsers with zero build step.
+> **Why UTF-8 SVG wrappers?** The `rblvnt-github` MCP `push_files` tool commits UTF-8 text blobs only. Wrapping the optimized PNG/JPEG/WebP derivatives inside standard `<svg><image href="data:..."/></svg>` containers preserves exact image fidelity without binary corruption while rendering natively in all modern browsers with zero build step.
 
 ## GitHub Pages Deployment & Porkbun Custom Domain DNS
 
@@ -40,7 +41,8 @@ Because `rebelventures/rblvnt` already binds its single GitHub Pages custom doma
   `https://rblvnt.com/hyperfunflation/`
 
 - **Option B — Dedicated custom domain (`hyperfunflation.com`):**
-  1. Create a dedicated GitHub repository (e.g., `rebelventures/hyperfunflation`) and copy the contents of `hyperfunflation/` to its root (`index.html`, `styles.css`, `app.js`, `favicon.svg`, `assets/`).
+  1. Create a dedicated GitHub repository (e.g., `rebelventures/hyperfunflation`) and copy the contents of `hyperfunflation/` to its root (`index.html`, `styles.css`, `app.js`, `favicon.svg`, `robots.txt`, `sitemap.xml`, `assets/`).
+     *(Optional social-preview upgrade once on a git-enabled repo: add a `1200×630` raster `og-card.jpg`, link it via `og:image` / `twitter:image`, and switch `twitter:card` to `summary_large_image`.)*
   2. Enable **Settings → Pages → Deploy from a branch** (`main` / `/(root)`). Verify the live default URL (`https://rebelventures.github.io/hyperfunflation/`).
   3. In **Porkbun DNS** for `hyperfunflation.com`, remove any default parking `ALIAS`/`A`/`CNAME` records for `@` and `www`, then configure:
 

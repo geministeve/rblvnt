@@ -26,21 +26,21 @@
     "viper-island": {
       accent: "pink",
       badge: "Slots · In Development",
-      title: "Viper Island Slots",
+      title: "Viper Island Slots™",
       body: "High-voltage neon reels set behind the razor wire of Viper Island. Playable version coming soon.",
       meta: "This preview card is a placeholder while the game is in development."
     },
     "luxury-waitlist": {
       accent: "gold",
       badge: "Poker · In Development",
-      title: "Luxury Waitlist: Texas Hold’em",
+      title: "Luxury Waitlist: Texas Hold’em™",
       body: "Pull up a velvet chair across from Trevor at the Flex boutique table—if your purchase history qualifies. Playable version coming soon.",
       meta: "This preview card is a placeholder while the game is in development."
     },
     "glitch-revenge": {
       accent: "cyan",
       badge: "Blackjack · In Development",
-      title: "Glitch’s Revenge: Blackjack",
+      title: "Glitch’s Revenge: Blackjack™",
       body: "This time, it’s personal—and he has a mop. Threat level: unstable. Playable version coming soon.",
       meta: "This preview card is a placeholder while the game is in development."
     }

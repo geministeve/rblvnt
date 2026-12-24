@@ -26,18 +26,24 @@ function Assert-Check {
 $htmlPath = Join-Path $SiteDir "index.html"
 $cssPath  = Join-Path $SiteDir "styles.css"
 $jsPath   = Join-Path $SiteDir "app.js"
-$favPath  = Join-Path $SiteDir "favicon.svg"
-$docPath  = Join-Path $SiteDir "README.md"
+$favPath     = Join-Path $SiteDir "favicon.svg"
+$robotsPath  = Join-Path $SiteDir "robots.txt"
+$sitemapPath = Join-Path $SiteDir "sitemap.xml"
+$docPath     = Join-Path $SiteDir "README.md"
 
 Assert-Check "index.html exists" (Test-Path $htmlPath)
 Assert-Check "styles.css exists" (Test-Path $cssPath)
 Assert-Check "app.js exists" (Test-Path $jsPath)
 Assert-Check "favicon.svg exists" (Test-Path $favPath)
+Assert-Check "robots.txt exists" (Test-Path $robotsPath)
+Assert-Check "sitemap.xml exists" (Test-Path $sitemapPath)
 Assert-Check "README.md exists" (Test-Path $docPath)
 
-$html = Get-Content -Raw -Encoding UTF8 $htmlPath
-$css  = Get-Content -Raw -Encoding UTF8 $cssPath
-$js   = Get-Content -Raw -Encoding UTF8 $jsPath
+$html    = Get-Content -Raw -Encoding UTF8 $htmlPath
+$css     = Get-Content -Raw -Encoding UTF8 $cssPath
+$js      = Get-Content -Raw -Encoding UTF8 $jsPath
+$robots  = Get-Content -Raw -Encoding UTF8 $robotsPath
+$sitemap = Get-Content -Raw -Encoding UTF8 $sitemapPath
 
 # Required local production assets (no Drive hotlinks)
 $expectedAssets = @(
@@ -66,8 +72,8 @@ Assert-Check "zero Google Drive hotlinks in HTML/CSS/JS" (
     ($js -notmatch "drive\.google\.com")
 )
 
-Assert-Check "zero external third-party CDN URLs in HTML/CSS/JS" (
-    ($html -notmatch "https?://") -and
+Assert-Check "zero external third-party runtime asset URLs in HTML/CSS/JS" (
+    ($html -notmatch '(?:src|href)="https?://(?!hyperfunflation\.com/)') -and
     ($css -notmatch "https?://") -and
     ($js -notmatch "https?://")
 )
@@ -90,12 +96,17 @@ foreach ($m in $hrefMatches) {
 }
 Assert-Check "all internal hash links resolve to DOM IDs" ($missingTargets.Count -eq 0) ("Missing: " + ($missingTargets -join ", "))
 
-# Game cards in exact reference order
-$idxViper  = $html.IndexOf("Viper Island Slots")
-$idxLuxury = $html.IndexOf("Luxury Waitlist: Texas Hold")
-$idxGlitch = $html.IndexOf("Revenge: Blackjack")
-Assert-Check "three game cards appear in approved reference order" (
+# Game cards in exact reference order with TM marks
+$idxViper  = $html.IndexOf("Viper Island Slots&trade;")
+$idxLuxury = $html.IndexOf("Luxury Waitlist: Texas Hold&rsquo;em&trade;")
+$idxGlitch = $html.IndexOf("Glitch&rsquo;s Revenge: Blackjack&trade;")
+Assert-Check "three game cards appear in approved reference order with TM marks" (
     ($idxViper -gt 0) -and ($idxLuxury -gt $idxViper) -and ($idxGlitch -gt $idxLuxury)
+)
+Assert-Check "dialog titles in app.js include TM marks" (
+    ($js.Contains("Viper Island Slots™")) -and
+    ($js.Contains("Luxury Waitlist: Texas Hold’em™")) -and
+    ($js.Contains("Glitch’s Revenge: Blackjack™"))
 )
 Assert-Check "category pills Slots, Poker, Blackjack rendered as HTML" (
     ($html -match 'class="game-card__tag">Slots<') -and
@@ -111,6 +122,34 @@ Assert-Check "no email signup input or form in placeholder page" (
 # Footer matches reference
 Assert-Check "footer matches reference copyright text" (
     $html -match '&copy;\s*2026 HYPERFUNFLATION&trade; STUDIO &bull; ALL RIGHTS RESERVED'
+)
+
+# SEO metadata, JSON-LD, robots.txt, and sitemap.xml for hyperfunflation.com
+Assert-Check "SEO canonical, robots, Open Graph, and Twitter tags target hyperfunflation.com" (
+    ($html -match '<link rel="canonical" href="https://hyperfunflation\.com/">') -and
+    ($html -match '<meta name="robots" content="index, follow') -and
+    ($html -match '<meta property="og:url" content="https://hyperfunflation\.com/">') -and
+    ($html -match '<meta property="og:title" content="[^"]+">') -and
+    ($html -match '<meta property="og:description" content="[^"]+">') -and
+    ($html -match '<meta name="twitter:card" content="summary">') -and
+    ($html -match '<meta name="twitter:title" content="[^"]+">')
+)
+
+$ldMatch = [regex]::Match($html, '<script type="application/ld\+json">([\s\S]*?)</script>')
+$ldValid = $false
+if ($ldMatch.Success) {
+    try {
+        $ldObj = $ldMatch.Groups[1].Value | ConvertFrom-Json
+        $ldValid = ($ldObj.'@context' -eq "https://schema.org") -and ($ldObj.'@graph'.Count -eq 3)
+    } catch {
+        $ldValid = $false
+    }
+}
+Assert-Check "JSON-LD structured data parses cleanly with Organization, WebSite, and ItemList" $ldValid
+
+Assert-Check "robots.txt and sitemap.xml reference https://hyperfunflation.com/" (
+    ($robots -match 'Sitemap:\s*https://hyperfunflation\.com/sitemap\.xml') -and
+    ($sitemap -match '<loc>https://hyperfunflation\.com/</loc>')
 )
 
 # Accessibility & reduced motion
