@@ -13,7 +13,7 @@ Files:
 - `index.html` — Semantic, accessible, SEO-ready HTML5 page for `https://hyperfunflation.com/` (canonical URL, Open Graph, Twitter Card, Schema.org JSON-LD `Organization` + `WebSite` + `ItemList`/`VideoGame` graph, skip link, top navigation `Games`, `Wallpapers`, `About Us`, `Connect`, neon hero artwork, 3 game showcase cards `Viper Island Slots™`, `Luxury Waitlist: Texas Hold’em™`, `Glitch’s Revenge: Blackjack™`, honest coming-soon `<dialog>` placeholders with no email signup, and studio footer).
 - `styles.css` — Responsive dark-brick layout (`~35%` CSS black overlay + edge vignette), ambient neon light spill, pink/gold/cyan card framing, high-contrast typography, mobile single-column stacking, and `prefers-reduced-motion` support.
 - `app.js` — Progressive-enhancement `<dialog>` controller for honest coming-soon previews with Escape/backdrop close and focus restoration.
-- `favicon.svg` — Lightweight neon favicon extracted from the italic cyan-and-gold **H** in the Hyperfunflation™ logo.
+- `favicon.svg` — Pure-vector neon favicon (`3.3 KB`, zero raster data) featuring the italic cyan-and-gold **H** extracted from the V2.1 Hyperfunflation™ logo.
 - `robots.txt` & `sitemap.xml` — Search engine crawl directives and XML sitemap canonicalized to `https://hyperfunflation.com/`.
 - `assets/*.svg` — Self-contained local production image derivatives (zero hotlinked Google Drive URLs, zero external CDNs, zero paid dependencies).
 
@@ -23,7 +23,7 @@ Original unedited source assets remain preserved in the approved Google Drive fo
 
 | Production Asset | Source Original (Google Drive) | Derivative Spec |
 |---|---|---|
-| `assets/logo.svg` | `Hyperfunflation-Logo-Original.jpeg` (`1IPHgZ8W4PpIJJMQagQpSxBRWJDuIzg_3`) | 580×207 8-bit indexed RGBA PNG matte (tight clean cutout right to the neon glass tube rim; white background, haze halo, and letter counters removed; bright white neon cores preserved; 41 KB), wrapped in UTF-8 SVG |
+| `assets/logo.svg` | `Hyperfunflation-logo-v2.jpeg` (`1qnacWWuPIihesDLmNs_bmqN3RZ-e14L-`) | Pure scalable vector SVG (`1466×501`, `23.7 KB`, zero raster data / zero white halos) rebuilt as smooth layered neon glass tubes (V2.1 refined stroke weight + dual-layer ambient glow; cyan/gold `HYPER` + 3 speed lines, hot-pink/cyan `FUNFLATION`, crisp vector `TM`; ticket `#270`) |
 | `assets/coming-soon.svg` | `Hyperfunflation-Coming-Soon-Original.jpeg` (`1SVTMGoLVRL1Fba9sEuz2SCXPwF0aBQWH`) | 640×86 8-bit indexed RGBA PNG matte (uniform hollow neon glass tubes with white background & pastel fill cleanly stripped; bright white neon cores preserved; 22 KB), wrapped in UTF-8 SVG |
 | `assets/brick-wall.svg` | `Hyperfunflation-Brick-Wall-Original.jpeg` (`103KUeiIneB0FKJSK8tVef2dDQCPCVgx1`) | 880×495 optimized JPEG (q40, 31 KB), darkened via CSS overlay (`--brick-overlay: rgba(0, 0, 0, 0.35)`), wrapped in UTF-8 SVG |
 | `assets/viper-island-slots.svg` | `Viper-Island-Slots-Original.jpeg` (`1TPKSQqybnQx5dUcZu663R0UGMUCZwvTM`) | 540×304 optimized JPEG (q58, 32 KB), wrapped in UTF-8 SVG |
