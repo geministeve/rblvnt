@@ -147,6 +147,34 @@ test('fail closed: missing/corrupt D1 state or unreadable allowance blocks all p
   // 5. Unknown provider host fails closed
   assert.equal(await external(e4, 'openai', {}, baseTime), null)
 
+  // 6. Missing or corrupt allowance env vars fail closed
+  const badConfigs = [
+    { AI_BRIEF_ENABLED: 'false' },
+    { GROQ_FREE_ONLY: 'false' },
+    { GROQ_FREE_ONLY: undefined },
+    { GROQ_API_KEY: '   ' },
+    { GROQ_FREE_CALLS: '0' },
+    { GROQ_FREE_CALLS: '-3' },
+    { GROQ_FREE_CALLS: 'abc' },
+    { GROQ_FREE_CALLS: '31' },
+    { GROQ_FREE_UNTIL: 'not-a-timestamp' },
+    { GROQ_FREE_UNTIL: new Date(baseTime - 1000).toISOString() },
+    { GROQ_FREE_UNTIL: new Date(baseTime + (BILLING_LIMITS.maxGrantWindowDays + 10) * day).toISOString() }
+  ]
+  for (const override of badConfigs) {
+    const eb = makeEnv()
+    addGrant(eb, 'GROQ', 5)
+    Object.assign(eb, override)
+    assert.equal(await external(eb, 'groq', { model: 'openai/gpt-oss-120b' }, baseTime), null)
+  }
+
+  // 7. Corrupt future last_day in glitch_usage fails closed
+  const eFuture = makeEnv()
+  addGrant(eFuture, 'GROQ', 5)
+  await refreshBrief(eFuture, baseTime, () => sampleArchive(baseTime))
+  eFuture.sqlite.prepare("INSERT INTO glitch_usage(provider,used,last_day) VALUES('groq',1,?)").run(Math.floor(baseTime / day) + 100)
+  assert.equal(await external(eFuture, 'groq', { model: 'openai/gpt-oss-120b' }, baseTime + day), null)
+
   assert.equal(mock.mock.callCount(), 0)
 })
 
@@ -168,7 +196,7 @@ test('independent enforcement: OpenRouter rejects paid models, missing max_price
   assert.equal(Object.isFrozen(BILLING_LIMITS), true)
 })
 
-test('concurrency protection: simultaneous requests cannot bypass provider, slot, or Workers AI neuron limits', async t => {
+test('concurrency protection: simultaneous requests cannot bypass provider, last-budget, slot, or Workers AI neuron limits', async t => {
   // 1. 10 simultaneous external() calls on same provider with grant=1 -> exactly 1 fetch
   const e1 = makeEnv()
   addGrant(e1, 'GROQ', 1)
@@ -180,6 +208,25 @@ test('concurrency protection: simultaneous requests cannot bypass provider, slot
   const results1 = await Promise.all(Array.from({ length: 10 }, () => external(e1, 'groq', { model: 'openai/gpt-oss-120b' }, baseTime)))
   assert.equal(groqFetches, 1)
   assert.equal(results1.filter(Boolean).length, 1)
+
+  // 1b. Concurrent last-budget reservation: grant=3, 2 already consumed across prior days, 10 calls race for final 1 unit
+  const eLast = makeEnv()
+  addGrant(eLast, 'EXA', 3, 20, baseTime)
+  let exaFetches = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    exaFetches++
+    return Response.json({ ok: true })
+  })
+  assert.deepEqual(await external(eLast, 'exa', { query: 'day0' }, baseTime), { ok: true })
+  assert.deepEqual(await external(eLast, 'exa', { query: 'day1' }, baseTime + day), { ok: true })
+  assert.equal(exaFetches, 2)
+  const lastRace = await Promise.all(Array.from({ length: 10 }, () => external(eLast, 'exa', { query: 'day2-last' }, baseTime + 2 * day)))
+  assert.equal(lastRace.filter(Boolean).length, 1)
+  assert.equal(exaFetches, 3)
+  assert.equal(eLast.sqlite.prepare("SELECT used FROM glitch_usage WHERE provider='exa'").get().used, 3)
+  // Next day remains permanently blocked because grant is exhausted
+  assert.equal(await external(eLast, 'exa', { query: 'day3-over' }, baseTime + 3 * day), null)
+  assert.equal(exaFetches, 3)
 
   // 2. 5 simultaneous external() calls across 5 distinct providers with GLITCH_MAX_EXTERNAL_PER_SLOT=2 -> at most 2 fetches
   const e2 = makeEnv()
@@ -217,6 +264,49 @@ test('concurrency protection: simultaneous requests cannot bypass provider, slot
     /AI daily neuron budget exhausted/
   )
   assert.equal(e4.aiCalls.length, 1)
+})
+
+test('UTC midnight rollover: daily provider slot and Workers AI neuron budget reset strictly at 00:00:00Z', async t => {
+  // 1. Provider daily slot rollover across 23:59:59Z -> 00:00:00Z
+  const e = makeEnv()
+  const tBefore = Date.UTC(2026, 11, 22, 23, 59, 59)
+  const tSameDay = Date.UTC(2026, 11, 22, 23, 59, 59, 500)
+  const tMidnight = Date.UTC(2026, 11, 23, 0, 0, 0)
+  const tNextDaySecond = Date.UTC(2026, 11, 23, 0, 0, 1)
+  addGrant(e, 'GROQ', 5, 10, tBefore)
+
+  let fetches = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    fetches++
+    return Response.json({ ok: true })
+  })
+
+  assert.deepEqual(await external(e, 'groq', { model: 'openai/gpt-oss-120b' }, tBefore), { ok: true })
+  assert.equal(fetches, 1)
+  // Same UTC day 500ms later is rejected
+  assert.equal(await external(e, 'groq', { model: 'openai/gpt-oss-120b' }, tSameDay), null)
+  assert.equal(fetches, 1)
+  // Exact UTC midnight opens next UTC day's single attempt
+  assert.deepEqual(await external(e, 'groq', { model: 'openai/gpt-oss-120b' }, tMidnight), { ok: true })
+  assert.equal(fetches, 2)
+  // Second call 1s into new UTC day is rejected
+  assert.equal(await external(e, 'groq', { model: 'openai/gpt-oss-120b' }, tNextDaySecond), null)
+  assert.equal(fetches, 2)
+
+  // 2. Workers AI daily neuron budget rolls over at 00:00:00Z
+  const eAi = makeEnv()
+  const slotDay1A = Date.UTC(2026, 11, 22, 12, 5, 0)
+  const slotDay1B = Date.UTC(2026, 11, 22, 23, 59, 0)
+  const slotDay2 = Date.UTC(2026, 11, 23, 0, 0, 0)
+  assert.equal(await refreshBrief(eAi, slotDay1A, () => sampleArchive(slotDay1A), { aiNeuronLimit: 250 }), 'refreshed')
+  assert.equal(eAi.aiCalls.length, 1)
+  await assert.rejects(
+    refreshBrief(eAi, slotDay1B, () => sampleArchive(slotDay1B), { aiNeuronLimit: 250 }),
+    /AI daily neuron budget exhausted/
+  )
+  assert.equal(eAi.aiCalls.length, 1)
+  assert.equal(await refreshBrief(eAi, slotDay2, () => sampleArchive(slotDay2), { aiNeuronLimit: 250 }), 'refreshed')
+  assert.equal(eAi.aiCalls.length, 2)
 })
 
 test('circuit breaker: HTTP 402/401/403 permanently trips billing breaker with zero runtime auto-recovery', async t => {
