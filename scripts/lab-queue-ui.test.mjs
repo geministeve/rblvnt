@@ -38,7 +38,7 @@ test('lab/index.html and lab/lab.css define queue count badges and revoked-contr
   assert.match(css, /\.revoked-row/)
 })
 
-test('lab/lab.js renders live queue counts and updates heading totals (#222)', async () => {
+test('lab/lab.js renders live queue counts and pagination-independent heading totals (#222)', async () => {
   const nodes = {
     entry: makeNode('form'),
     filters: makeNode('form'),
@@ -51,6 +51,7 @@ test('lab/lab.js renders live queue counts and updates heading totals (#222)', a
   for (const name of ['title', 'note', 'why', 'tags', 'ref']) nodes.entry.elements[name] = makeNode('input')
   const win = {}
   win.self = win.top = win
+  let pageCall = 0
   const ctx = {
     window: win,
     location: { protocol: 'https:', hash: '', pathname: '/lab/', search: '', replace() {} },
@@ -63,7 +64,14 @@ test('lab/lab.js renders live queue counts and updates heading totals (#222)', a
     URLSearchParams,
     fetch: async (_, options) => {
       const { op } = JSON.parse(options.body)
-      const data = op === 'search' ? { total: 21, before: null, items: [] } : {}
+      let data = {}
+      if (op === 'search') {
+        pageCall++
+        // Page 1 returns 12 items with cursor; page 2 returns remaining 9 items; both report full pagination-independent total=21
+        data = pageCall === 1
+          ? { total: 21, before: 100, items: Array.from({ length: 12 }, (_, i) => ({ id: 200 - i, ts: '2026-12-25T00:00:00Z', actor: 'steve', kind: 'idea', title: 'Item ' + i, note: 'Body', current: 'open' })) }
+          : { total: 21, before: null, items: Array.from({ length: 9 }, (_, i) => ({ id: 99 - i, ts: '2026-12-25T00:00:00Z', actor: 'steve', kind: 'idea', title: 'Item2 ' + i, note: 'Body', current: 'open' })) }
+      }
       return { ok: true, headers: { get: () => 'application/json' }, json: async () => data }
     },
   }
@@ -91,9 +99,59 @@ test('lab/lab.js renders live queue counts and updates heading totals (#222)', a
   ctx.__setHeading('Open work')
   await ctx.__load()
   assert.equal(nodes.heading.textContent, 'Open work (21)')
+  await ctx.__load(true)
+  assert.equal(nodes.heading.textContent, 'Open work (21)', 'paginated second page must preserve full pagination-independent total')
 })
 
-test('lab/lab.js removes individual or all revoked contributors and toggles hidden view (#223)', async () => {
+test('mixed-version fallback: UI operates cleanly against pre-#40 Worker lacking counts/total/hide_revoked (#222, #223)', async () => {
+  const nodes = {
+    entry: makeNode('form'),
+    filters: makeNode('form'),
+    editor: Object.assign(makeNode('dialog'), { open: false }),
+    queueSummary: Object.assign(makeNode('div'), { hidden: true }),
+    heading: makeNode('h2'),
+    list: makeNode('div'),
+    msg: makeNode('p'),
+  }
+  for (const name of ['title', 'note', 'why', 'tags', 'ref']) nodes.entry.elements[name] = makeNode('input')
+  const win = {}
+  win.self = win.top = win
+  const ctx = {
+    window: win,
+    location: { protocol: 'https:', hash: '', pathname: '/lab/', search: '', replace() {} },
+    history: { replaceState() {} },
+    document: {
+      getElementById: id => (nodes[id] ??= makeNode('div')),
+      querySelectorAll: () => [],
+      createElement: tag => makeNode(tag),
+    },
+    URLSearchParams,
+    fetch: async (_, options) => {
+      const { op } = JSON.parse(options.body)
+      if (op === 'counts' || op === 'hide_revoked' || op === 'restore_revoked') {
+        return { ok: false, status: 400, headers: { get: () => 'application/json' }, json: async () => ({ error: 'Invalid request' }) }
+      }
+      if (op === 'search') {
+        // Legacy Worker omits total field
+        return { ok: true, headers: { get: () => 'application/json' }, json: async () => ({ before: null, items: [] }) }
+      }
+      return { ok: true, headers: { get: () => 'application/json' }, json: async () => ({}) }
+    },
+  }
+  vm.runInNewContext(js + '\nthis.__refreshCounts = refreshCounts; this.__load = load; this.__setHeading = h => { currentHeading = h }', ctx)
+
+  // Should not throw when old Worker rejects op:'counts'
+  await ctx.__refreshCounts()
+  assert.equal(nodes.queueSummary.hidden, true, 'queue strip remains hidden on legacy Worker')
+  assert.equal(nodes['cnt-tasks'].textContent, '')
+
+  // Heading omits "(undefined)" when legacy Worker search omits total
+  ctx.__setHeading('Open work')
+  await ctx.__load()
+  assert.equal(nodes.heading.textContent, 'Open work')
+})
+
+test('lab/lab.js removes individual or all revoked contributors, refreshes owner counts accurately, and toggles hidden view (#223)', async () => {
   const nodes = {
     entry: makeNode('form'),
     filters: makeNode('form'),
@@ -158,7 +216,11 @@ test('lab/lab.js removes individual or all revoked contributors and toggles hidd
       return { ok: true, headers: { get: () => 'application/json' }, json: async () => data }
     },
   }
-  vm.runInNewContext(js + '\nthis.__roster = roster', ctx)
+  vm.runInNewContext(js + '\nthis.__roster = roster; this.__renderCounts = renderCounts', ctx)
+
+  // Non-owner counts payload omits contributors object -> contributor badge remains empty
+  ctx.__renderCounts({ open: 1, claimed: 0, resolved: 0, closed: 0, entries: 1, integrations: 0, glitch: 0, unread: 0 })
+  assert.equal(nodes['cnt-people'].textContent, '')
 
   await ctx.__roster()
   assert.equal(nodes.rosterSummary.textContent, '1 active · 2 revoked')
@@ -167,16 +229,19 @@ test('lab/lab.js removes individual or all revoked contributors and toggles hidd
   const removeBtn = oldRow.children.find(b => b.textContent === 'Remove')
   assert.ok(removeBtn, 'revoked contributor must expose Remove button')
 
-  // Single remove
+  // Single remove refreshes counts and roster summary accurately
   await removeBtn.onclick()
   assert.ok(calls.some(c => c.op === 'hide_revoked' && c.args.name === 'old-client-1'))
   assert.equal(nodes.roster.children.length, 2)
+  assert.equal(nodes['cnt-people'].textContent, '1')
+  assert.equal(nodes.rosterSummary.textContent, '1 active · 1 revoked · 1 removed from view')
 
   // Remove all remaining revoked
   await nodes.removeAllRevoked.onclick()
   assert.ok(calls.some(c => c.op === 'hide_revoked' && c.args.all === true))
   assert.equal(nodes.roster.children.length, 1)
   assert.equal(nodes.removeAllRevoked.hidden, true)
+  assert.equal(nodes.rosterSummary.textContent, '1 active · 0 revoked · 2 removed from view')
 
   // Toggle Show removed -> displays hidden revoked rows with Restore to list
   await nodes.toggleHiddenRevoked.onclick()
@@ -187,4 +252,5 @@ test('lab/lab.js removes individual or all revoked contributors and toggles hidd
   assert.ok(restoreBtn, 'hidden revoked row must expose Restore to list button')
   await restoreBtn.onclick()
   assert.ok(calls.some(c => c.op === 'restore_revoked' && c.args.name === 'old-client-1'))
+  assert.equal(nodes.rosterSummary.textContent, '1 active · 1 revoked · 1 removed from view')
 })
