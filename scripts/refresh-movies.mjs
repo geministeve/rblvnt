@@ -1,11 +1,12 @@
 /**
  * Automated nightly Movie Night catalog refresh (#217).
- * - DST-aware midnight America/Boise schedule gate (MST UTC-7 / MDT UTC-6).
+ * - DST-aware America/Boise midnight scheduler with late-start recovery and
+ *   same-day duplicate suppression (MST UTC-7 / MDT UTC-6).
  * - Uses permitted free-tier APIs only (TMDB or Watchmode); refuses prohibited
  *   Rotten Tomatoes direct scraping per Fandango Terms of Use.
  * - Bounded retries + hard per-run API call budget cap.
  * - Strict data quality validation, per-provider partial fallback, and
- *   full-failure preservation of the last successful movies/catalog.json.
+ *   byte-preserving full-failure protection of movies/catalog.json.
  */
 import fs from 'node:fs'
 import { pathToFileURL } from 'node:url'
@@ -53,10 +54,68 @@ export function boiseLocalParts(now = Date.now()) {
   }
 }
 
-// Dual UTC crons (06:05 UTC & 07:05 UTC) run nightly; this gate ensures execution
-// happens strictly once per night during 00:00–00:59 America/Boise across MST/MDT.
+export function boiseDateKey(now = Date.now()) {
+  const p = boiseLocalParts(now)
+  return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`
+}
+
+// Strict 00:00–00:59 America/Boise midnight hour check (retained for callers/diagnostics).
 export function isBoiseMidnightWindow(now = Date.now()) {
   return boiseLocalParts(now).hour === 0
+}
+
+/**
+ * DST-aware scheduler gate with late-start recovery and same-day idempotency (#217, #257).
+ * - Dual UTC crons (06:05 UTC & 07:05 UTC) target America/Boise midnight across MDT & MST.
+ * - If GitHub Actions delays a winter 07:05 UTC trigger to 08:05 UTC (01:05 Boise) or later
+ *   within [00:00, maxDelayHours:59] America/Boise, the delayed run recovers the intended
+ *   local day ONCE instead of skipping and exiting green with stale data.
+ * - If the current America/Boise calendar day already has a recorded successful refresh
+ *   (existing.refreshedAt maps to the same Boise YYYY-MM-DD), duplicate triggers skip cleanly.
+ */
+export function shouldRunScheduledRefresh({ existing = null, now = Date.now(), maxDelayHours = 6 } = {}) {
+  const local = boiseLocalParts(now)
+  const boiseDate = boiseDateKey(now)
+  const lastMs = typeof existing?.refreshedAt === 'string' ? Date.parse(existing.refreshedAt) : NaN
+  const lastBoiseDate = Number.isFinite(lastMs) ? boiseDateKey(lastMs) : null
+
+  if (lastBoiseDate === boiseDate) {
+    return {
+      shouldRun: false,
+      reason: 'already_refreshed_today',
+      boiseDate,
+      lastBoiseDate,
+      localHour: local.hour,
+    }
+  }
+
+  if (local.hour === 0) {
+    return {
+      shouldRun: true,
+      reason: 'scheduled_midnight_window',
+      boiseDate,
+      lastBoiseDate,
+      localHour: local.hour,
+    }
+  }
+
+  if (local.hour > 0 && local.hour <= maxDelayHours) {
+    return {
+      shouldRun: true,
+      reason: 'late_start_recovery',
+      boiseDate,
+      lastBoiseDate,
+      localHour: local.hour,
+    }
+  }
+
+  return {
+    shouldRun: false,
+    reason: 'outside_recovery_window',
+    boiseDate,
+    lastBoiseDate,
+    localHour: local.hour,
+  }
 }
 
 function safeHttps(url) {
@@ -303,19 +362,31 @@ export function mergeCatalog({ existing = null, updates = {}, providerErrors = {
   }
 }
 
+export function writeCatalogFile({ targetPath, existing = null, updates = {}, providerErrors = {}, source, attribution, now = Date.now() }) {
+  const next = mergeCatalog({ existing, updates, providerErrors, source, attribution, now })
+  const tempPath = `${targetPath}.tmp`
+  fs.writeFileSync(tempPath, JSON.stringify(next, null, 2) + '\n')
+  fs.renameSync(tempPath, targetPath)
+  return next
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2)
   const checkSchedule = args.includes('--check-schedule')
   const force = args.includes('--force')
-  if (checkSchedule && !force && !isBoiseMidnightWindow()) {
-    const local = boiseLocalParts()
-    console.log(`Outside America/Boise midnight window (local ${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')}); skipping.`)
-    process.exit(0)
+  const target = new URL('../movies/catalog.json', import.meta.url)
+  const targetPath = target.pathname
+  const existing = fs.existsSync(target) ? JSON.parse(fs.readFileSync(target, 'utf8')) : null
+
+  if (checkSchedule && !force) {
+    const gate = shouldRunScheduledRefresh({ existing })
+    if (!gate.shouldRun) {
+      console.log(`Skipping scheduled Movie Night refresh (${gate.reason}; Boise date=${gate.boiseDate}, local hour=${gate.localHour}).`)
+      process.exit(0)
+    }
+    console.log(`Proceeding with scheduled Movie Night refresh (${gate.reason}; Boise date=${gate.boiseDate}, local hour=${gate.localHour}).`)
   }
 
-  const target = new URL('../movies/catalog.json', import.meta.url)
-  const temp = new URL('../movies/catalog.tmp', import.meta.url)
-  const existing = fs.existsSync(target) ? JSON.parse(fs.readFileSync(target, 'utf8')) : null
   const tmdbToken = process.env.TMDB_READ_TOKEN?.trim() || ''
   const tmdbKey = process.env.TMDB_API_KEY?.trim() || ''
   const wmKey = process.env.WATCHMODE_API_KEY?.trim() || ''
@@ -328,9 +399,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const result = (tmdbToken || tmdbKey)
         ? await refreshFromTmdb({ token: tmdbToken, apiKey: tmdbKey })
         : await refreshFromWatchmode({ apiKey: wmKey })
-      const next = mergeCatalog({ existing, ...result })
-      fs.writeFileSync(temp, JSON.stringify(next, null, 2) + '\n')
-      fs.renameSync(temp, target)
+      const next = writeCatalogFile({ targetPath, existing, ...result })
       console.log(`Movie Night catalog updated (${next.status}, ${next.movies.length} movies via ${next.source}) at ${next.refreshedAt}`)
     } catch (e) {
       console.error('Movie Night refresh failed; last successful catalog preserved:', e.message)
