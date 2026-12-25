@@ -8,14 +8,34 @@ import {
   searchServices,
   dueForReverification,
   normalizeServiceUrl,
+  FORBIDDEN_PUBLIC_FIELDS,
 } from './query-service-registry.mjs'
 
 const registry = loadRegistry()
 
 test('lab/service-research-registry.json passes full schema and invariant validation (#241, #300)', () => {
   assert.deepEqual(validateRegistry(registry), [])
-  assert.ok(registry.services.length >= 15, 'expected seeded services from existing Lab research')
+  assert.equal(registry.services.length, 23, 'expected all 23 PR #36 baseline seeded services preserved')
   assert.ok(registry.enums.status.includes('retired'), 'expected retired lifecycle status in schema enums')
+})
+
+test('public baseline snapshot preserves PR #36 seed provenance, distinguishes live canonical D1, and excludes private fields', () => {
+  assert.equal(registry.snapshotType, 'public-static-baseline-snapshot')
+  assert.match(registry.seedProvenance, /PR #36/)
+  assert.equal(registry.canonicalLiveRegistry.storage, 'Cloudflare D1 (OBS, private Lab)')
+  assert.equal(registry.canonicalLiveRegistry.privateEditsInPublicSnapshot, false)
+  for (const s of registry.services) {
+    for (const priv of FORBIDDEN_PUBLIC_FIELDS) {
+      assert.equal(Object.hasOwn(s, priv), false, `${s.id} must not expose private field ${priv}`)
+    }
+  }
+  const leaked = {
+    ...registry,
+    services: [{ ...registry.services[0], dismissed: true, dismissedBy: 'gemini-steve_4', audit: [{ action: 'dismiss' }] }],
+  }
+  const errs = validateRegistry(leaked)
+  assert.ok(errs.some(e => e.includes('dismissed') && e.includes('must not appear')))
+  assert.ok(errs.some(e => e.includes('audit') && e.includes('must not appear')))
 })
 
 test('registry is seeded from #239, #240, #123, #218, and #237 and links adopted services to existing inventory', () => {
@@ -56,7 +76,6 @@ test('searchServices filters accurately by query, category, status, creditCardRe
 test('dueForReverification flags stale active services according to per-service cadence and excludes rejected/retired', () => {
   assert.equal(dueForReverification(registry, '2026-12-23').length, 0)
   const after70Days = dueForReverification(registry, '2027-03-03')
-  // 60-day inference candidates (freeai, cerebras, nvidia-nim, ovhcloud-ai-endpoints) are due; 180-day gov feeds are not.
   assert.ok(after70Days.some(s => s.id === 'freeai'))
   assert.ok(!after70Days.some(s => s.id === 'sec-edgar'))
   const afterYear = dueForReverification(registry, '2027-12-24')

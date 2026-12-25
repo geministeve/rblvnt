@@ -28,7 +28,7 @@ function checkLimits(data){
  }
  return problems
 }
-let token='',me,writer,before,criteria={},parent,requestId,serial=0
+let token='',me,writer,reviewer,before,criteria={},parent,requestId,serial=0
 function show(id,yes=true){const n=$(id);if(n)n.hidden=!yes}
 function el(tag,text){const node=document.createElement(tag);node.textContent=text;return node}
 function badge(target,text,tone=''){const b=el('span',text);b.className=tone?'badge '+tone:'badge';target.append(b)}
@@ -55,18 +55,19 @@ async function call(op,args={}){
  if(!r.ok)throw Error(data.error||'Request failed')
  return data
 }
-bind('generate','onclick',safe(async()=>{
+$('generate').onclick=safe(async()=>{
  const k=crypto.randomUUID()+crypto.randomUUID()
  $('private').value=$('key').value=k
  $('digest').value=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(k))),n=>n.toString(16).padStart(2,'0')).join('')
  show('setup')
-}))
-bind('reveal','onclick',()=>$('private').type=$('private').type==='password'?'text':'password')
+})
+$('reveal').onclick=()=>$('private').type=$('private').type==='password'?'text':'password'
 try{const old=localStorage.getItem('rblvnt-workshop-note-v1');if(old){$('old').value=old;show('legacy')}}catch{}
 async function login(resume){
  token=resume?'':$('key').value.trim()
  me=await call('me',{remember:!resume&&$('remember').checked})
  writer=['owner','writer','delegate'].includes(me.role)
+ reviewer=['owner','delegate'].includes(me.role)
  $('private').value=$('key').value=''
  $('who').textContent=me.name+' · '+me.role+(me.storageBytes?' · DB '+Math.ceil(me.storageBytes/1000000)+' MB':'')
  show('gate',false);show('desk');show('lock');show('people',me.role==='owner')
@@ -75,9 +76,9 @@ async function login(resume){
  if(me)showPairControls()
  await view('all')
 }
-bind('login','onsubmit',safe(()=>login(false)))
-bind('resume','onclick',safe(()=>login(true)))
-bind('lock','onclick',safe(async()=>{try{await call('lock')}finally{token='';location.replace('/lab/')}}))
+$('login').onsubmit=safe(()=>login(false))
+$('resume').onclick=safe(()=>login(true))
+$('lock').onclick=safe(async()=>{try{await call('lock')}finally{token='';location.replace('/lab/')}})
 window.onpagehide=()=>{if(me){token='';document.body.replaceChildren()}}
 window.onpageshow=e=>{if(e.persisted)location.reload()}
 function edit(root=null,initial=''){
@@ -97,9 +98,9 @@ function edit(root=null,initial=''){
  $('editor').showModal()
 }
 for(const [name,max] of FIELD_LIMITS)if(typeof form?.elements?.[name]?.addEventListener==='function')form.elements[name].addEventListener('input',()=>updateCount(name,max))
-bind('new','onclick',()=>edit())
-bind('import','onclick',()=>{if($('old').value.length>2000){$('msg').textContent='Copy up to 2,000 characters at a time from your local note.';return}edit(null,$('old').value)})
-bind('close','onclick',()=>$('editor').close())
+$('new').onclick=()=>edit()
+$('import').onclick=()=>{if($('old').value.length>2000){$('msg').textContent='Copy up to 2,000 characters at a time from your local note.';return}edit(null,$('old').value)}
+$('close').onclick=()=>$('editor').close()
 form.onsubmit=safe(async()=>{
  const data=fields(form)
  for(const [name] of FIELD_LIMITS)if(name in data)data[name]=norm(data[name])
@@ -153,7 +154,7 @@ function render(r){
    if(r.current==='open')transition('Claim','claimed')
    if(['claimed','open'].includes(r.current))transition(r.kind==='research'?'Mark research complete':'Resolve','resolved')
    if(r.kind==='research'){
-     if(['open','claimed','resolved'].includes(r.current))action(actions,'Implementation review',()=>openReview(r,'journal'))
+     if(reviewer&&r.current==='resolved')action(actions,'Implementation review',()=>openReview(r,'journal'))
    }else{
      if(['open','claimed','resolved'].includes(r.current))transition('Close','closed')
    }
@@ -198,8 +199,8 @@ async function view(mode){
 for(const b of document.querySelectorAll('nav button'))b.onclick=safe(()=>view(b.dataset.view||'cards'))
 filters.onsubmit=safe(async()=>{criteria=fields(filters);$('heading').textContent='Search results';await load()})
 if(filters?.querySelector)filters.querySelector('[type=reset]').onclick=safe(()=>view('all'))
-bind('more','onclick',safe(()=>load(true)))
-bind('export','onclick',safe(async()=>{
+$('more').onclick=safe(()=>load(true))
+$('export').onclick=safe(async()=>{
  let cursor,parts=[],total=0
  const query={...criteria}
  const file=window.showSaveFilePicker?await (await window.showSaveFilePicker({suggestedName:'lab.jsonl'})).createWritable():null
@@ -220,7 +221,7 @@ bind('export','onclick',safe(async()=>{
   }
   $('msg').textContent='Exported '+total+' entries'
  }catch(e){await file?.abort();throw e}
-}))
+})
 
 // Open Research queue and mandatory Implementation Review (#296).
 let researchRun=0,reviewContext=null,reviewReqId=''
@@ -230,10 +231,11 @@ function syncReviewFields(){
  const d=rf.elements.decision.value
  show('reviewForwardFields',d==='move_forward')
  show('reviewWaitFields',d==='wait')
+ show('reviewAuthFields',me?.role==='delegate')
 }
 function openReview(item,source='research'){
  const rf=$('reviewForm'),dlg=$('reviewDialog')
- if(!rf||!dlg)return
+ if(!rf||!dlg||!reviewer||item.current!=='resolved')return
  reviewContext={item,source}
  reviewReqId=crypto.randomUUID()
  rf.reset()
@@ -251,9 +253,15 @@ if(typeof $('reviewForm')?.elements?.decision?.addEventListener==='function')$('
 bind('closeReview','onclick',()=>$('reviewDialog')?.close())
 bind('reviewForm','onsubmit',safe(async()=>{
  if(!reviewContext)return
+ if(!reviewer||reviewContext.item.current!=='resolved')throw Error('Owner or authorized delegate review on a resolved research ticket is required.')
  const rf=$('reviewForm'),data=fields(rf)
  const payload={parent:reviewContext.item.id,decision:data.decision,rationale:data.rationale,latest:reviewContext.item.latest,requestId:reviewReqId}
  if(data.ref)payload.ref=data.ref
+ if(me.role==='delegate'){
+   const authId=String(data.ownerAuthId||'').trim()
+   if(!authId)throw Error('Delegates must enter a verifiable ownerAuthId from owner lab_research_authorize (a directed flag alone is insufficient).')
+   payload.ownerAuthId=authId
+ }
  if(data.decision==='move_forward'){
    const ids=parseIdList(data.linkedTickets)
    if(!ids.length)throw Error('Enter at least one linked implementation ticket ID.')
@@ -285,7 +293,7 @@ function renderResearchCard(target,item){
  if(item.review){
    const box=el('div','')
    box.className='closure'
-   box.append(el('small','Last review ('+item.review.decision.toUpperCase()+') by '+displayActor(item.review.reviewer)+' · '+new Date(item.review.reviewedAt).toLocaleString()),el('p',item.review.rationale))
+   box.append(el('small','Last review ('+item.review.decision.toUpperCase()+') by '+displayActor(item.review.reviewer)+(item.review.ownerAuthId?' · auth '+item.review.ownerAuthId:'')+' · '+new Date(item.review.reviewedAt).toLocaleString()),el('p',item.review.rationale))
    card.append(box)
  }
  card.append(el('small',[item.tags,item.ref].filter(Boolean).join('  /  ')))
@@ -302,7 +310,7 @@ function renderResearchCard(target,item){
        await call('status',{parent:item.id,state:'resolved',note,latest:item.latest});await loadResearch()
      }))
    }
-   action(actions,'Review decision',()=>openReview(item,'research'))
+   if(reviewer&&item.current==='resolved')action(actions,'Review decision',()=>openReview(item,'research'))
    if(item.current==='resolved')action(actions,'Reopen to active',safe(async()=>{
      const note=prompt('Reopen research #'+item.id+' · brief reason');if(!note?.trim())return
      await call('status',{parent:item.id,state:'open',note,latest:item.latest});await loadResearch()
@@ -355,7 +363,7 @@ function updateServiceTabPills(counts={}){
 }
 function openServiceModal(svc=null,reactivate=false){
  const sf=$('serviceForm'),dlg=$('serviceDialog')
- if(!sf||!dlg)return
+ if(!sf||!dlg||!writer)return
  sf.reset()
  serviceEditMode=!!svc
  serviceReqId=crypto.randomUUID()
@@ -540,13 +548,13 @@ async function roster(){
   $('roster').append(item)
  }
 }
-bind('issue','onsubmit',safe(async()=>{
+$('issue').onsubmit=safe(async()=>{
  const result=await call('issue',fields($('issue')))
  $('once').value=result.key
  show('issued')
  $('issue').reset()
  await roster()
-}))
+})
 
 const discovery=$('discovery')
 let nextOffset,capQuery={},capRun=0
@@ -579,8 +587,8 @@ async function discover(more=false){
  }
  show('capMore',page.next!==null)
 }
-if(discovery)discovery.onsubmit=safe(()=>discover())
-bind('capMore','onclick',safe(()=>discover(true)))
+discovery.onsubmit=safe(()=>discover())
+$('capMore').onclick=safe(()=>discover(true))
 
 let pageOfMail=null,mailVersion=0,retryMail
 async function enterChannel(){
@@ -623,9 +631,9 @@ async function refreshMail(older=false){
  $('channelStatus').textContent=list.childElementCount?list.childElementCount+' messages shown':'No messages here yet.'
  show('olderMail',!!data.before)
 }
-bind('mailFilters','onsubmit',safe(()=>refreshMail()))
-bind('olderMail','onclick',safe(()=>refreshMail(true)))
-bind('dispatch','onsubmit',safe(async()=>{
+$('mailFilters').onsubmit=safe(()=>refreshMail())
+$('olderMail').onclick=safe(()=>refreshMail(true))
+$('dispatch').onsubmit=safe(async()=>{
  const args={body:$('bodyText').value.trim(),to:$('recipient').value}
  if($('linkTicket').value)args.ticket=$('linkTicket').valueAsNumber
  const payload=JSON.stringify(args)
@@ -635,7 +643,7 @@ bind('dispatch','onsubmit',safe(async()=>{
  if($('bodyText').value.trim()===args.body)$('bodyText').value=''
  $('scope').value='team';$('mailTicket').value=args.ticket||''
  await refreshMail()
-}))
+})
 
 // Never forward a credential or a caller-supplied redirect URL to ChatGPT.
 const pairing=location.hash.startsWith('#connect=')&&window.self===window.top
@@ -675,8 +683,8 @@ function returnToChat(result){
  url.search=new URLSearchParams({...result,iss:issuer,state:pairParams.get('state')||''})
  location.replace(url.href)
 }
-bind('denyPair','onclick',()=>returnToChat({error:'access_denied'}))
-bind('approvePair','onclick',safe(async()=>{
+$('denyPair').onclick=()=>returnToChat({error:'access_denied'})
+$('approvePair').onclick=safe(async()=>{
  if(!pairing||!account||me?.role!=='owner'||window.self!==window.top)return
  try{
    const {code}=await call('connect',{request:pairRequest,approve:true,account})
@@ -684,7 +692,7 @@ bind('approvePair','onclick',safe(async()=>{
    show('approvePair',false)
    returnToChat({code})
  }catch(e){$('pairStatus').textContent=e.message}
-}))
+})
 async function refreshPairs(){
  const box=$('pairList')
  if(!box||me?.role!=='owner')return
@@ -705,7 +713,7 @@ async function refreshPairs(){
    box.append(row)
  }
 }
-bind('disconnectPair','onclick',safe(async()=>{
+$('disconnectPair').onclick=safe(async()=>{
  const phrase='DISCONNECT ALL'
  const entered=prompt('Global revocation disconnects ALL connected OAuth clients and cancels pending approvals.\n\nType '+phrase+' to confirm:')
  if(entered!==phrase)return
@@ -713,4 +721,4 @@ bind('disconnectPair','onclick',safe(async()=>{
  $('msg').textContent='All OAuth clients disconnected.'
  await refreshPairs()
  $('msg').scrollIntoView()
-}))
+})

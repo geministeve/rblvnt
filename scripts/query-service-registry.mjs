@@ -3,6 +3,11 @@ import { pathToFileURL } from 'node:url'
 
 export const VALID_STATUSES = ['candidate', 'evaluated', 'rejected', 'adopted', 'retired']
 export const VALID_CARD_VALUES = ['yes', 'no', 'unknown']
+export const FORBIDDEN_PUBLIC_FIELDS = [
+  'dismissed', 'dismissedBy', 'dismissedAt', 'dismissReason',
+  'audit', 'updatedBy', 'updatedAt', 'actorRole', 'reportedModel',
+  'ownerAuthId', 'deteriorationBy', 'privateNotes'
+]
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 const DAY_MS = 86400000
@@ -54,6 +59,9 @@ export function validateRegistry(registry) {
     if (!s || typeof s !== 'object') {
       errors.push(`${label}: entry must be an object`)
       continue
+    }
+    for (const priv of FORBIDDEN_PUBLIC_FIELDS) {
+      if (Object.hasOwn(s, priv)) errors.push(`${label}: private field ${priv} must not appear in public snapshot`)
     }
     if (typeof s.id !== 'string' || !/^[a-z0-9][a-z0-9-]{1,63}$/.test(s.id)) {
       errors.push(`${label}: invalid id slug`)

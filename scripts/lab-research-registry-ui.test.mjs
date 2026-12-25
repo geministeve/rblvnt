@@ -36,7 +36,10 @@ function makeStubHarness(fetchHandler) {
       showModal() { this.open = true },
       close() { this.open = false },
       scrollIntoView() {},
-      querySelector() { return makeNode('button') },
+      querySelector(sel) {
+        if (sel === '.audit-log') return this.children.find(c => c.className === 'audit-log') || null
+        return makeNode('button')
+      },
       addEventListener() {},
       setAttribute() {},
       remove() {},
@@ -54,6 +57,7 @@ function makeStubHarness(fetchHandler) {
     editor: makeNode('dialog'),
     reviewDialog: makeNode('dialog'),
     serviceDialog: makeNode('dialog'),
+    reviewAuthFields: makeNode('div'),
     researchAwaiting: makeNode('div'),
     researchDeferred: makeNode('div'),
     researchActive: makeNode('div'),
@@ -67,7 +71,9 @@ function makeStubHarness(fetchHandler) {
     serviceError: makeNode('p'),
   }
   for (const k of ['title', 'note', 'why', 'tags', 'ref']) nodes.entry.elements[k] = makeNode('input')
-  for (const k of ['decision', 'linkedTickets', 'priority', 'revisitDate', 'rationale', 'ref']) nodes.reviewForm.elements[k] = makeNode('input')
+  for (const k of ['decision', 'linkedTickets', 'priority', 'revisitDate', 'ownerAuthId', 'rationale', 'ref']) {
+    nodes.reviewForm.elements[k] = makeNode('input')
+  }
   for (const k of ['id', 'name', 'url', 'category', 'capabilities', 'freeTierLimits', 'creditCardRequired', 'potentialValue', 'status', 'tickets', 'lastVerified', 'reverifyDays', 'inventoryRef', 'rejectionRationale', 'evidence']) {
     nodes.serviceForm.elements[k] = makeNode('input')
   }
@@ -117,7 +123,7 @@ function makeStubHarness(fetchHandler) {
     },
   }
   vm.runInNewContext(
-    js + '\nthis.__setUser = u => { me = u; writer = ["owner","writer","delegate"].includes(u.role) }; this.__view = view; this.__render = render; this.__loadResearch = loadResearch; this.__loadServices = loadServices',
+    js + '\nthis.__setUser = u => { me = u; writer = ["owner","writer","delegate"].includes(u.role); reviewer = ["owner","delegate"].includes(u.role) }; this.__view = view; this.__render = render; this.__loadResearch = loadResearch; this.__loadServices = loadServices',
     ctx
   )
   return {
@@ -130,12 +136,25 @@ function makeStubHarness(fetchHandler) {
   }
 }
 
-test('lab/index.html exposes Open research and Service registry tabs alongside Integrations plus review & service dialogs', () => {
+const sampleResearchQueue = {
+  asOf: '2026-12-25T15:00:00Z',
+  today: '2026-12-25',
+  counts: { total: 3, active: 1, awaitingReview: 1, deferred: 1, overdueRevisit: 1 },
+  awaitingReview: [{ id: 281, ts: '2026-12-25T01:43:21Z', actor: 'chatgpt-desk', title: 'Slot engine audit', note: 'Completed PoC', current: 'resolved', latest: 285, bucket: 'awaiting_review' }],
+  deferred: [{ id: 237, ts: '2026-12-23T14:13:00Z', actor: 'chatgpt-desk', title: 'Quant Trading Vault', note: 'Deferred', current: 'resolved', latest: 310, bucket: 'deferred', review: { decision: 'wait', rationale: 'Wait for core feeds', revisitDate: '2026-12-20', overdue: true, reviewer: 'owner', reviewedAt: '2026-12-24T00:00:00Z' } }],
+  active: [{ id: 289, ts: '2026-12-25T13:05:17Z', actor: 'chatgpt-desk', title: 'Audit 30 market APIs', note: 'In progress', current: 'open', latest: 289, bucket: 'active' }],
+}
+
+test('lab/index.html preserves main cache tokens, exposes Open research, Service registry, and delegate ownerAuthId fields', () => {
+  assert.ok(html.includes('href="lab.css?v=139"'))
+  assert.ok(html.includes('src="lab.js?v=141"'))
   assert.ok(html.includes('data-view="research">Open research</button>'))
   assert.ok(html.includes('data-view="registry">Integrations</button><button data-view="services">Service registry</button>'))
   assert.ok(html.includes('id="researchView"'))
   assert.ok(html.includes('id="servicesView"'))
   assert.ok(html.includes('id="reviewDialog"'))
+  assert.ok(html.includes('id="reviewAuthFields"'))
+  assert.ok(html.includes('name="ownerAuthId"'))
   assert.ok(html.includes('id="serviceDialog"'))
   assert.ok(html.includes('data-sview="unused_leads"'))
   assert.ok(html.includes('data-sview="dismissed"'))
@@ -144,45 +163,67 @@ test('lab/index.html exposes Open research and Service registry tabs alongside I
   assert.match(css, /\.badge\.danger/)
 })
 
-test('Open Research view renders awaiting review, deferred, and active items, blocks raw Close on research cards, and submits review decisions (#296)', async () => {
-  const harness = makeStubHarness(async body => {
-    if (body.op === 'research_queue') {
-      return {
-        asOf: '2026-12-25T15:00:00Z',
-        today: '2026-12-25',
-        counts: { total: 3, active: 1, awaitingReview: 1, deferred: 1, overdueRevisit: 1 },
-        awaitingReview: [{ id: 281, ts: '2026-12-25T01:43:21Z', actor: 'chatgpt-desk', title: 'Slot engine audit', note: 'Completed PoC', current: 'resolved', latest: 285, bucket: 'awaiting_review' }],
-        deferred: [{ id: 237, ts: '2026-12-23T14:13:00Z', actor: 'chatgpt-desk', title: 'Quant Trading Vault', note: 'Deferred', current: 'resolved', latest: 310, bucket: 'deferred', review: { decision: 'wait', rationale: 'Wait for core feeds', revisitDate: '2026-12-20', overdue: true, reviewer: 'owner', reviewedAt: '2026-12-24T00:00:00Z' } }],
-        active: [{ id: 289, ts: '2026-12-25T13:05:17Z', actor: 'chatgpt-desk', title: 'Audit 30 market APIs', note: 'In progress', current: 'open', latest: 289, bucket: 'active' }],
-      }
+test('Role-specific UI parity with PR #42: reader/commenter/writer cannot trigger final research dispositions; open research cannot be reviewed', async () => {
+  for (const role of ['reader', 'commenter', 'writer']) {
+    const harness = makeStubHarness(async body => {
+      if (body.op === 'research_queue') return sampleResearchQueue
+      return { items: [], before: null }
+    })
+    harness.ctx.__setUser({ name: 'test-' + role, role })
+
+    // Journal render on a resolved research card: never raw Close, and no Implementation review for reader/commenter/writer.
+    harness.ctx.__render({ id: 281, ts: '2026-12-25T01:43:21Z', actor: 'chatgpt-desk', kind: 'research', title: 'Slot engine audit', note: 'Done', current: 'resolved', latest: 285 })
+    const journalActions = harness.nodes.list.children[0].children.at(-1).children.map(b => b.textContent)
+    assert.ok(!journalActions.includes('Close'), `${role} must not see raw Close on research`)
+    assert.ok(!journalActions.includes('Implementation review'), `${role} must not see Implementation review`)
+
+    await harness.ctx.__view('research')
+    const awaitingActions = harness.nodes.researchAwaiting.children[0].children.at(-1).children.map(b => b.textContent)
+    const activeActions = harness.nodes.researchActive.children[0].children.at(-1).children.map(b => b.textContent)
+    assert.ok(!awaitingActions.includes('Review decision'), `${role} must not see Review decision`)
+    assert.ok(!activeActions.includes('Review decision'), `${role} must not see Review decision on active research`)
+    if (role === 'writer') {
+      assert.ok(activeActions.includes('Claim'))
+      assert.ok(activeActions.includes('Mark research complete'))
+    } else {
+      assert.ok(!activeActions.includes('Claim'))
     }
+  }
+})
+
+test('Owner submits direct dispositions on resolved research only (blocked on open); deferred revisit overdue badge renders (#296)', async () => {
+  const harness = makeStubHarness(async body => {
+    if (body.op === 'research_queue') return sampleResearchQueue
     if (body.op === 'research_review') {
-      return { id: 320, parent: body.args.parent, decision: body.args.decision, current: 'closed', latest: 320 }
+      return { id: 320, parent: body.args.parent, decision: body.args.decision, current: body.args.decision === 'wait' ? 'resolved' : 'closed', latest: 320 }
     }
     return { items: [], before: null }
   })
-  harness.ctx.__setUser({ name: 'gemini-steve_4', role: 'writer' })
+  harness.ctx.__setUser({ name: 'owner', role: 'owner' })
 
-  // Journal render on a research ticket must NOT expose raw Close, must expose Implementation review.
-  harness.ctx.__render({ id: 281, ts: '2026-12-25T01:43:21Z', actor: 'chatgpt-desk', kind: 'research', title: 'Slot engine audit', note: 'Done', current: 'resolved', latest: 285 })
-  const journalCard = harness.nodes.list.children[0]
-  const actionLabels = journalCard.children.at(-1).children.map(b => b.textContent)
-  assert.ok(!actionLabels.includes('Close'), 'research cards must not offer raw Close')
-  assert.ok(actionLabels.includes('Implementation review'))
+  // Even for owner, OPEN research in Journal or Open Research view must NOT offer Review decision.
+  harness.ctx.__render({ id: 289, ts: '2026-12-25T13:05:17Z', actor: 'chatgpt-desk', kind: 'research', title: 'Audit 30 market APIs', note: 'Active', current: 'open', latest: 289 })
+  const openJournalActions = harness.nodes.list.children[0].children.at(-1).children.map(b => b.textContent)
+  assert.ok(!openJournalActions.includes('Implementation review'), 'open research cannot be reviewed before resolved')
+  assert.ok(!openJournalActions.includes('Close'), 'research must not offer raw Close')
 
-  // Open Research view loads all three queues and surfaces overdue revisit.
   await harness.ctx.__view('research')
   assert.match(harness.nodes.researchSummary.textContent, /1 awaiting review/)
   assert.match(harness.nodes.researchSummary.textContent, /1 overdue revisit/)
-  assert.equal(harness.nodes.researchAwaiting.children.length, 1)
-  assert.equal(harness.nodes.researchDeferred.children.length, 1)
-  assert.equal(harness.nodes.researchActive.children.length, 1)
+  const activeActions = harness.nodes.researchActive.children[0].children.at(-1).children.map(b => b.textContent)
+  assert.ok(!activeActions.includes('Review decision'), 'active research must not show Review decision')
 
-  // Open review modal on #281 and submit Move Forward with linked implementation tickets + priority.
+  // Deferred card surfaces revisit date and OVERDUE REVISIT badge.
+  const deferredBadges = harness.nodes.researchDeferred.children[0].children[2].children.map(b => b.textContent)
+  assert.ok(deferredBadges.some(t => t.includes('WAIT · REVISIT 2026-12-20')))
+  assert.ok(deferredBadges.includes('OVERDUE REVISIT'))
+
+  // Owner submits Move Forward directly without ownerAuthId.
   const reviewBtn = harness.nodes.researchAwaiting.children[0].children.at(-1).children.find(b => b.textContent === 'Review decision')
   assert.ok(reviewBtn)
   reviewBtn.onclick()
   assert.equal(harness.nodes.reviewDialog.open, true)
+  assert.equal(harness.nodes.reviewAuthFields.hidden, true, 'owner does not need delegate ownerAuthId field')
   harness.nodes.reviewForm.elements.decision.value = 'move_forward'
   harness.nodes.reviewForm.elements.linkedTickets.value = '#305, 306'
   harness.nodes.reviewForm.elements.priority.value = 'high'
@@ -193,84 +234,160 @@ test('Open Research view renders awaiting review, deferred, and active items, bl
   assert.deepEqual(revCall.args.linkedTickets, [305, 306])
   assert.equal(revCall.args.priority, 'high')
   assert.equal(revCall.args.decision, 'move_forward')
+  assert.equal(revCall.args.ownerAuthId, undefined)
 })
 
-test('Service Registry view supports Unused Leads dismiss/restore, retirement, and adopted deterioration flagging (#297, #299, #300)', async () => {
+test('Delegate review UI requires verifiable ownerAuthId (rejects missing auth / directed-only) and sends ownerAuthId when provided', async () => {
   const harness = makeStubHarness(async body => {
-    if (body.op === 'service_search') {
+    if (body.op === 'research_queue') return sampleResearchQueue
+    if (body.op === 'research_review') {
+      return { id: 325, parent: body.args.parent, decision: body.args.decision, ownerAuthId: body.args.ownerAuthId, current: 'resolved', latest: 325 }
+    }
+    return { items: [], before: null }
+  })
+  harness.ctx.__setUser({ name: 'oauth:chatgpt', role: 'delegate' })
+
+  await harness.ctx.__view('research')
+  const reviewBtn = harness.nodes.researchAwaiting.children[0].children.at(-1).children.find(b => b.textContent === 'Review decision')
+  assert.ok(reviewBtn)
+  reviewBtn.onclick()
+  assert.equal(harness.nodes.reviewAuthFields.hidden, false, 'delegate must see ownerAuthId input')
+
+  // Attempting submit without ownerAuthId fails client-side before sending.
+  harness.nodes.reviewForm.elements.decision.value = 'wait'
+  harness.nodes.reviewForm.elements.revisitDate.value = '2027-01-15'
+  harness.nodes.reviewForm.elements.rationale.value = 'Owner directed wait until after Q1.'
+  harness.nodes.reviewForm.elements.ownerAuthId.value = ''
+  await harness.nodes.reviewForm.onsubmit({ preventDefault() {} })
+  assert.equal(harness.calls.filter(c => c.op === 'research_review').length, 0)
+  assert.match(harness.nodes.reviewError.textContent, /ownerAuthId/i)
+
+  // Providing verifiable ownerAuthId sends exact payload to research_review.
+  harness.nodes.reviewForm.elements.ownerAuthId.value = 'ra_verified_token_123'
+  await harness.nodes.reviewForm.onsubmit({ preventDefault() {} })
+  const revCall = harness.calls.find(c => c.op === 'research_review')
+  assert.ok(revCall)
+  assert.equal(revCall.args.decision, 'wait')
+  assert.equal(revCall.args.revisitDate, '2027-01-15')
+  assert.equal(revCall.args.ownerAuthId, 'ra_verified_token_123')
+})
+
+test('Service Registry UI enforces role parity (read-only for reader/commenter; dismiss, restore, retire, deterioration, and audit history for writers)', async () => {
+  const sampleServices = {
+    asOf: '2026-12-25T15:00:00Z',
+    today: '2026-12-25',
+    total: 3,
+    next: null,
+    counts: { all: 23, unusedLeads: 19, adopted: 1, overdue: 1, deteriorated: 0, dismissed: 1, inactive: 1 },
+    categories: ['data-feed', 'inference'],
+    items: [
+      {
+        id: 'freeai', name: 'FreeAI.com', url: 'https://www.freeai.com/', category: 'inference',
+        capabilities: 'OpenAI-compatible inference', freeTierLimits: 'Unverified', creditCardRequired: 'unknown',
+        potentialValue: 'Fallback LLM', status: 'candidate', rejectionRationale: null, inventoryRef: null,
+        tickets: [239], lastVerified: '2026-12-23', reverifyDays: 60, ageDays: 2, reverifyBy: '2027-02-21',
+        overdue: false, deteriorationFlag: false, dismissed: false, updatedBy: 'migration', updatedAt: '2026-12-23T21:17:21Z',
+      },
+      {
+        id: 'val-town', name: 'Val Town', url: 'https://www.val.town/', category: 'compute-storage',
+        capabilities: 'Hosted JS cron', freeTierLimits: 'Unverified', creditCardRequired: 'unknown',
+        potentialValue: 'Prototyping', status: 'candidate', rejectionRationale: null, inventoryRef: null,
+        tickets: [240], lastVerified: '2026-12-23', reverifyDays: 90, ageDays: 2, reverifyBy: '2027-03-23',
+        overdue: false, deteriorationFlag: false, dismissed: true, dismissedBy: 'gemini-steve_4',
+        dismissedAt: '2026-12-25T12:00:00Z', dismissReason: 'Redundant with Workers',
+        updatedBy: 'gemini-steve_4', updatedAt: '2026-12-25T12:00:00Z',
+      },
+      {
+        id: 'sec-edgar', name: 'SEC EDGAR API', url: 'https://www.sec.gov/edgar/sec-api-documentation', category: 'data-feed',
+        capabilities: 'SEC filings', freeTierLimits: '10 req/sec', creditCardRequired: 'no',
+        potentialValue: 'Company filings', status: 'adopted', rejectionRationale: null, inventoryRef: 'SEC EDGAR',
+        tickets: [240], lastVerified: '2026-12-23', reverifyDays: 180, ageDays: 2, reverifyBy: '2027-06-21',
+        overdue: false, deteriorationFlag: false, dismissed: false, updatedBy: 'migration', updatedAt: '2026-12-23T21:17:21Z',
+      },
+    ],
+  }
+
+  // Reader & commenter see Audit history only (no write/dismiss/retire/deterioration buttons).
+  for (const role of ['reader', 'commenter']) {
+    const roHarness = makeStubHarness(async body => {
+      if (body.op === 'service_search' && body.args.id) {
+        return { service: sampleServices.items[0], audit: [{ ts: '2026-12-25T12:00:00Z', actor: 'migration', action: 'seed', summary: 'Seeded from PR #36' }] }
+      }
+      return sampleServices
+    })
+    roHarness.ctx.__setUser({ name: 'test-' + role, role })
+    await roHarness.ctx.__view('services')
+    const labels = roHarness.nodes.serviceList.children[0].children.at(-1).children.map(b => b.textContent)
+    assert.ok(labels.includes('Audit history'))
+    for (const forbidden of ['Edit / Re-verify', 'Dismiss', 'Restore lead', 'Retire', 'Flag deterioration']) {
+      assert.ok(!labels.includes(forbidden), `${role} must not see ${forbidden}`)
+    }
+  }
+
+  // Writer supports dismiss, restore, retire, adopted deterioration flagging, and audit history inspection.
+  const harness = makeStubHarness(async body => {
+    if (body.op === 'service_search' && body.args.id) {
       return {
-        asOf: '2026-12-25T15:00:00Z',
-        today: '2026-12-25',
-        total: 2,
-        next: null,
-        counts: { all: 23, unusedLeads: 20, adopted: 1, overdue: 1, deteriorated: 0, dismissed: 1, inactive: 1 },
-        categories: ['data-feed', 'inference'],
-        items: [
-          {
-            id: 'freeai', name: 'FreeAI.com', url: 'https://www.freeai.com/', category: 'inference',
-            capabilities: 'OpenAI-compatible inference', freeTierLimits: 'Unverified', creditCardRequired: 'unknown',
-            potentialValue: 'Fallback LLM', status: 'candidate', rejectionRationale: null, inventoryRef: null,
-            tickets: [239], lastVerified: '2026-12-23', reverifyDays: 60, ageDays: 2, reverifyBy: '2027-02-21',
-            overdue: false, deteriorationFlag: false, dismissed: false, updatedBy: 'migration', updatedAt: '2026-12-23T21:17:21Z',
-          },
-          {
-            id: 'sec-edgar', name: 'SEC EDGAR API', url: 'https://www.sec.gov/edgar/sec-api-documentation', category: 'data-feed',
-            capabilities: 'SEC filings', freeTierLimits: '10 req/sec', creditCardRequired: 'no',
-            potentialValue: 'Company filings', status: 'adopted', rejectionRationale: null, inventoryRef: 'SEC EDGAR',
-            tickets: [240], lastVerified: '2026-12-23', reverifyDays: 180, ageDays: 2, reverifyBy: '2027-06-21',
-            overdue: false, deteriorationFlag: false, dismissed: false, updatedBy: 'migration', updatedAt: '2026-12-23T21:17:21Z',
-          },
+        service: sampleServices.items[1],
+        audit: [
+          { ts: '2026-12-23T21:17:21Z', actor: 'migration', action: 'seed', summary: 'Seeded from PR #36' },
+          { ts: '2026-12-25T12:00:00Z', actor: 'gemini-steve_4', action: 'dismiss', summary: 'Redundant with Workers' },
         ],
       }
     }
+    if (body.op === 'service_search') return sampleServices
     if (body.op === 'service_dismiss') {
-      return { action: body.args.action, auditId: 10, service: { id: body.args.id, name: 'FreeAI.com', dismissed: body.args.action === 'dismiss' } }
+      return { action: body.args.action, auditId: 10, service: { id: body.args.id, name: body.args.id, dismissed: body.args.action === 'dismiss' } }
     }
     if (body.op === 'service_upsert') {
-      return { action: 'flagged_deterioration', auditId: 11, service: { id: body.args.id, name: 'SEC EDGAR API', status: 'adopted', deteriorationFlag: true } }
+      return { action: body.args.status === 'retired' ? 'retired' : 'flagged_deterioration', auditId: 11, service: { id: body.args.id, name: body.args.id, status: body.args.status || 'adopted', deteriorationFlag: !!body.args.deteriorationFlag } }
     }
     return {}
   })
   harness.ctx.__setUser({ name: 'gemini-steve_4', role: 'writer' })
 
   await harness.ctx.__view('services')
-  assert.equal(harness.nodes.serviceList.children.length, 2)
-  const unusedPill = harness.serviceTabButtons.find(b => b.dataset.sview === 'unused_leads')
-  assert.equal(unusedPill.textContent, 'Unused Leads (20)')
+  assert.equal(harness.nodes.serviceList.children.length, 3)
+  assert.equal(harness.serviceTabButtons.find(b => b.dataset.sview === 'unused_leads').textContent, 'Unused Leads (19)')
 
-  // Dismiss candidate lead from Unused Leads queue.
+  // Dismiss candidate lead.
   const freeaiActions = harness.nodes.serviceList.children[0].children.at(-1).children
-  const dismissBtn = freeaiActions.find(b => b.textContent === 'Dismiss')
-  assert.ok(dismissBtn)
   harness.setPrompt('Out of scope for Q1')
-  await dismissBtn.onclick()
-  const dismCall = harness.calls.find(c => c.op === 'service_dismiss')
-  assert.ok(dismCall)
-  assert.equal(dismCall.args.id, 'freeai')
-  assert.equal(dismCall.args.action, 'dismiss')
-  assert.equal(dismCall.args.reason, 'Out of scope for Q1')
+  await freeaiActions.find(b => b.textContent === 'Dismiss').onclick()
+  assert.ok(harness.calls.some(c => c.op === 'service_dismiss' && c.args.id === 'freeai' && c.args.action === 'dismiss'))
+
+  // Retire candidate lead preserves record (calls service_upsert status:'retired').
+  harness.setPrompt('Provider sunset free tier in Q1 verification')
+  await freeaiActions.find(b => b.textContent === 'Retire').onclick()
+  assert.ok(harness.calls.some(c => c.op === 'service_upsert' && c.args.id === 'freeai' && c.args.status === 'retired'))
+
+  // Restore dismissed lead & verify audit trail loads.
+  const valCard = harness.nodes.serviceList.children[1]
+  const valActions = valCard.children.at(-1).children
+  await valActions.find(b => b.textContent === 'Audit history').onclick()
+  const auditBox = valCard.children.find(c => c.className === 'audit-log')
+  assert.ok(auditBox, 'audit trail should render on click')
+  assert.equal(auditBox.children.length, 3, 'header + 2 audit events retained')
+  harness.setPrompt('Re-evaluating for scheduled prototyping')
+  await valActions.find(b => b.textContent === 'Restore lead').onclick()
+  assert.ok(harness.calls.some(c => c.op === 'service_dismiss' && c.args.id === 'val-town' && c.args.action === 'restore'))
 
   // Adopted service has NO Dismiss button, HAS Flag deterioration button.
-  const secActions = harness.nodes.serviceList.children[1].children.at(-1).children
+  const secActions = harness.nodes.serviceList.children[2].children.at(-1).children
   assert.ok(!secActions.some(b => b.textContent === 'Dismiss'))
-  const flagBtn = secActions.find(b => b.textContent === 'Flag deterioration')
-  assert.ok(flagBtn)
   harness.setPrompt('Frequent 429 rate limiting observed across filings endpoint')
-  await flagBtn.onclick()
-  const flagCall = harness.calls.find(c => c.op === 'service_upsert')
-  assert.ok(flagCall)
-  assert.equal(flagCall.args.id, 'sec-edgar')
-  assert.equal(flagCall.args.deteriorationFlag, true)
+  await secActions.find(b => b.textContent === 'Flag deterioration').onclick()
+  assert.ok(harness.calls.some(c => c.op === 'service_upsert' && c.args.id === 'sec-edgar' && c.args.deteriorationFlag === true))
 })
 
-test('onboarding docs (AGENTS.md, LAB.md, lab/LAB.md, lab/guide.html) cover Open Research, Service Registry MCP, and Unused Leads', () => {
+test('onboarding docs (AGENTS.md, LAB.md, lab/LAB.md, lab/guide.html) align with #42 authorization, snapshot vs D1, and Worker-first order', () => {
   const agents = read('AGENTS.md')
   const labMd = read('LAB.md')
   const labCopy = read('lab/LAB.md')
   const guide = read('lab/guide.html')
 
   assert.equal(labMd, labCopy, 'lab/LAB.md must match LAB.md byte for byte')
-  for (const term of ['lab_research_queue', 'lab_research_review', 'lab_service_search', 'lab_service_upsert', 'lab_service_dismiss', 'move_forward']) {
+  for (const term of ['lab_research_queue', 'lab_research_authorize', 'lab_research_review', 'ownerAuthId', 'lab_service_search', 'lab_service_upsert', 'lab_service_dismiss', 'move_forward', 'Worker-first']) {
     assert.ok(agents.includes(term), 'AGENTS.md missing ' + term)
     assert.ok(labMd.includes(term), 'LAB.md missing ' + term)
     assert.ok(guide.includes(term), 'lab/guide.html missing ' + term)

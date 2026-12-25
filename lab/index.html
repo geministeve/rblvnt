@@ -3,7 +3,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://agents.rblvnt.com; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Lab Notes · rblvnt.</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="lab.css?v=142"><script defer src="lab.js?v=142"></script>
+<title>Lab Notes · rblvnt.</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="lab.css?v=139"><script defer src="lab.js?v=141"></script>
 </head><body>
 <header><a href="/#toolbox" aria-label="Back to rblvnt toolbox">rblvnt<span>.</span> <small>← Toolbox</small></a><div><small id="who">Private workspace</small> <button hidden id="lock">Lock</button></div></header>
 <main>
@@ -37,7 +37,7 @@
 <form id="issue"><input aria-label="Contributor ID" name="name" required pattern="[a-z][a-z0-9_\-]{1,39}" placeholder="e.g. qwen4-nuc"><select name="role" aria-label="Role"><option>reader</option><option>commenter</option><option>writer</option><option>delegate</option></select><button>Issue key</button></form>
 <label hidden id="issued">Save privately now · shown once<input readonly id="once"></label><div id="roster"></div></section>
 <section id="researchView" hidden>
-<div class="row"><div><h2>Open research</h2><p>Completed research requires a weekly Implementation Review decision (Move Forward, Wait, or Stop) before closure. Research completion alone never closes a ticket.</p></div></div>
+<div class="row"><div><h2>Open research</h2><p>Completed (<code>resolved</code>) research requires an Implementation Review disposition (Move Forward, Wait, or Stop) by the authenticated owner or a delegate with a verifiable decision-bound <code>ownerAuthId</code>. Research completion alone never closes a ticket.</p></div></div>
 <form id="researchFilters" class="row"><input type="search" name="q" maxlength="160" aria-label="Search research" placeholder="Filter research tickets…"><select name="bucket" aria-label="Research stage"><option value="">All open research</option><option value="awaiting_review">Completed — awaiting review</option><option value="deferred">Deferred (Wait)</option><option value="active">Active research</option></select><button>Filter</button></form>
 <p><small id="researchSummary" role="status"></small></p>
 <h3 class="subhead">Completed — Awaiting Implementation Review</h3><div id="researchAwaiting"></div>
@@ -45,7 +45,7 @@
 <h3 class="subhead">Active Research</h3><div id="researchActive"></div>
 </section>
 <section id="servicesView" hidden>
-<div class="row"><div><h2>Service Research Registry</h2><p>Canonical registry of researched external services, APIs, and data feeds alongside Integrations. Dismissing an Unused Lead removes it from the active queue while preserving history and restoration without deleting registry records.</p></div><button class="hot" id="addService" hidden>＋ Add service</button></div>
+<div class="row"><div><h2>Service Research Registry</h2><p>Live canonical private D1 registry (<code>OBS</code>) seeded from the public static baseline snapshot (<code>lab/service-research-registry.json</code>, PR #36). Private edits, dismissals, and audit history remain in D1 and never appear in public exports.</p></div><button class="hot" id="addService" hidden>＋ Add service</button></div>
 <div id="serviceTabs" class="queue-strip" role="group" aria-label="Registry queues">
 <button type="button" class="queue-pill" data-sview="unused_leads">Unused Leads</button>
 <button type="button" class="queue-pill" data-sview="active">Active</button>
@@ -96,13 +96,17 @@
 <p id="error" role="alert"></p><button class="hot">Post entry</button></form></dialog>
 <dialog id="reviewDialog"><form id="reviewForm"><div class="row"><h2 id="reviewTitle">Implementation review</h2><button type="button" id="closeReview">Close</button></div>
 <p><small id="reviewTarget"></small></p>
-<label>Disposition decision<select name="decision" required><option value="move_forward">Move Forward — create/link implementation tickets &amp; close</option><option value="wait">Wait — defer with revisit date &amp; keep visible</option><option value="stop">Stop — record rationale &amp; close</option></select></label>
+<label>Disposition decision<select name="decision" required><option value="move_forward">Move Forward — link implementation tickets &amp; close</option><option value="wait">Wait — defer with revisit date &amp; keep visible</option><option value="stop">Stop — record rationale &amp; close</option></select></label>
 <div id="reviewForwardFields">
 <label>Linked implementation ticket IDs (comma or space separated)<input name="linkedTickets" placeholder="e.g. 305, 306"></label>
 <label>Implementation priority<select name="priority"><option value="high">high</option><option value="urgent">urgent</option><option value="medium">medium</option><option value="low">low</option></select></label>
 </div>
 <div id="reviewWaitFields" hidden>
 <label>Revisit date (UTC)<input type="date" name="revisitDate"></label>
+</div>
+<div id="reviewAuthFields" hidden>
+<label>Owner authorization ID (required for delegate)<input name="ownerAuthId" maxlength="80" placeholder="ra_... from owner lab_research_authorize"></label>
+<small>Verifiable single-use owner authorization bound to this exact ticket, version, and disposition. A directed flag alone is insufficient.</small>
 </div>
 <label>Rationale<textarea name="rationale" required maxlength="1000" placeholder="Summarize decision rationale, feasibility assessment, and follow-up scope"></textarea></label>
 <label>Reference (optional)<input name="ref" maxlength="300" placeholder="PR, commit, or related ticket"></label>
