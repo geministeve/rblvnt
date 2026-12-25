@@ -45,7 +45,7 @@ test('private Lab lifecycle, FTS, task conflicts and attribution',async()=>{
  assert.equal((await api('search',{state:'claimed'})).items.length,0)
  const p=await api('search',{limit:2})
  assert.ok((await api('search',{before:p.before})).items[0].id<p.before)
- assert.equal((await api('tools/list',{},comment,'/lab/mcp')).result.tools.length,8)
+ assert.equal((await api('tools/list',{},comment,'/lab/mcp')).result.tools.length,10)
  assert.ok((await api('tools/call',{name:'lab_search',arguments:{q:'thrust'}},writer,'/lab/mcp')).result.content[0].text.includes('Sina'))
  await api('revoke',{name:'local'})
  assert.equal((await api('me',{},delegate)).code,401)
@@ -294,4 +294,216 @@ test('pre-upgrade OAuth access is neutral and remains revocable',async()=>{
  assert.equal(JSON.parse((await brief()).result.content[0].text).name,'oauth:legacy')
  await api('revoke',{name:'astra-6-3'})
  assert.equal((await brief()).code,401)
+})
+test('Lab API and OAuth endpoints reject plain-HTTP requests with 403',async()=>{
+ for(const [path,method,body] of [
+  ['/lab','POST',JSON.stringify({op:'brief'})],
+  ['/lab/mcp','POST',JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})],
+  ['/lab/authorize','GET',undefined],
+  ['/lab/token','POST','grant_type=authorization_code']
+ ]){
+  const headers=body?{'Content-Type':path==='/lab/token'?'application/x-www-form-urlencoded':'application/json'}:{}
+  const r=await worker.fetch(new Request('http://agents.rblvnt.com'+path,{method,headers,body}),env,{})
+  assert.equal(r.status,403)
+  assert.deepEqual(await r.json(),{error:'HTTPS required'})
+ }
+})
+test('concurrent OAuth clients stay active, replace only same actor, and support targeted or global disconnect',async()=>{
+ await api('me')
+ await api('disconnect')
+ const writer=(await api('issue',{name:'oauth-tester',role:'writer'})).key
+ const host='https://agents.rblvnt.com',resource=host+'/lab/mcp'
+ const run=(path,init)=>worker.fetch(new Request(host+path,init),env,{})
+ const post=(path,data,type='application/json',headers={})=>run(path,{method:'POST',headers:{'Content-Type':type,'Content-Length':String(data.length),...headers},body:data})
+ const approve=async({client_id,redirect_uri,account})=>{
+  const verifier=crypto.randomUUID()+crypto.randomUUID()
+  const params={resource,client_id,redirect_uri,scope:'lab',response_type:'code',state:'multi-'+account,code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')}
+  const auth=await run('/lab/authorize?'+new URLSearchParams(params))
+  assert.equal(auth.status,302)
+  const raw=decodeURIComponent(new URL(auth.headers.get('Location')).hash.slice(9))
+  const consent=await post('/lab',JSON.stringify({op:'connect',args:{approve:true,request:raw,account}}),'application/json',{Origin:'https://rblvnt.com',Authorization:'Bearer '+key,Cookie:auth.headers.get('Set-Cookie').split(';')[0]})
+  assert.equal(consent.status,200)
+  const {code}=await consent.json()
+  assert.ok(code)
+  return {client_id,redirect_uri,code,verifier}
+ }
+ const exchange=async({client_id,redirect_uri,code,verifier})=>{
+  const res=await post('/lab/token',new URLSearchParams({resource,client_id,redirect_uri,code,code_verifier:verifier,grant_type:'authorization_code'}).toString(),'application/x-www-form-urlencoded')
+  assert.equal(res.status,200)
+  return res.json()
+ }
+ const chatgptClient={client_id:'rblvnt-chatgpt',redirect_uri:'https://chatgpt.com/connector_platform_oauth_redirect',account:'oauth:chatgpt'}
+ const codexClient={client_id:'https://chatgpt.com/oauth/codex/client.json',redirect_uri:'http://127.0.0.1:48002/callback',account:'oauth:codex'}
+ // Concurrent pending approvals do not overwrite each other.
+ const pendingChatgpt=await approve(chatgptClient)
+ const pendingCodex=await approve(codexClient)
+ const chatgpt1=await exchange(pendingChatgpt)
+ const codex=await exchange(pendingCodex)
+ const call=(token,name,args={})=>api('tools/call',{name,arguments:args},token,'/lab/mcp')
+ assert.equal(JSON.parse((await call(chatgpt1.access_token,'lab_brief')).result.content[0].text).name,'oauth:chatgpt')
+ assert.equal(JSON.parse((await call(codex.access_token,'lab_brief')).result.content[0].text).name,'oauth:codex')
+ // Both appear in lab_team and both are valid lab_send recipients.
+ const teamNames=(await api('team')).members.map(m=>m.name)
+ assert.ok(teamNames.includes('oauth:chatgpt'))
+ assert.ok(teamNames.includes('oauth:codex'))
+ const msgGpt=await api('send',{to:'oauth:chatgpt',body:'Hello ChatGPT',requestId:'multi-oauth-chatgpt'})
+ const msgCodex=await api('send',{to:'oauth:codex',body:'Hello Codex',requestId:'multi-oauth-codex'})
+ assert.ok(msgGpt.id&&msgCodex.id)
+ assert.equal(JSON.parse((await call(chatgpt1.access_token,'lab_inbox')).result.content[0].text).items[0].id,msgGpt.id)
+ assert.equal(JSON.parse((await call(codex.access_token,'lab_inbox')).result.content[0].text).items[0].id,msgCodex.id)
+ // Re-connecting oauth:chatgpt replaces only oauth:chatgpt without evicting oauth:codex.
+ const chatgpt2=await exchange(await approve(chatgptClient))
+ assert.equal((await call(chatgpt1.access_token,'lab_brief')).code,401)
+ assert.equal(JSON.parse((await call(chatgpt2.access_token,'lab_brief')).result.content[0].text).name,'oauth:chatgpt')
+ assert.equal(JSON.parse((await call(codex.access_token,'lab_brief')).result.content[0].text).name,'oauth:codex')
+ // Targeted disconnect enforces owner auth and actor allowlist, revoking only the target actor.
+ assert.equal((await api('disconnect',{actor:'oauth:codex'},writer)).code,403)
+ assert.equal((await api('disconnect',{actor:'owner'})).code,400)
+ assert.equal((await api('disconnect',{actor:'oauth:unknown'})).code,400)
+ const waiting=await approve(codexClient)
+ const otherWaiting=await approve(chatgptClient)
+ assert.equal((await api('disconnect_actor',{})).code,400)
+ assert.equal((await api('disconnect_actor',{actor:'oauth:codex'},writer)).code,403)
+ assert.equal((await call(codex.access_token,'lab_brief')).code,200)
+ const scoped=await api('disconnect_actor',{actor:'oauth:codex'})
+ assert.deepEqual({disconnected:scoped.disconnected,scope:scoped.scope,actor:scoped.actor},{disconnected:true,scope:'actor',actor:'oauth:codex'})
+ assert.equal((await call(codex.access_token,'lab_brief')).code,401)
+ assert.equal(JSON.parse((await call(chatgpt2.access_token,'lab_brief')).result.content[0].text).name,'oauth:chatgpt')
+ assert.equal((await api('send',{to:'oauth:codex',body:'Should fail',requestId:'multi-oauth-codex-revoked'})).code,400)
+ const rejected=await post('/lab/token',new URLSearchParams({resource,client_id:waiting.client_id,redirect_uri:waiting.redirect_uri,code:waiting.code,code_verifier:waiting.verifier,grant_type:'authorization_code'}).toString(),'application/x-www-form-urlencoded')
+ assert.equal(rejected.status,400)
+ assert.equal((await rejected.json()).error,'invalid_grant')
+ const remaining=await exchange(otherWaiting)
+ assert.equal((await call(remaining.access_token,'lab_brief')).code,200)
+ assert.equal((await api('disconnect',{actor:'oauth:local'})).scope,'actor')
+ // Global disconnect remains backward-compatible and revokes all remaining OAuth sessions.
+ const global=await api('disconnect')
+ assert.deepEqual({disconnected:global.disconnected,scope:global.scope},{disconnected:true,scope:'all'})
+ assert.equal((await call(remaining.access_token,'lab_brief')).code,401)
+ assert.ok(!(await api('team')).members.some(m=>m.name.startsWith('oauth:')))
+})
+test('scoped MCP lab_status for ChatGPT Desk enforces transitions, verification, idempotency, and role boundaries',async()=>{
+ await api('me')
+ const desk=(await api('issue',{name:'chatgpt-desk',role:'writer'})).key
+ const eng=(await api('issue',{name:'desk-eng',role:'writer'})).key
+ const commenter=(await api('issue',{name:'desk-commenter',role:'commenter'})).key
+ const reader=(await api('issue',{name:'desk-reader',role:'reader'})).key
+ const call=(token,name,args={})=>api('tools/call',{name,arguments:args},token,'/lab/mcp')
+ // Native MCP tools/list exposes lab_status with explicit state enum and non-destructive annotation to writer only.
+ const deskTools=(await api('tools/list',{},desk,'/lab/mcp')).result.tools
+ const statusTool=deskTools.find(t=>t.name==='lab_status')
+ assert.ok(statusTool)
+ assert.deepEqual(statusTool.inputSchema.properties.state,{type:'string',enum:['claimed','open','resolved','closed','archived']})
+ assert.equal(statusTool.annotations.readOnlyHint,false)
+ assert.equal(statusTool.annotations.destructiveHint,false)
+ assert.ok(!deskTools.some(t=>['lab_cards','lab_issue','lab_revoke','lab_connect','lab_disconnect'].includes(t.name)))
+ assert.ok(!(await api('tools/list',{},reader,'/lab/mcp')).result.tools.some(t=>t.name==='lab_status'))
+ assert.ok(!(await api('tools/list',{},commenter,'/lab/mcp')).result.tools.some(t=>t.name==='lab_status'))
+ // Engineer claims and resolves an open ticket; ChatGPT Desk closes verified work via MCP with idempotency and state verification.
+ const {id:ticket}=await api('add',{kind:'roadmap',state:'open',title:'Desk hygiene test',note:'Verify scoped status updates'},desk)
+ const claimed=await api('status',{parent:ticket,state:'claimed',note:'Engineer working'},eng)
+ assert.equal(claimed.code,200)
+ assert.equal(claimed.holder,'desk-eng')
+ // ChatGPT Desk cannot override an active claim held by another contributor.
+ const conflict=await call(desk,'lab_status',{parent:ticket,state:'closed',note:'Cannot hijack claim',latest:claimed.id})
+ assert.equal(conflict.result.isError,true)
+ assert.equal((await api('status',{parent:ticket,state:'closed',note:'Cannot override'},desk)).code,409)
+ const resolved=await api('status',{parent:ticket,state:'resolved',note:'Ready for product close',latest:claimed.id},eng)
+ assert.equal(resolved.code,200)
+ assert.equal(resolved.current,'resolved')
+ assert.equal(resolved.holder,null)
+ assert.equal((await api('status',{parent:ticket,state:'claimed',note:'Reopen first'},desk)).code,409)
+ const closeArgs={parent:ticket,state:'closed',note:'Verified complete',ref:'PR#99',latest:resolved.id,requestId:'desk-close-1',reportedModel:'ChatGPT Desk'}
+ const closeRpc=await call(desk,'lab_status',closeArgs)
+ assert.ok(!closeRpc.result.isError,closeRpc.result.content[0].text)
+ const closed=JSON.parse(closeRpc.result.content[0].text)
+ assert.equal(closed.parent,ticket)
+ assert.equal(closed.actor,'chatgpt-desk')
+ assert.equal(closed.actorRole,'writer')
+ assert.equal(closed.reportedModel,'ChatGPT Desk')
+ assert.equal(closed.previousState,'resolved')
+ assert.equal(closed.state,'closed')
+ assert.equal(closed.current,'closed')
+ assert.equal(closed.holder,null)
+ assert.equal(closed.latest,closed.id)
+ assert.equal((await api('status',{parent:ticket,state:'archived',note:'Reopen first'},desk)).code,409)
+ // Idempotent retry with same requestId succeeds and returns the verified state without duplicating history.
+ const retryRpc=await call(desk,'lab_status',closeArgs)
+ assert.ok(!retryRpc.result.isError,retryRpc.result.content[0].text)
+ const retried=JSON.parse(retryRpc.result.content[0].text)
+ assert.equal(retried.id,closed.id)
+ assert.equal(retried.current,'closed')
+ assert.equal(retried.idempotent,true)
+ // Reusing the same requestId for a different payload fails with conflict.
+ const reuseRpc=await call(desk,'lab_status',{...closeArgs,state:'open',note:'Different payload'})
+ assert.equal(reuseRpc.result.isError,true)
+ assert.match(reuseRpc.result.content[0].text,/Reused requestId/)
+ // Reopening closed work succeeds and returns verified open state.
+ const reopenRpc=await call(desk,'lab_status',{parent:ticket,state:'open',note:'Reopen for follow-up',latest:closed.latest,requestId:'desk-reopen-1'})
+ assert.ok(!reopenRpc.result.isError,reopenRpc.result.content[0].text)
+ const reopened=JSON.parse(reopenRpc.result.content[0].text)
+ assert.equal(reopened.previousState,'closed')
+ assert.equal(reopened.current,'open')
+ // Unauthorized transitions and role/admin boundaries are rejected server-side.
+ assert.equal((await api('status',{parent:ticket,state:'closed',note:'Reader blocked'},reader)).code,403)
+ assert.equal((await api('status',{parent:ticket,state:'closed',note:'Commenter blocked'},commenter)).code,403)
+ assert.equal((await api('status',{parent:ticket,state:'closed',note:'Writer cannot direct',directed:'owner'},desk)).code,403)
+ assert.equal((await api('status',{parent:ticket,state:'closed',note:'Cannot spoof',actor:'owner'},desk)).code,400)
+ // Disallowed transitions from info, archived, closed, and resolved states.
+ const info=await api('add',{kind:'decision',state:'info',title:'Info record',note:'Reference only',why:'Exercise informational record transitions'},desk)
+ assert.equal(info.code,200)
+ const infoId=info.id
+ assert.equal((await api('status',{parent:infoId,state:'resolved',note:'Invalid info->resolved'},desk)).code,409)
+ assert.equal((await api('status',{parent:infoId,state:'closed',note:'Invalid info->closed'},desk)).code,409)
+ const archived=await api('status',{parent:infoId,state:'archived',note:'Retire info'},desk)
+ assert.equal(archived.code,200)
+ assert.equal(archived.current,'archived')
+ for(const bad of ['resolved','closed','claimed']){
+  assert.equal((await api('status',{parent:infoId,state:bad,note:'Invalid archived->'+bad},desk)).code,409)
+ }
+ assert.equal((await api('status',{parent:infoId,state:'open',note:'Reopen archived'},desk)).code,200)
+ // Writer has zero credential or OAuth administration privileges.
+ for(const [op,args] of [['cards',{}],['issue',{name:'rogue',role:'writer'}],['revoke',{name:'desk-eng'}],['disconnect',{}],['disconnect_actor',{actor:'oauth:codex'}]]){
+  assert.equal((await api(op,args,desk)).code,403)
+ }
+})
+
+test('duplicate status requests share one event and a late retry cannot undo a reopen',{timeout:5000},async t=>{
+ const token=(await api('issue',{name:'desk-retries',role:'writer'})).key
+ const {id:parent}=await api('add',{kind:'roadmap',title:'Retry verification',note:'Check concurrency',state:'open'},token)
+ const args={parent,latest:parent,state:'closed',note:'Complete',requestId:'same-close'}
+ const post=changes=>api('status',{...args,...changes},token)
+ // Pause both initial reads before either insert, as on concurrent D1 requests.
+ const barrier=Promise.withResolvers()
+ let reads=0
+ const prepare=env.OBS.prepare
+ t.mock.method(env.OBS,'prepare',sql=>{
+   const query=prepare(sql)
+   if(!sql.includes('FROM lab_log WHERE nonce=?')||!sql.includes('actorRole'))return query
+   return {bind(...args){return {async first(){
+     const row=query.bind(...args).first()
+     if(++reads===2)barrier.resolve()
+     await barrier.promise
+     return row
+   }}}}
+ })
+ const results=await Promise.all([post(),post()])
+ assert.ok(reads>=3)
+ assert.deepEqual(results.map(r=>r.code),[200,200])
+ const first=results.find(r=>!r.idempotent)
+ assert.ok(first)
+ assert.equal(results.find(r=>r.idempotent).id,first.id)
+ const reopen=await post({state:'open',latest:first.id,requestId:'reopen',note:'Revisit'})
+ assert.equal(reopen.current,'open')
+ const replay=await post()
+ assert.equal(replay.id,first.id)
+ assert.equal(replay.latest,reopen.id)
+ assert.equal(replay.current,'open')
+ assert.equal(replay.state,'closed')
+ assert.equal(replay.idempotent,true)
+ assert.equal((await post({latest:reopen.id})).code,409)
+ assert.equal((await post({ref:'different evidence'})).code,409)
+ assert.equal((await post({requestId:''})).code,400)
+ assert.equal((await post({requestId:'stale-close'})).code,409)
+ assert.equal((await api('search',{thread:parent},token)).items.length,3)
 })
