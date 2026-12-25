@@ -133,3 +133,16 @@ test('Gate 5: GitHub Actions workflows enforce least privilege, timeouts, and PR
     assert.match(testWf, /contents:\s*read/, 'test.yml must keep read-only contents permission')
   }
 })
+
+test('Gate 6: #129 runbook mandates zero-bypass default, observed check names, and 4-publisher migration/rollback plan', () => {
+  const doc = fs.readFileSync(path.join(ROOT, 'scripts', 'quality-gates.md'), 'utf8')
+  assert.match(doc, /\*\*`main-tests`\*\*/, 'runbook must document exact main required check name')
+  assert.match(doc, /\*\*`worker-tests`\*\*/, 'runbook must document exact rblvnt.agents required check name')
+  assert.match(doc, /zero bypass actors/i, 'runbook must require zero bypass actors')
+  assert.doesNotMatch(doc, /Bypass list:/i, 'runbook must not recommend a Ruleset bypass list')
+  assert.doesNotMatch(doc, /optionally Repository Admin/i, 'runbook must not recommend optional admin bypass')
+  for (const wf of ['risk.yml', 'thrust.yml', 'apocalypse.yml', 'storefront.yml']) {
+    assert.ok(doc.includes(wf), `runbook must include migration and rollback plan for ${wf}`)
+  }
+  assert.match(doc, /Rollback Procedure/i, 'runbook must include rollback procedures')
+})
