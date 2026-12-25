@@ -1,4 +1,4 @@
-import { labResearchQueue, labResearchReview, labServiceSearch, labServiceUpsert, labServiceDismiss, researchRegistryTools } from './lab-research-registry.js'
+import { assertNotDirectResearchClose, labResearchQueue, labResearchAuthorize, labResearchReview, labServiceSearch, labServiceUpsert, labServiceDismiss, researchRegistryTools } from './lab-research-registry.js'
 export const identity = Object.freeze({ name: 'rblvnt.agents', version: '1.3.4' })
 const secHeaders = Object.freeze({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Strict-Transport-Security': 'max-age=31536000' })
 
@@ -1287,10 +1287,12 @@ async function labRun(env,user,op,a){
   const db=env.OBS
   const {name,role}=user,owner=role==='owner'
   labCheck(a&&typeof a==='object'&&!Array.isArray(a))
-  if(['search','brief','add','status','research_queue','research_review'].includes(op))await ensureAttribution(db,'lab_log')
+  if(['search','brief','add','status'].includes(op))await ensureAttribution(db,'lab_log')
   if(channelSpec.some(row=>row[0]===op))return channel(db,user,op,a)
-  if(op==='research_queue')return labResearchQueue(db,a)
-  if(op==='research_review')return labResearchReview(db,user,a,{labBudget,labFields,labValues})
+  if(op==='status'&&a?.state==='closed'&&['owner','writer','delegate'].includes(role))await assertNotDirectResearchClose(db,a.parent,labCheck)
+  if(op==='research_queue'){await ensureAttribution(db,'lab_log');return labResearchQueue(db,a)}
+  if(op==='research_authorize')return labResearchAuthorize(db,user,a)
+  if(op==='research_review'){await ensureAttribution(db,'lab_log');return labResearchReview(db,user,a,{labBudget,labFields,labValues})}
   if(op==='service_search')return labServiceSearch(db,a)
   if(op==='service_upsert')return labServiceUpsert(db,user,a,{labBudget})
   if(op==='service_dismiss')return labServiceDismiss(db,user,a,{labBudget})
@@ -1321,7 +1323,7 @@ async function labRun(env,user,op,a){
   let root
   if(parent!==null){
     labCheck(Number.isSafeInteger(parent)&&parent>0)
-    root=await db.prepare('SELECT c.*,l.title,l.kind FROM lab_current c JOIN lab_log l ON l.id=c.root WHERE c.root=?').bind(parent).first()
+    root=await db.prepare('SELECT c.*,l.title FROM lab_current c JOIN lab_log l ON l.id=c.root WHERE c.root=?').bind(parent).first()
     labCheck(root,'Use an existing root ID',404)
   }
   const model=reportedModel(a)
@@ -1341,7 +1343,6 @@ async function labRun(env,user,op,a){
       if(result)return result
     }
     if(a.latest!=null)labCheck(root.latest===a.latest,'Task changed. Refresh before updating.',409)
-    labCheck(root.kind!=='research'||state!=='closed','Research tickets require an implementation review decision (move_forward, wait, or stop) before closing. Use lab_research_review.',409)
     labCheck(labTransitions[root.state]?.includes(state),root.state==='closed'?'Reopen closed work first':root.state==='archived'?'Reopen archived work first':state==='closed'?'Reopen before closing':'Transition not allowed',409)
     labCheck(owner||!root.holder||root.holder===name,'State or ownership conflict',409)
     condition=' WHERE EXISTS(SELECT 1 FROM lab_current WHERE root=? AND latest=?)'
