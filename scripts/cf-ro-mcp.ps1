@@ -308,6 +308,9 @@ function Invoke-CloudflareApi {
   if ($raw.StatusCode -lt 200 -or $raw.StatusCode -ge 300) {
     $codes = New-Object System.Collections.ArrayList
     $msgs = New-Object System.Collections.ArrayList
+    if ($raw.StatusCode -ge 300 -and $raw.StatusCode -lt 400) {
+      [void]$msgs.Add("HTTP redirect ($($raw.StatusCode)) rejected: redirects are disabled for read-only Cloudflare diagnostics.")
+    }
     if ($null -ne $parsed -and (Test-HasProperty -Obj $parsed -PropName 'errors') -and $null -ne $parsed.errors) {
       foreach ($e in $parsed.errors) {
         if (Test-HasProperty -Obj $e -PropName 'code') { [void]$codes.Add($e.code) }
@@ -933,8 +936,12 @@ function Handle-McpLine {
 }
 
 function Start-McpStdioLoop {
-  [Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
-  [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+  try {
+    [Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
+    [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+  } catch {
+    # Non-interactive/redirected streams on some Unix hosts disallow setting Console encodings
+  }
 
   while ($true) {
     $line = [Console]::In.ReadLine()

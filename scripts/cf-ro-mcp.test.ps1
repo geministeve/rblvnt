@@ -204,9 +204,16 @@ $script:HttpTransport = {
     }
   }
 
+  if ($Url -match "/accounts/$fakeAcct/workers/scripts/redirect-worker/deployments$") {
+    return [PSCustomObject]@{
+      StatusCode = 302
+      Body       = ''
+    }
+  }
+
   return [PSCustomObject]@{
     StatusCode = 403
-    Body       = '{"success":false,"errors":[{"code":10000,"message":"Authentication error for ' + $fakeAcct + '"}]}'
+    Body       = '{"success":false,"errors":[{"code":10000,"message":"Authentication error for ' + $fakeAcct + ' Bearer ' + $fakeTok + ' owner@example.com"}]}'
   }
 }
 
@@ -299,10 +306,23 @@ try {
   $calcReq = ($script:RecordedRequests | Where-Object { $_.Url -match '/telemetry/query$' } | Select-Object -Last 1).Body | ConvertFrom-Json
   Assert-True ($calcReq.dry -eq $true -and $calcReq.ignoreSeries -eq $true -and $calcReq.parameters.needle.isRegex -eq $false -and $calcReq.parameters.filters.Count -eq 3) 'cf_observability_query calculations builds dry=true + non-regex needle + 3 filters'
 
-  # Cloudflare 403 error message redacts accountId
+  # Cloudflare 403 error message redacts accountId, dummy token, Bearer header, and email
   $errRaw = Handle-McpLine -Line '{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"cf_worker_deployments","arguments":{"script_name":"other-worker"}}}'
   $errObj = $errRaw | ConvertFrom-Json
-  Assert-True ($errObj.result.isError -eq $true -and $errRaw -notmatch [Regex]::Escape($fakeAcct) -and $errRaw -match 'REDACTED_ACCOUNT_ID') 'HTTP 403 error response redacts accountId'
+  Assert-True (
+    $errObj.result.isError -eq $true -and
+    $errRaw -notmatch [Regex]::Escape($fakeAcct) -and
+    $errRaw -notmatch [Regex]::Escape($fakeTok) -and
+    $errRaw -notmatch 'owner@example\.com' -and
+    $errRaw -match 'REDACTED_ACCOUNT_ID' -and
+    $errRaw -match 'REDACTED_EMAIL'
+  ) 'HTTP 403 error response redacts accountId, dummy token, and email'
+
+  # HTTP 3xx redirects are explicitly rejected and AllowAutoRedirect is disabled in transport
+  Assert-True ($serverSource -match 'AllowAutoRedirect\s*=\s*\$false') 'default HTTP transport disables automatic redirects (AllowAutoRedirect = $false)'
+  $redirRaw = Handle-McpLine -Line '{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"cf_worker_deployments","arguments":{"script_name":"redirect-worker"}}}'
+  $redirObj = $redirRaw | ConvertFrom-Json
+  Assert-True ($redirObj.result.isError -eq $true -and $redirRaw -match '302' -and $redirRaw -match 'redirect') 'HTTP 302 redirect response is explicitly rejected'
 
   # Missing token returns clean error without throwing unhandled exception
   $env:CF_RO_STEVE_TOKEN = ''
@@ -318,15 +338,44 @@ try {
   $unknownToolObj = (Handle-McpLine -Line '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"cf_list_zones","arguments":{}}}') | ConvertFrom-Json
   Assert-True ($unknownToolObj.error.code -eq -32601) 'unknown/excluded zone tool returns JSON-RPC -32601'
 
-  # 11. End-to-end child process stdio smoke test (without ExecutionPolicy Bypass)
+  # 11. End-to-end child process stdio smoke test (portable across pwsh on Linux/macOS and Windows PowerShell 5.1/7)
+  function Resolve-CurrentPowerShellExecutable {
+    try {
+      $procPath = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+      if (-not [string]::IsNullOrWhiteSpace($procPath) -and (Test-Path -LiteralPath $procPath)) {
+        $leaf = [IO.Path]::GetFileName($procPath).ToLowerInvariant()
+        if ($leaf -in @('pwsh', 'pwsh.exe', 'powershell.exe', 'powershell')) {
+          return $procPath
+        }
+      }
+    } catch {
+      # Fall through to edition-aware lookup
+    }
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+      $pwshCmd = Get-Command 'pwsh' -ErrorAction SilentlyContinue
+      if ($pwshCmd) { return $pwshCmd.Source }
+    }
+    $winPs = Get-Command 'powershell.exe' -ErrorAction SilentlyContinue
+    if ($winPs) { return $winPs.Source }
+    $fallbackPwsh = Get-Command 'pwsh' -ErrorAction SilentlyContinue
+    if ($fallbackPwsh) { return $fallbackPwsh.Source }
+    throw 'Unable to resolve current PowerShell executable for stdio subprocess smoke test.'
+  }
+
+  $psExe = Resolve-CurrentPowerShellExecutable
   $escapedPath = $ServerPath.Replace("'", "''")
+  $bootstrapCmd = "`$ProgressPreference = 'SilentlyContinue'; & ([ScriptBlock]::Create([IO.File]::ReadAllText('$escapedPath', [Text.Encoding]::UTF8)))"
+  $encodedCmd = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrapCmd))
+
   $psi = New-Object Diagnostics.ProcessStartInfo
-  $psi.FileName = 'powershell.exe'
-  $psi.Arguments = "-NoProfile -NonInteractive -Command `"& ([ScriptBlock]::Create([IO.File]::ReadAllText('$escapedPath')))`""
+  $psi.FileName = $psExe
+  $psi.Arguments = "-NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $encodedCmd"
   $psi.UseShellExecute = $false
   $psi.RedirectStandardInput = $true
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
+  $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+  $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
   $psi.CreateNoWindow = $true
   $proc = [Diagnostics.Process]::Start($psi)
   try {
@@ -338,7 +387,7 @@ try {
     $stderr = $proc.StandardError.ReadToEnd()
     $exited = $proc.WaitForExit(15000)
     $lines = @($stdout -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-    Assert-True ($exited -and $proc.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($stderr)) "child stdio process exits 0 cleanly (stderr='$stderr')"
+    Assert-True ($exited -and $proc.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($stderr)) "child stdio process ($psExe) exits 0 cleanly (stderr='$stderr')"
     Assert-True ($lines.Count -eq 2) "child stdio process outputs exactly 2 JSON-RPC lines (got $($lines.Count))"
     if ($lines.Count -eq 2) {
       $l1 = $lines[0] | ConvertFrom-Json
