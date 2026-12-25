@@ -5,6 +5,7 @@
 const DAY_MS = 86400000
 export const labReviewDecisions = ['move_forward', 'wait', 'stop']
 export const labReviewPriorities = ['urgent', 'high', 'medium', 'low']
+export const labImplKinds = ['change', 'bug', 'roadmap', 'integration', 'priority']
 export const labServiceStatuses = ['candidate', 'evaluated', 'adopted', 'rejected', 'retired']
 export const labServiceCardValues = ['yes', 'no', 'unknown']
 export const labServiceViews = ['active', 'unused_leads', 'overdue', 'adopted', 'dismissed', 'inactive', 'all']
@@ -12,6 +13,7 @@ export const labServiceViews = ['active', 'unused_leads', 'overdue', 'adopted', 
 const labSlug = /^[a-z0-9][a-z0-9-]{1,63}$/
 const labCategory = /^[a-z][a-z0-9-]{1,40}$/
 const labIsoDateRe = /^\d{4}-\d{2}-\d{2}$/
+const labActorRe = /^(?:oauth:[a-z0-9_-]{1,30}|[a-z][a-z0-9_-]{1,39})$/
 
 function labCheck(ok, error = 'Invalid request', code = 400) {
   if (!ok) throw Object.assign(new Error(error), { labCode: code })
@@ -53,12 +55,55 @@ export function normalizeServiceUrl(raw) {
   return { url: s, canonical: 'https://' + host + port + pathname + (qs ? '?' + qs : '') }
 }
 
+export async function assertNotDirectResearchClose(db, parent, checkFn = labCheck) {
+  if (!Number.isSafeInteger(parent) || parent <= 0) return
+  const row = await db.prepare('SELECT kind FROM lab_log WHERE id=? AND parent IS NULL').bind(parent).first()
+  checkFn(
+    row?.kind !== 'research',
+    'Research tickets require an implementation review decision (move_forward, wait, or stop) before closing. Use lab_research_review.',
+    409
+  )
+}
+
 const researchReviewDDL = [
-  "CREATE TABLE IF NOT EXISTS lab_research_review(root INTEGER PRIMARY KEY,decision TEXT NOT NULL,rationale TEXT NOT NULL,linked_tickets TEXT,priority TEXT,revisit_date TEXT,reviewer TEXT NOT NULL,reviewer_role TEXT,reported_model TEXT,reviewed_at TEXT NOT NULL,log_id INTEGER NOT NULL)"
+  "CREATE TABLE IF NOT EXISTS lab_research_review(root INTEGER PRIMARY KEY,decision TEXT NOT NULL,rationale TEXT NOT NULL,linked_tickets TEXT,priority TEXT,revisit_date TEXT,reviewer TEXT NOT NULL,reviewer_role TEXT,reported_model TEXT,reviewed_at TEXT NOT NULL,log_id INTEGER NOT NULL,auth_id TEXT)",
+  "CREATE TABLE IF NOT EXISTS lab_research_auth(auth_id TEXT PRIMARY KEY,root INTEGER NOT NULL,expected_latest INTEGER NOT NULL,decision TEXT NOT NULL,linked_tickets TEXT,priority TEXT,revisit_date TEXT,delegate_actor TEXT,issued_by TEXT NOT NULL,issued_at TEXT NOT NULL,expires_at TEXT NOT NULL,consumed_at TEXT,consumed_by TEXT,consumed_log_id INTEGER)"
 ]
 async function ensureResearchReview(db) {
-  if (await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lab_research_review'").first()) return
-  await db.batch(researchReviewDDL.map(sql => db.prepare(sql)))
+  const hasAuth = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lab_research_auth'").first()
+  if (!hasAuth) await db.batch(researchReviewDDL.map(sql => db.prepare(sql)))
+  const hasAuthCol = async () => !!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lab_research_review' AND sql LIKE '%auth_id%'").first()
+  if (!await hasAuthCol()) {
+    try { await db.prepare('ALTER TABLE lab_research_review ADD COLUMN auth_id TEXT').run() }
+    catch (error) { if (!await hasAuthCol()) throw error }
+  }
+}
+
+async function validateLinkedImplementationTickets(db, parentId, rawLinked) {
+  const linkedTickets = []
+  if (rawLinked !== undefined && rawLinked !== null) {
+    labCheck(Array.isArray(rawLinked) && rawLinked.length <= 20, 'linkedTickets must be an array of up to 20 ticket IDs')
+    for (const tid of rawLinked) {
+      labCheck(Number.isSafeInteger(tid) && tid > 0 && tid !== parentId, 'Invalid linked ticket ID')
+      if (!linkedTickets.includes(tid)) linkedTickets.push(tid)
+    }
+    linkedTickets.sort((x, y) => x - y)
+  }
+  for (const tid of linkedTickets) {
+    const row = await db.prepare('SELECT c.root,c.state,l.kind,l.parent FROM lab_current c JOIN lab_log l ON l.id=c.root WHERE c.root=?').bind(tid).first()
+    labCheck(row && row.parent == null, 'Linked implementation ticket #' + tid + ' not found', 400)
+    labCheck(
+      labImplKinds.includes(row.kind),
+      'Linked ticket #' + tid + ' has kind "' + row.kind + '"; Move Forward requires implementation work (' + labImplKinds.join(', ') + ').',
+      400
+    )
+    labCheck(
+      ['open', 'claimed', 'resolved'].includes(row.state),
+      'Linked implementation ticket #' + tid + ' is ' + row.state + '; link active implementation work.',
+      400
+    )
+  }
+  return linkedTickets
 }
 
 export async function labResearchQueue(db, a = {}) {
@@ -72,7 +117,7 @@ export async function labResearchQueue(db, a = {}) {
   await ensureResearchReview(db)
   const { results } = await db.prepare(
     "SELECT l.id,l.ts,l.actor,l.actorRole,l.reportedModel,l.directed,l.title,l.note,l.why,l.tags,l.ref,c.state AS current,c.holder,c.latest," +
-    "rr.decision,rr.rationale,rr.linked_tickets,rr.priority,rr.revisit_date,rr.reviewer,rr.reviewer_role,rr.reported_model AS review_model,rr.reviewed_at,rr.log_id " +
+    "rr.decision,rr.rationale,rr.linked_tickets,rr.priority,rr.revisit_date,rr.reviewer,rr.reviewer_role,rr.reported_model AS review_model,rr.reviewed_at,rr.log_id,rr.auth_id " +
     "FROM lab_log l JOIN lab_current c ON c.root=l.id LEFT JOIN lab_research_review rr ON rr.root=l.id " +
     "WHERE l.parent IS NULL AND l.kind='research' AND c.state IN ('open','claimed','resolved') ORDER BY l.id DESC"
   ).all()
@@ -103,6 +148,7 @@ export async function labResearchQueue(db, a = {}) {
         ...r.revisit_date ? { revisitDate: r.revisit_date, overdue } : {},
         reviewer: r.reviewer, ...r.reviewer_role ? { reviewerRole: r.reviewer_role } : {},
         ...r.review_model ? { reportedModel: r.review_model } : {},
+        ...r.auth_id ? { ownerAuthId: r.auth_id } : {},
         reviewedAt: r.reviewed_at, logId: r.log_id, active: r.log_id === r.latest
       }
     }
@@ -118,12 +164,60 @@ export async function labResearchQueue(db, a = {}) {
   }
 }
 
+export async function labResearchAuthorize(db, user, a = {}) {
+  labCheck(user.role === 'owner', 'Only the authenticated Lab owner may authorize a research disposition.', 403)
+  const allowed = ['parent', 'decision', 'linkedTickets', 'priority', 'revisitDate', 'delegateActor', 'latest', 'ttlMinutes']
+  labCheck(Object.keys(a).every(k => allowed.includes(k)), 'Unknown or restricted field')
+  labCheck(Number.isSafeInteger(a.parent) && a.parent > 0, 'Valid research ticket ID required')
+  const decision = labString(a.decision, 20, true)
+  labCheck(labReviewDecisions.includes(decision), 'Decision must be move_forward, wait, or stop')
+  const priority = a.priority != null && a.priority !== '' ? labString(a.priority, 20, true) : null
+  if (priority) labCheck(labReviewPriorities.includes(priority), 'Priority must be urgent, high, medium, or low')
+  const revisitDate = labIsoDate(a.revisitDate, decision === 'wait')
+  const delegateActor = a.delegateActor != null && a.delegateActor !== '' ? labString(a.delegateActor, 50, true) : null
+  if (delegateActor) labCheck(labActorRe.test(delegateActor), 'Invalid delegateActor')
+  const ttlMinutes = a.ttlMinutes ?? 60
+  labCheck(Number.isInteger(ttlMinutes) && ttlMinutes >= 1 && ttlMinutes <= 1440, 'ttlMinutes must be an integer between 1 and 1440')
+  if (a.latest != null) labCheck(Number.isSafeInteger(a.latest) && a.latest > 0)
+  await ensureResearchReview(db)
+  const root = await db.prepare('SELECT c.*,l.title,l.kind FROM lab_current c JOIN lab_log l ON l.id=c.root WHERE c.root=?').bind(a.parent).first()
+  labCheck(root, 'Use an existing root ID', 404)
+  labCheck(root.kind === 'research', 'Implementation review applies to research tickets only', 400)
+  labCheck(root.state === 'resolved', 'Research ticket must be in resolved state before issuing disposition authorization.', 409)
+  if (a.latest != null) labCheck(root.latest === a.latest, 'Task changed. Refresh before authorizing.', 409)
+  const linkedTickets = await validateLinkedImplementationTickets(db, a.parent, a.linkedTickets)
+  if (decision === 'move_forward') {
+    labCheck(linkedTickets.length > 0, 'Move Forward requires at least one linked implementation ticket ID')
+    labCheck(!!priority, 'Move Forward requires a priority (urgent, high, medium, or low)')
+    labCheck(!revisitDate, 'Move Forward cannot include revisitDate')
+  }
+  if (decision === 'stop') labCheck(!revisitDate, 'Stop cannot include revisitDate')
+  const authId = 'ra_' + crypto.randomUUID().replaceAll('-', '')
+  const nowMs = Date.now()
+  const issuedAt = new Date(nowMs).toISOString()
+  const expiresAt = new Date(nowMs + ttlMinutes * 60000).toISOString()
+  const linkedJson = linkedTickets.length ? JSON.stringify(linkedTickets) : null
+  await db.prepare(
+    'INSERT INTO lab_research_auth(auth_id,root,expected_latest,decision,linked_tickets,priority,revisit_date,delegate_actor,issued_by,issued_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)'
+  ).bind(authId, a.parent, root.latest, decision, linkedJson, priority, revisitDate, delegateActor, user.name, issuedAt, expiresAt).run()
+  return { authId, parent: a.parent, expectedLatest: root.latest, decision, linkedTickets, priority, revisitDate, delegateActor, issuedBy: user.name, issuedAt, expiresAt }
+}
+
 export async function labResearchReview(db, user, a, { labBudget, labFields, labValues }) {
   const { name, role } = user, owner = role === 'owner'
-  labCheck(['owner', 'writer', 'delegate'].includes(role), 'Writer access required', 403)
-  const allowed = ['parent', 'decision', 'rationale', 'linkedTickets', 'priority', 'revisitDate', 'ref', 'directed', 'latest', 'requestId', 'reportedModel']
+  // Strict disposition authorization: owner directly, or delegate with verifiable decision-bound ownerAuthId.
+  labCheck(owner || role === 'delegate', 'Owner disposition or delegate with verifiable owner authorization required.', 403)
+  const allowed = ['parent', 'decision', 'rationale', 'linkedTickets', 'priority', 'revisitDate', 'ref', 'directed', 'ownerAuthId', 'latest', 'requestId', 'reportedModel']
   labCheck(Object.keys(a).every(k => allowed.includes(k)), 'Unknown or restricted field')
   if (a.directed != null) labCheck(role === 'delegate' && a.directed === 'owner', 'Delegated posting permission required', 403)
+  const ownerAuthId = a.ownerAuthId != null && a.ownerAuthId !== '' ? labString(a.ownerAuthId, 80, true) : null
+  if (!owner) {
+    labCheck(
+      !!ownerAuthId,
+      'A directed flag alone is insufficient; verifiable owner authorization (ownerAuthId) bound to this exact decision is required.',
+      403
+    )
+  }
   labCheck(Number.isSafeInteger(a.parent) && a.parent > 0, 'Valid research ticket ID required')
   const decision = labString(a.decision, 20, true)
   labCheck(labReviewDecisions.includes(decision), 'Decision must be move_forward, wait, or stop')
@@ -135,15 +229,7 @@ export async function labResearchReview(db, user, a, { labBudget, labFields, lab
   const root = await db.prepare('SELECT c.*,l.title,l.kind FROM lab_current c JOIN lab_log l ON l.id=c.root WHERE c.root=?').bind(a.parent).first()
   labCheck(root, 'Use an existing root ID', 404)
   labCheck(root.kind === 'research', 'Implementation review applies to research tickets only', 400)
-  let linkedTickets = []
-  if (a.linkedTickets !== undefined && a.linkedTickets !== null) {
-    labCheck(Array.isArray(a.linkedTickets) && a.linkedTickets.length <= 20, 'linkedTickets must be an array of up to 20 ticket IDs')
-    for (const tid of a.linkedTickets) {
-      labCheck(Number.isSafeInteger(tid) && tid > 0 && tid !== a.parent, 'Invalid linked ticket ID')
-      if (!linkedTickets.includes(tid)) linkedTickets.push(tid)
-    }
-    linkedTickets.sort((x, y) => x - y)
-  }
+  const linkedTickets = await validateLinkedImplementationTickets(db, a.parent, a.linkedTickets)
   const priority = a.priority != null && a.priority !== '' ? labString(a.priority, 20, true) : null
   if (priority) labCheck(labReviewPriorities.includes(priority), 'Priority must be urgent, high, medium, or low')
   const revisitDate = labIsoDate(a.revisitDate, decision === 'wait')
@@ -153,39 +239,136 @@ export async function labResearchReview(db, user, a, { labBudget, labFields, lab
     labCheck(!revisitDate, 'Move Forward cannot include revisitDate')
   }
   if (decision === 'stop') labCheck(!revisitDate, 'Stop cannot include revisitDate')
-  for (const tid of linkedTickets) {
-    const exists = await db.prepare('SELECT root FROM lab_current WHERE root=?').bind(tid).first()
-    labCheck(exists, 'Linked implementation ticket #' + tid + ' not found', 400)
-  }
+  const linkedJson = linkedTickets.length ? JSON.stringify(linkedTickets) : null
   const targetState = decision === 'wait' ? 'resolved' : 'closed'
   const header = decision === 'move_forward' ? '[Implementation Review: MOVE FORWARD | Priority: ' + priority + ' | Linked: ' + linkedTickets.map(id => '#' + id).join(', ') + ']' :
     decision === 'wait' ? '[Implementation Review: WAIT | Revisit: ' + revisitDate + ']' : '[Implementation Review: STOP]'
   const note = (header + '\n' + rationale).slice(0, 2000)
   const refParts = [ref, ...linkedTickets.map(id => '#' + id)].filter(Boolean)
   const fullRef = refParts.join(' ').slice(0, 300)
-  const nonce = a.requestId !== undefined ? 'review:' + name + ':' + labString(a.requestId, 90, true) : null
-  if (nonce) {
-    const old = await db.prepare('SELECT id,parent,state,note,ref,directed,actor,actorRole,reportedModel FROM lab_log WHERE nonce=?').bind(nonce).first()
-    if (old) {
-      labCheck(old.parent === a.parent && old.state === targetState && old.note === note && old.ref === fullRef && (old.directed ?? null) === (a.directed ?? null) && old.actor === name && (old.reportedModel ?? null) === model, 'Reused requestId', 409)
-      const cur = await db.prepare('SELECT state,holder,latest FROM lab_current WHERE root=?').bind(a.parent).first()
-      return { id: old.id, parent: a.parent, decision, rationale, linkedTickets, priority, revisitDate, actor: old.actor, actorRole: old.actorRole, ...old.reportedModel ? { reportedModel: old.reportedModel } : {}, state: old.state, current: cur.state, holder: cur.holder ?? null, latest: cur.latest, idempotent: true }
+  const userNonce = a.requestId !== undefined ? 'review:' + name + ':' + labString(a.requestId, 90, true) : null
+
+  const checkReplay = async () => {
+    if (!userNonce) return null
+    const old = await db.prepare('SELECT id,parent,state,note,ref,directed,actor,actorRole,reportedModel FROM lab_log WHERE nonce=?').bind(userNonce).first()
+    if (!old) return null
+    labCheck(
+      old.parent === a.parent &&
+      old.state === targetState &&
+      old.note === note &&
+      old.ref === fullRef &&
+      (old.directed ?? null) === (a.directed ?? null) &&
+      old.actor === name &&
+      (old.reportedModel ?? null) === model,
+      'Reused requestId',
+      409
+    )
+    // Never treat a partial write as a successful replay: verify matching lab_research_review row exists.
+    const rr = await db.prepare('SELECT decision,rationale,linked_tickets,priority,revisit_date,log_id,auth_id,reviewed_at FROM lab_research_review WHERE root=? AND log_id=?')
+      .bind(a.parent, old.id).first()
+    labCheck(
+      rr && rr.decision === decision && rr.rationale === rationale && (rr.linked_tickets ?? null) === linkedJson && (rr.priority ?? null) === priority && (rr.revisit_date ?? null) === revisitDate,
+      'Incomplete or mismatched review transaction; retry cannot replay as success.',
+      500
+    )
+    const cur = await db.prepare('SELECT state,holder,latest FROM lab_current WHERE root=?').bind(a.parent).first()
+    labCheck(cur && cur.latest >= old.id, 'State verification failed', 500)
+    return {
+      id: old.id, parent: a.parent, decision, rationale, linkedTickets, priority, revisitDate,
+      ...rr.auth_id ? { ownerAuthId: rr.auth_id } : {},
+      actor: old.actor, actorRole: old.actorRole, ...old.reportedModel ? { reportedModel: old.reportedModel } : {},
+      state: old.state, current: cur.state, holder: cur.holder ?? null, latest: cur.latest, reviewedAt: rr.reviewed_at, idempotent: true
     }
   }
+
+  const replayed = await checkReplay()
+  if (replayed) return replayed
+
+  // Enforce resolved state and optimistic version check before writing.
   if (a.latest != null) labCheck(root.latest === a.latest, 'Task changed. Refresh before updating.', 409)
-  labCheck(!['closed', 'archived'].includes(root.state), 'Reopen closed or archived research before reviewing', 409)
-  labCheck(owner || !root.holder || root.holder === name, 'State or ownership conflict', 409)
-  await labBudget(db)
-  const x = { kind: 'status', state: targetState, parent: a.parent, directed: a.directed, title: root.title, note, why: 'Implementation review decision: ' + decision, tags: 'research implementation-review ' + decision, ref: fullRef, nonce }
-  const r = await db.prepare('INSERT OR IGNORE INTO lab_log(' + labFields + ',actorRole,reportedModel) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM lab_current WHERE root=? AND latest=?) RETURNING id')
-    .bind(...labValues(name, x), role, model, a.parent, root.latest).first()
-  labCheck(r?.id, 'Task changed or already reviewed. Refresh first.', 409)
+  labCheck(root.state === 'resolved', 'Research ticket must be in resolved state (awaiting implementation review) before recording a disposition.', 409)
+
   const now = new Date().toISOString()
-  await db.prepare('INSERT OR REPLACE INTO lab_research_review(root,decision,rationale,linked_tickets,priority,revisit_date,reviewer,reviewer_role,reported_model,reviewed_at,log_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-    .bind(a.parent, decision, rationale, linkedTickets.length ? JSON.stringify(linkedTickets) : null, priority, revisitDate, name, role, model, now, r.id).run()
+  if (!owner) {
+    const authRow = await db.prepare('SELECT * FROM lab_research_auth WHERE auth_id=?').bind(ownerAuthId).first()
+    labCheck(authRow && authRow.issued_by === 'owner', 'Invalid owner authorization.', 403)
+    labCheck(authRow.consumed_at == null, 'Owner authorization has already been used.', 409)
+    labCheck(authRow.expires_at > now, 'Owner authorization has expired.', 403)
+    labCheck(!authRow.delegate_actor || authRow.delegate_actor === name, 'Owner authorization is bound to a different delegate.', 403)
+    labCheck(authRow.root === a.parent, 'Owner authorization is bound to a different research ticket.', 403)
+    labCheck(authRow.expected_latest === root.latest, 'Research ticket changed after owner authorization; re-authorize on latest version.', 409)
+    labCheck(
+      authRow.decision === decision &&
+      (authRow.linked_tickets ?? null) === linkedJson &&
+      (authRow.priority ?? null) === priority &&
+      (authRow.revisit_date ?? null) === revisitDate,
+      'Owner authorization does not match the requested decision payload.',
+      403
+    )
+  }
+
+  await labBudget(db)
+  const txNonce = userNonce || ('review-tx:' + crypto.randomUUID())
+  const x = {
+    kind: 'status', state: targetState, parent: a.parent, directed: a.directed, title: root.title, note,
+    why: 'Implementation review decision: ' + decision, tags: 'research implementation-review ' + decision, ref: fullRef, nonce: txNonce
+  }
+
+  // Atomic batch: status insert + review upsert (+ single-use auth consumption) guarded by version & resolved-state checks.
+  const insertLogStmt = owner
+    ? db.prepare(
+      'INSERT OR IGNORE INTO lab_log(' + labFields + ',actorRole,reportedModel) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? ' +
+      "WHERE EXISTS(SELECT 1 FROM lab_current WHERE root=? AND state='resolved' AND latest=?)"
+    ).bind(...labValues(name, x), role, model, a.parent, root.latest)
+    : db.prepare(
+      'INSERT OR IGNORE INTO lab_log(' + labFields + ',actorRole,reportedModel) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? ' +
+      "WHERE EXISTS(SELECT 1 FROM lab_current WHERE root=? AND state='resolved' AND latest=?) " +
+      "AND EXISTS(SELECT 1 FROM lab_research_auth WHERE auth_id=? AND root=? AND expected_latest=? AND decision=? " +
+      "AND COALESCE(linked_tickets,'')=? AND COALESCE(priority,'')=? AND COALESCE(revisit_date,'')=? " +
+      "AND (delegate_actor IS NULL OR delegate_actor=?) AND consumed_at IS NULL AND expires_at>?)"
+    ).bind(
+      ...labValues(name, x), role, model,
+      a.parent, root.latest,
+      ownerAuthId, a.parent, root.latest, decision,
+      linkedJson ?? '', priority ?? '', revisitDate ?? '',
+      name, now
+    )
+
+  const upsertReviewStmt = db.prepare(
+    'INSERT OR REPLACE INTO lab_research_review(root,decision,rationale,linked_tickets,priority,revisit_date,reviewer,reviewer_role,reported_model,reviewed_at,log_id,auth_id) ' +
+    'SELECT ?,?,?,?,?,?,?,?,?,?,l.id,? FROM lab_log l WHERE l.nonce=? AND l.parent=? AND l.id>?'
+  ).bind(a.parent, decision, rationale, linkedJson, priority, revisitDate, name, role, model, now, ownerAuthId, txNonce, a.parent, root.latest)
+
+  const batchStmts = [insertLogStmt, upsertReviewStmt]
+  if (ownerAuthId) {
+    batchStmts.push(
+      db.prepare(
+        'UPDATE lab_research_auth SET consumed_at=?,consumed_by=?,consumed_log_id=(SELECT id FROM lab_log WHERE nonce=?) ' +
+        'WHERE auth_id=? AND consumed_at IS NULL AND EXISTS(SELECT 1 FROM lab_log WHERE nonce=? AND parent=? AND id>?)'
+      ).bind(now, name, txNonce, ownerAuthId, txNonce, a.parent, root.latest)
+    )
+  }
+
+  await db.batch(batchStmts)
+
+  const inserted = await db.prepare('SELECT id FROM lab_log WHERE nonce=? AND parent=? AND id>?').bind(txNonce, a.parent, root.latest).first()
+  if (!inserted?.id) {
+    const r2 = await checkReplay()
+    if (r2) return r2
+    labCheck(false, 'Task changed or already reviewed. Refresh first.', 409)
+  }
+
+  const persistedReview = await db.prepare('SELECT log_id FROM lab_research_review WHERE root=? AND log_id=?').bind(a.parent, inserted.id).first()
+  labCheck(persistedReview?.log_id === inserted.id, 'Atomic review verification failed', 500)
   const after = await db.prepare('SELECT state,holder,latest FROM lab_current WHERE root=?').bind(a.parent).first()
-  labCheck(after && after.latest >= r.id, 'State verification failed', 500)
-  return { id: r.id, parent: a.parent, decision, rationale, linkedTickets, priority, revisitDate, actor: name, actorRole: role, ...model ? { reportedModel: model } : {}, ...x.directed ? { directed: x.directed } : {}, previousState: root.state, state: targetState, current: after.state, holder: after.holder ?? null, latest: after.latest, reviewedAt: now }
+  labCheck(after && after.latest >= inserted.id, 'State verification failed', 500)
+  return {
+    id: inserted.id, parent: a.parent, decision, rationale, linkedTickets, priority, revisitDate,
+    ...ownerAuthId ? { ownerAuthId } : {},
+    actor: name, actorRole: role, ...model ? { reportedModel: model } : {},
+    ...x.directed ? { directed: x.directed } : {},
+    previousState: root.state, state: targetState, current: after.state, holder: after.holder ?? null, latest: after.latest, reviewedAt: now
+  }
 }
 
 const serviceRegistryDDL = [
@@ -221,7 +404,7 @@ const labServiceSeed = [
   ['quant-trading-vault', 'The Quant Trading Vault', 'https://github.com/brainbrick-trades/The-Quant-Trading-Vault', 'quant-research', 'Quantitative trading indicators and market regime signals', 'Public GitHub repository; per-strategy provenance and licensing pending audit under #237.', 'no', 'Research reference for regime detection and Risk Monitor indicator ideas (deferred until core feed foundation is strengthened).', 'candidate', null, null, [237], '2026-12-23', 180]
 ]
 
-async function ensureServiceRegistry(db) {
+export async function ensureServiceRegistry(db) {
   const exists = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lab_service_audit'").first()
   if (!exists) await db.batch(serviceRegistryDDL.map(sql => db.prepare(sql)))
   if (await db.prepare("SELECT id FROM lab_service_audit WHERE nonce='seed:service-registry-v1'").first()) return
@@ -348,6 +531,7 @@ export async function labServiceUpsert(db, user, a, { labBudget }) {
       const prev = old.changes ? JSON.parse(old.changes) : null
       labCheck(old.service_id === id && prev?.fingerprint === fingerprint, 'Reused requestId', 409)
       const cur = await db.prepare('SELECT * FROM lab_services WHERE id=?').bind(id).first()
+      labCheck(cur, 'Service record missing for audit replay', 500)
       return { action: old.action, auditId: old.id, service: formatServiceRow(cur, today), idempotent: true }
     }
   }
@@ -414,18 +598,22 @@ export async function labServiceUpsert(db, user, a, { labBudget }) {
   const action = !existing ? 'created' : reactivating ? 'reactivated' : retiring ? 'retired' : (a.deteriorationFlag === true ? 'flagged_deterioration' : a.deteriorationFlag === false && existing?.deterioration_flag ? 'cleared_deterioration' : 'updated')
   const summary = (!existing ? 'Added ' : reactivating ? 'Reactivated ' : retiring ? 'Retired ' : a.deteriorationFlag === true ? 'Flagged deterioration on ' : a.deteriorationFlag === false && existing?.deterioration_flag ? 'Cleared deterioration flag on ' : 'Updated ') + sName + ' (' + status + ')'
   const changesObj = { fingerprint, previousStatus: existing?.status ?? null, status, previousRationale: existing?.rejection_rationale ?? null, tickets, lastVerified, deteriorationFlag: !!detFlag }
-  if (!existing) {
-    await db.prepare(
+  const txNonce = nonce || ('svc-tx:' + crypto.randomUUID())
+
+  // Atomic commit of service mutation + audit entry.
+  const svcStmt = !existing
+    ? db.prepare(
       'INSERT INTO lab_services(id,name,url,canonical_url,category,capabilities,free_tier_limits,credit_card_required,potential_value,status,rejection_rationale,inventory_ref,tickets,last_verified,reverify_days,evidence,retired_at,retired_by,deterioration_flag,deterioration_note,deterioration_at,deterioration_by,created_by,created_role,created_at,updated_by,updated_role,reported_model,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
-    ).bind(id, sName, urlInfo.url, urlInfo.canonical, category, capabilities, freeTierLimits, card, potentialValue, status, rationale, invRef, JSON.stringify(tickets), lastVerified, reverifyDays, evidence, retiredAt, retiredBy, detFlag, detNote, detAt, detBy, name, role, now, name, role, model, now).run()
-  } else {
-    // Preserves dismissed/dismissed_by/dismissed_at/dismiss_reason so dismissed leads never silently resurface (#299).
-    await db.prepare(
+    ).bind(id, sName, urlInfo.url, urlInfo.canonical, category, capabilities, freeTierLimits, card, potentialValue, status, rationale, invRef, JSON.stringify(tickets), lastVerified, reverifyDays, evidence, retiredAt, retiredBy, detFlag, detNote, detAt, detBy, name, role, now, name, role, model, now)
+    : db.prepare(
       'UPDATE lab_services SET name=?,url=?,canonical_url=?,category=?,capabilities=?,free_tier_limits=?,credit_card_required=?,potential_value=?,status=?,rejection_rationale=?,inventory_ref=?,tickets=?,last_verified=?,reverify_days=?,evidence=?,retired_at=?,retired_by=?,deterioration_flag=?,deterioration_note=?,deterioration_at=?,deterioration_by=?,updated_by=?,updated_role=?,reported_model=?,updated_at=? WHERE id=?'
-    ).bind(sName, urlInfo.url, urlInfo.canonical, category, capabilities, freeTierLimits, card, potentialValue, status, rationale, invRef, JSON.stringify(tickets), lastVerified, reverifyDays, evidence, retiredAt, retiredBy, detFlag, detNote, detAt, detBy, name, role, model, now, id).run()
-  }
-  const audit = await db.prepare('INSERT INTO lab_service_audit(service_id,action,actor,actor_role,reported_model,summary,changes,nonce) VALUES(?,?,?,?,?,?,?,?) RETURNING id')
-    .bind(id, action, name, role, model, summary, JSON.stringify(changesObj), nonce).first()
+    ).bind(sName, urlInfo.url, urlInfo.canonical, category, capabilities, freeTierLimits, card, potentialValue, status, rationale, invRef, JSON.stringify(tickets), lastVerified, reverifyDays, evidence, retiredAt, retiredBy, detFlag, detNote, detAt, detBy, name, role, model, now, id)
+
+  const auditStmt = db.prepare('INSERT INTO lab_service_audit(service_id,action,actor,actor_role,reported_model,summary,changes,nonce) VALUES(?,?,?,?,?,?,?,?)')
+    .bind(id, action, name, role, model, summary, JSON.stringify(changesObj), txNonce)
+  await db.batch([svcStmt, auditStmt])
+
+  const audit = await db.prepare('SELECT id FROM lab_service_audit WHERE nonce=?').bind(txNonce).first()
   const saved = await db.prepare('SELECT * FROM lab_services WHERE id=?').bind(id).first()
   return { action, auditId: audit.id, service: formatServiceRow(saved, today) }
 }
@@ -465,17 +653,21 @@ export async function labServiceDismiss(db, user, a, { labBudget }) {
   await labBudget(db)
   await serviceAuditBudget(db)
   const now = new Date().toISOString()
-  if (action === 'dismiss') {
-    await db.prepare('UPDATE lab_services SET dismissed=1,dismissed_by=?,dismissed_at=?,dismiss_reason=?,updated_by=?,updated_role=?,reported_model=?,updated_at=? WHERE id=?')
-      .bind(name, now, reason, name, role, model, now, id).run()
-  } else {
-    await db.prepare('UPDATE lab_services SET dismissed=0,updated_by=?,updated_role=?,reported_model=?,updated_at=? WHERE id=?')
-      .bind(name, role, model, now, id).run()
-  }
   const summary = (action === 'dismiss' ? 'Dismissed lead ' : 'Restored lead ') + existing.name + (reason ? ' — ' + reason : '')
   const changesObj = { fingerprint, previousDismissed: !!existing.dismissed, dismissed: action === 'dismiss', reason, priorDismissedBy: existing.dismissed_by ?? null, priorDismissedAt: existing.dismissed_at ?? null }
-  const audit = await db.prepare('INSERT INTO lab_service_audit(service_id,action,actor,actor_role,reported_model,summary,changes,nonce) VALUES(?,?,?,?,?,?,?,?) RETURNING id')
-    .bind(id, action, name, role, model, summary, JSON.stringify(changesObj), nonce).first()
+  const txNonce = nonce || ('svcdism-tx:' + crypto.randomUUID())
+
+  const svcStmt = action === 'dismiss'
+    ? db.prepare('UPDATE lab_services SET dismissed=1,dismissed_by=?,dismissed_at=?,dismiss_reason=?,updated_by=?,updated_role=?,reported_model=?,updated_at=? WHERE id=?')
+      .bind(name, now, reason, name, role, model, now, id)
+    : db.prepare('UPDATE lab_services SET dismissed=0,updated_by=?,updated_role=?,reported_model=?,updated_at=? WHERE id=?')
+      .bind(name, role, model, now, id)
+
+  const auditStmt = db.prepare('INSERT INTO lab_service_audit(service_id,action,actor,actor_role,reported_model,summary,changes,nonce) VALUES(?,?,?,?,?,?,?,?)')
+    .bind(id, action, name, role, model, summary, JSON.stringify(changesObj), txNonce)
+  await db.batch([svcStmt, auditStmt])
+
+  const audit = await db.prepare('SELECT id FROM lab_service_audit WHERE nonce=?').bind(txNonce).first()
   const saved = await db.prepare('SELECT * FROM lab_services WHERE id=?').bind(id).first()
   return { action, auditId: audit.id, service: formatServiceRow(saved, today) }
 }
@@ -515,29 +707,10 @@ const researchRegistryReadTools = [
     }
   }
 ]
-const researchRegistryWriteTools = [
-  {
-    name: 'lab_research_review',
-    description: 'Record mandatory Implementation Review disposition for a research ticket (#296): move_forward (requires linkedTickets + priority, closes research), wait (requires revisitDate YYYY-MM-DD, keeps visible in Open Research), or stop (records rationale and closes). Research completion alone never closes a ticket.',
-    inputSchema: {
-      type: 'object', additionalProperties: false, required: ['parent', 'decision', 'rationale'], properties: {
-        parent: { type: 'integer' },
-        decision: { type: 'string', enum: labReviewDecisions },
-        rationale: { type: 'string' },
-        linkedTickets: { type: 'array', items: { type: 'integer' }, minItems: 1, maxItems: 20 },
-        priority: { type: 'string', enum: labReviewPriorities },
-        revisitDate: { type: 'string' },
-        ref: { type: 'string' },
-        directed: { type: 'string' },
-        latest: { type: 'integer' },
-        requestId: { type: 'string' },
-        reportedModel: modelField
-      }
-    }
-  },
+const serviceRegistryWriteTools = [
   {
     name: 'lab_service_upsert',
-    description: 'Create, update, retire, reactivate, or flag deterioration on a canonical Service Research Registry entry (#241/#298/#300). Enforces duplicate URL detection, writer attribution, source ticket preservation, validation, idempotency (requestId), and audit logging. Never hard-deletes or silently resurfaces dismissed leads.',
+    description: 'Create, update, retire, reactivate, or flag deterioration on a canonical Service Research Registry entry (#241/#298/#300). Enforces duplicate URL detection, writer attribution, source ticket preservation, validation, idempotency (requestId), and atomic audit logging. Never hard-deletes or silently resurfaces dismissed leads.',
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['id'], properties: {
         id: { type: 'string' },
@@ -576,9 +749,46 @@ const researchRegistryWriteTools = [
     }
   }
 ]
+const researchReviewTool = {
+  name: 'lab_research_review',
+  description: 'Record mandatory Implementation Review disposition for a RESOLVED research ticket (#296): move_forward (requires linked implementation tickets + priority, closes research), wait (requires revisitDate YYYY-MM-DD, keeps visible in Open Research), or stop (records rationale and closes). Requires authenticated owner OR delegate with verifiable ownerAuthId bound to the exact decision (directed flag alone is rejected).',
+  inputSchema: {
+    type: 'object', additionalProperties: false, required: ['parent', 'decision', 'rationale'], properties: {
+      parent: { type: 'integer' },
+      decision: { type: 'string', enum: labReviewDecisions },
+      rationale: { type: 'string' },
+      linkedTickets: { type: 'array', items: { type: 'integer' }, minItems: 1, maxItems: 20 },
+      priority: { type: 'string', enum: labReviewPriorities },
+      revisitDate: { type: 'string' },
+      ref: { type: 'string' },
+      directed: { type: 'string' },
+      ownerAuthId: { type: 'string' },
+      latest: { type: 'integer' },
+      requestId: { type: 'string' },
+      reportedModel: modelField
+    }
+  }
+}
+const researchAuthorizeTool = {
+  name: 'lab_research_authorize',
+  description: 'Owner-only: issue a single-use, expiring ownerAuthId bound to a specific resolved research ticket, latest event ID, and disposition payload so a delegate can record that exact implementation review decision (#296).',
+  inputSchema: {
+    type: 'object', additionalProperties: false, required: ['parent', 'decision'], properties: {
+      parent: { type: 'integer' },
+      decision: { type: 'string', enum: labReviewDecisions },
+      linkedTickets: { type: 'array', items: { type: 'integer' }, minItems: 1, maxItems: 20 },
+      priority: { type: 'string', enum: labReviewPriorities },
+      revisitDate: { type: 'string' },
+      delegateActor: { type: 'string' },
+      latest: { type: 'integer' },
+      ttlMinutes: { type: 'integer' }
+    }
+  }
+}
 
 export function researchRegistryTools(role) {
-  return ['owner', 'writer', 'delegate'].includes(role)
-    ? researchRegistryReadTools.concat(researchRegistryWriteTools)
-    : researchRegistryReadTools
+  if (role === 'owner') return researchRegistryReadTools.concat(serviceRegistryWriteTools, [researchAuthorizeTool, researchReviewTool])
+  if (role === 'delegate') return researchRegistryReadTools.concat(serviceRegistryWriteTools, [researchReviewTool])
+  if (role === 'writer') return researchRegistryReadTools.concat(serviceRegistryWriteTools)
+  return researchRegistryReadTools
 }
