@@ -6,8 +6,8 @@ Responsive coming-soon landing page for **Hyperfunflation™ Studio**, built fro
 
 All site paths are strictly relative (`./styles.css`, `./app.js`, `./assets/...`), so this directory works identically either:
 
-1. As a subpath under `rebelventures/rblvnt` (`https://rblvnt.com/hyperfunflation/`), or
-2. Published directly as the root of a dedicated GitHub Pages repository (e.g., `rebelventures/hyperfunflation`) for a custom domain such as `hyperfunflation.com`.
+1. **Existing site subpath (`rebelventures/rblvnt`)**: Served at `https://rblvnt.com/hyperfunflation/` under the existing `rblvnt.com` origin (keeping `rebelventures/rblvnt`'s root `CNAME` = `rblvnt.com` completely intact).
+2. **Dedicated GitHub Pages origin (`hyperfunflation.com`)**: Published directly as the root of a separate dedicated GitHub Pages repository (e.g., `rebelventures/hyperfunflation`) with its own `CNAME` (`hyperfunflation.com`), completely isolated from `rebelventures/rblvnt`.
 
 Files:
 - `index.html` — Semantic, accessible, SEO-ready HTML5 page for `https://hyperfunflation.com/` (canonical URL, Open Graph, Twitter Card, Schema.org JSON-LD `Organization` + `WebSite` + `ItemList`/`VideoGame` graph, skip link, top navigation `Games`, `Wallpapers`, `About Us`, `Connect`, neon hero artwork, 3 game showcase cards `Viper Island Slots™`, `Luxury Waitlist: Texas Hold’em™`, `Glitch’s Revenge: Blackjack™`, honest coming-soon `<dialog>` placeholders with no email signup, and studio footer).
@@ -15,7 +15,7 @@ Files:
 - `app.js` — Progressive-enhancement `<dialog>` controller for honest coming-soon previews with Escape/backdrop close and focus restoration.
 - `favicon.svg` — Pure-vector neon favicon (`3.3 KB`, zero raster data) featuring the italic cyan-and-gold **H** extracted from the V2.1 Hyperfunflation™ logo.
 - `robots.txt` & `sitemap.xml` — Search engine crawl directives and XML sitemap canonicalized to `https://hyperfunflation.com/`.
-- `assets/*.svg` — Self-contained local production image derivatives (zero hotlinked Google Drive URLs, zero external CDNs, zero paid dependencies).
+- `assets/*.svg` — Self-contained local production assets (pure-vector V2.1 `logo.svg` + 5 local self-contained embedded-image SVG derivatives; zero hotlinked Google Drive URLs, zero external CDNs, zero paid dependencies).
 
 ## Asset Provenance & Optimization
 
@@ -30,33 +30,48 @@ Original unedited source assets remain preserved in the approved Google Drive fo
 | `assets/luxury-waitlist-dark.svg` | `Luxury-Waitlist-Dark-Original.jpeg` (`1_05Uj5Z_po-U782ojKGe73mQn06Ud8HF`) | 560×315 optimized JPEG (q68, 33 KB, preferred Dark Trevor variant), wrapped in UTF-8 SVG |
 | `assets/glitch-revenge-blackjack.svg` | `Glitch-Revenge-Blackjack.webp` (`1tbuG493grdMVF766NXVsMyfWUovDUtqG`) | 540×304 optimized JPEG (q58, 32 KB), wrapped in UTF-8 SVG |
 
-> **Why UTF-8 SVG wrappers?** The `rblvnt-github` MCP `push_files` tool commits UTF-8 text blobs only. Wrapping the optimized PNG/JPEG/WebP derivatives inside standard `<svg><image href="data:..."/></svg>` containers preserves exact image fidelity without binary corruption while rendering natively in all modern browsers with zero build step.
+> **Why UTF-8 SVG wrappers for raster artwork?** The `rblvnt-github` MCP `push_files` tool commits UTF-8 text blobs only. Wrapping the optimized PNG/JPEG derivatives inside standard `<svg><image href="data:..."/></svg>` containers preserves exact image fidelity without binary corruption while rendering natively in all modern browsers with zero build step. `assets/logo.svg` and `favicon.svg` are pure vector SVGs with zero embedded raster data.
 
-## GitHub Pages Deployment & Porkbun Custom Domain DNS
+## GitHub Pages Deployment & Porkbun Custom Domain DNS (Secure Order)
 
-Because `rebelventures/rblvnt` already binds its single GitHub Pages custom domain to `rblvnt.com` (via root `CNAME`):
+> **Important:** `rebelventures/rblvnt` already binds its single GitHub Pages custom domain to `rblvnt.com` via the root `CNAME` file. **Keep `rebelventures/rblvnt`'s root `CNAME` (`rblvnt.com`) intact at all times.** Never overwrite it with `hyperfunflation.com`. All DNS changes are performed exclusively by the domain owner (Sergio).
 
-- **Option A — Immediate subpath preview (no new repo):**
-  After normal review and merge to `rebelventures/rblvnt:main`, the page publishes automatically at:
+### Option A — Existing Site Subpath Preview (`rebelventures/rblvnt`)
+
+- Distinct from a dedicated custom-domain origin: after independent release authorization and merge to `rebelventures/rblvnt:main`, GitHub Pages serves this directory under the existing `rblvnt.com` origin at:
   `https://rblvnt.com/hyperfunflation/`
+- Because all links (`./styles.css`, `./app.js`, `./favicon.svg`, `./assets/...`) are relative, the subpath preview renders without modifying `rebelventures/rblvnt/CNAME`.
 
-- **Option B — Dedicated custom domain (`hyperfunflation.com`):**
-  1. Create a dedicated GitHub repository (e.g., `rebelventures/hyperfunflation`) and copy the contents of `hyperfunflation/` to its root (`index.html`, `styles.css`, `app.js`, `favicon.svg`, `robots.txt`, `sitemap.xml`, `assets/`).
+### Option B — Dedicated Custom Domain Origin (`hyperfunflation.com`)
+
+To prevent domain-takeover exposure, **verify domain ownership and bind the dedicated GitHub Pages repository BEFORE pointing live `A`/`AAAA`/`CNAME` traffic records in Porkbun DNS**:
+
+1. **Verify domain ownership in GitHub first (before traffic cutover):**
+   - In the `rebelventures` GitHub organization/account **Settings → Pages → Verified domains**, add `hyperfunflation.com` to generate GitHub's ownership challenge `TXT` record (`_github-pages-challenge-rebelventures` / `_github-pages-challenge-<owner>`).
+   - Provide the exact `TXT` host, value, and TTL (`600`) privately to Sergio (domain owner) to add in Porkbun DNS.
+   - Wait for GitHub to confirm `hyperfunflation.com` as a **verified domain** before proceeding.
+2. **Create, deploy, and bind the dedicated GitHub Pages origin (before pointing traffic):**
+   - Create a separate dedicated GitHub repository (e.g., `rebelventures/hyperfunflation`) and publish the contents of `hyperfunflation/` to its root (`index.html`, `styles.css`, `app.js`, `favicon.svg`, `robots.txt`, `sitemap.xml`, `assets/`).
      *(Optional social-preview upgrade once on a git-enabled repo: add a `1200×630` raster `og-card.jpg`, link it via `og:image` / `twitter:image`, and switch `twitter:card` to `summary_large_image`.)*
-  2. Enable **Settings → Pages → Deploy from a branch** (`main` / `/(root)`). Verify the live default URL (`https://rebelventures.github.io/hyperfunflation/`).
-  3. In **Porkbun DNS** for `hyperfunflation.com`, remove any default parking `ALIAS`/`A`/`CNAME` records for `@` and `www`, then configure:
+   - Enable **Settings → Pages → Deploy from a branch** (`main` / `/(root)`) and verify the default Pages origin (`https://rebelventures.github.io/hyperfunflation/`) loads cleanly.
+   - In that dedicated repository's **Settings → Pages → Custom domain**, enter `hyperfunflation.com` and click **Save** so GitHub binds the domain to `rebelventures/hyperfunflation` (creating that repository's own `CNAME` file without touching `rebelventures/rblvnt/CNAME`).
+3. **Point live traffic in Porkbun DNS (Sergio only — AFTER steps 1 and 2):**
+   - Remove default parking `ALIAS`/`A`/`CNAME` records for `@` and `www` (keep the GitHub ownership verification `TXT` record in place).
+   - Add the following exact Porkbun DNS records:
 
-| Type | Host | Answer / Target | TTL |
-|---|---|---|---|
-| `A` | *(blank / `@`)* | `185.199.108.153` | `600` |
-| `A` | *(blank / `@`)* | `185.199.109.153` | `600` |
-| `A` | *(blank / `@`)* | `185.199.110.153` | `600` |
-| `A` | *(blank / `@`)* | `185.199.111.153` | `600` |
-| `AAAA` | *(blank / `@`)* | `2606:50c0:8000::153` | `600` |
-| `AAAA` | *(blank / `@`)* | `2606:50c0:8001::153` | `600` |
-| `AAAA` | *(blank / `@`)* | `2606:50c0:8002::153` | `600` |
-| `AAAA` | *(blank / `@`)* | `2606:50c0:8003::153` | `600` |
-| `CNAME` | `www` | `rebelventures.github.io` | `600` |
+| Type | Host | Value / Target | TTL | Purpose |
+|---|---|---|---|---|
+| `TXT` | `_github-pages-challenge-rebelventures` *(exact host from GitHub)* | *(GitHub-issued verification token)* | `600` | Domain ownership verification (keep after cutover) |
+| `A` | *(blank / `@`)* | `185.199.108.153` | `600` | GitHub Pages apex IPv4 |
+| `A` | *(blank / `@`)* | `185.199.109.153` | `600` | GitHub Pages apex IPv4 |
+| `A` | *(blank / `@`)* | `185.199.110.153` | `600` | GitHub Pages apex IPv4 |
+| `A` | *(blank / `@`)* | `185.199.111.153` | `600` | GitHub Pages apex IPv4 |
+| `AAAA` | *(blank / `@`)* | `2606:50c0:8000::153` | `600` | GitHub Pages apex IPv6 |
+| `AAAA` | *(blank / `@`)* | `2606:50c0:8001::153` | `600` | GitHub Pages apex IPv6 |
+| `AAAA` | *(blank / `@`)* | `2606:50c0:8002::153` | `600` | GitHub Pages apex IPv6 |
+| `AAAA` | *(blank / `@`)* | `2606:50c0:8003::153` | `600` | GitHub Pages apex IPv6 |
+| `CNAME` | `www` | `rebelventures.github.io` | `600` | Redirect `www.hyperfunflation.com` to GitHub Pages |
 
-  4. In the dedicated GitHub repo's **Settings → Pages → Custom domain**, enter `hyperfunflation.com`, click **Save**, wait for DNS check + TLS certificate provisioning, and enable **Enforce HTTPS**.
-  5. Verify `https://hyperfunflation.com/` and `https://www.hyperfunflation.com/` return HTTP `200` over valid HTTPS before closing ticket `#236`.
+4. **Enable Enforce HTTPS and verify post-publication:**
+   - Wait for GitHub Pages DNS check and TLS certificate provisioning, then enable **Enforce HTTPS**.
+   - Verify live HTTPS URL (`https://hyperfunflation.com/`), HTTP→HTTPS and `www`→apex redirect chains, and HTTP `200` on all assets (`styles.css`, `app.js`, `favicon.svg`, `assets/*.svg`), then report the tested URL, redirect chain, asset checks, and exact Porkbun record set privately before closing ticket `#236`.

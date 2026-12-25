@@ -23,9 +23,9 @@ function Assert-Check {
     }
 }
 
-$htmlPath = Join-Path $SiteDir "index.html"
-$cssPath  = Join-Path $SiteDir "styles.css"
-$jsPath   = Join-Path $SiteDir "app.js"
+$htmlPath    = Join-Path $SiteDir "index.html"
+$cssPath     = Join-Path $SiteDir "styles.css"
+$jsPath      = Join-Path $SiteDir "app.js"
 $favPath     = Join-Path $SiteDir "favicon.svg"
 $robotsPath  = Join-Path $SiteDir "robots.txt"
 $sitemapPath = Join-Path $SiteDir "sitemap.xml"
@@ -44,8 +44,15 @@ $css     = Get-Content -Raw -Encoding UTF8 $cssPath
 $js      = Get-Content -Raw -Encoding UTF8 $jsPath
 $robots  = Get-Content -Raw -Encoding UTF8 $robotsPath
 $sitemap = Get-Content -Raw -Encoding UTF8 $sitemapPath
+$readme  = Get-Content -Raw -Encoding UTF8 $docPath
 
-# Pure-vector SVG assets (logo & favicon — zero raster data, scalable paths)
+$externalHttpRe        = '(?i)https?://(?!www\.w3\.org/(?:2000/svg|1999/xlink)(?:["''\s>]|$))'
+$externalVectorRefRe   = '(?i)(?:xlink:href|href|src)\s*=\s*["''](?!#)'
+$externalEmbeddedRefRe = '(?i)(?:xlink:href|href|src)\s*=\s*["''](?!#|data:image/)'
+$externalCssUrlRe      = '(?i)url\(\s*["'']?(?!#)'
+$scriptTagRe           = '(?i)<script\b'
+
+# Pure-vector SVG assets (logo & favicon — zero raster data, scalable paths, zero external refs)
 $pureVectorAssets = @(
     "assets/logo.svg",
     "favicon.svg"
@@ -57,12 +64,22 @@ foreach ($rel in $pureVectorAssets) {
     $validVec = $false
     if ($exists) {
         $raw = (Get-Content -Raw -Encoding UTF8 $full).Trim()
-        $validVec = ($raw.StartsWith("<svg ") -and $raw.Contains("<path ") -and (-not $raw.Contains("data:image/")) -and $raw.EndsWith("</svg>"))
+        $validVec = (
+            $raw.StartsWith("<svg ") -and
+            $raw.EndsWith("</svg>") -and
+            $raw.Contains("<path ") -and
+            (-not $raw.Contains("data:image/")) -and
+            ($raw -notmatch '(?i)<image\b') -and
+            ($raw -notmatch $scriptTagRe) -and
+            ($raw -notmatch $externalHttpRe) -and
+            ($raw -notmatch $externalVectorRefRe) -and
+            ($raw -notmatch $externalCssUrlRe)
+        )
     }
-    Assert-Check "asset $rel exists and is a pure scalable vector SVG" ($exists -and $validVec)
+    Assert-Check "asset $rel exists and is a pure scalable vector SVG with zero external refs" ($exists -and $validVec)
 }
 
-# Required local raster-wrapped production SVG assets (no Drive hotlinks)
+# Required local embedded-image production SVG assets (no Drive hotlinks or external refs)
 $expectedAssets = @(
     "assets/coming-soon.svg",
     "assets/brick-wall.svg",
@@ -77,9 +94,17 @@ foreach ($rel in $expectedAssets) {
     $validSvg = $false
     if ($exists) {
         $raw = (Get-Content -Raw -Encoding UTF8 $full).Trim()
-        $validSvg = ($raw.StartsWith("<svg ") -and $raw.Contains("data:image/") -and $raw.EndsWith("</svg>"))
+        $validSvg = (
+            $raw.StartsWith("<svg ") -and
+            $raw.Contains("data:image/") -and
+            $raw.EndsWith("</svg>") -and
+            ($raw -notmatch $scriptTagRe) -and
+            ($raw -notmatch $externalHttpRe) -and
+            ($raw -notmatch $externalEmbeddedRefRe) -and
+            ($raw -notmatch $externalCssUrlRe)
+        )
     }
-    Assert-Check "asset $rel exists and is a valid self-contained SVG" ($exists -and $validSvg)
+    Assert-Check "asset $rel exists and is a valid self-contained embedded SVG with zero external refs" ($exists -and $validSvg)
 }
 
 Assert-Check "zero Google Drive hotlinks in HTML/CSS/JS" (
@@ -184,6 +209,17 @@ Assert-Check "CSS includes prefers-reduced-motion guard and responsive mobile br
     ($css -match 'prefers-reduced-motion') -and
     ($css -match '@media\s*\(max-width:\s*860px\)') -and
     ($css -match 'overflow-x:\s*clip')
+)
+
+# Secure domain verification & Pages binding order before Porkbun DNS traffic cutover
+$idxVerify = $readme.IndexOf("Verify domain ownership in GitHub first")
+$idxBind   = $readme.IndexOf("Create, deploy, and bind the dedicated GitHub Pages origin")
+$idxDns    = $readme.IndexOf("Point live traffic in Porkbun DNS")
+Assert-Check "README preserves root CNAME and orders verification -> Pages binding -> DNS cutover" (
+    ($readme -match 'root `CNAME` \(`rblvnt\.com`\) intact') -and
+    ($readme -match 'https://rblvnt\.com/hyperfunflation/') -and
+    ($readme -match '_github-pages-challenge-') -and
+    ($idxVerify -gt 0) -and ($idxBind -gt $idxVerify) -and ($idxDns -gt $idxBind)
 )
 
 Write-Output "Summary: $passed passed, $failed failed"

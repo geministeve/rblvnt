@@ -5,19 +5,61 @@ import fs from 'node:fs'
 const read = rel => fs.readFileSync(new URL('../' + rel, import.meta.url), 'utf8')
 const exists = rel => fs.existsSync(new URL('../' + rel, import.meta.url))
 
-test('hyperfunflation landing page includes all required local production assets (#236)', () => {
-  const assets = [
+const EXTERNAL_HTTP_RE = /https?:\/\/(?!www\.w3\.org\/(?:2000\/svg|1999\/xlink)(?:["'\s>]|$))/i
+const EXTERNAL_VECTOR_REF_RE = /(?:xlink:href|href|src)\s*=\s*["'](?!#)/i
+const EXTERNAL_EMBEDDED_REF_RE = /(?:xlink:href|href|src)\s*=\s*["'](?!#|data:image\/)/i
+const EXTERNAL_CSS_URL_RE = /url\(\s*["']?(?!#)/i
+const SCRIPT_TAG_RE = /<script\b/i
+
+test('hyperfunflation landing page includes required core files (#236)', () => {
+  for (const rel of [
+    'hyperfunflation/index.html',
+    'hyperfunflation/styles.css',
+    'hyperfunflation/app.js',
+    'hyperfunflation/favicon.svg',
+    'hyperfunflation/robots.txt',
+    'hyperfunflation/sitemap.xml',
+    'hyperfunflation/README.md',
+  ]) {
+    assert.ok(exists(rel), `missing required file ${rel}`)
+  }
+})
+
+test('hyperfunflation pure-vector logo and favicon SVGs contain scalable paths and zero raster or external refs (#236, #270)', () => {
+  const pureVectorAssets = [
     'hyperfunflation/assets/logo.svg',
+    'hyperfunflation/favicon.svg',
+  ]
+  for (const rel of pureVectorAssets) {
+    assert.ok(exists(rel), `missing pure-vector asset ${rel}`)
+    const raw = read(rel).trim()
+    assert.ok(raw.startsWith('<svg ') && raw.endsWith('</svg>'), `invalid SVG wrapper: ${rel}`)
+    assert.ok(raw.includes('<path '), `pure-vector SVG missing <path> geometry: ${rel}`)
+    assert.ok(!raw.includes('data:image/'), `pure-vector SVG must not embed raster data:image/: ${rel}`)
+    assert.doesNotMatch(raw, /<image\b/i, `pure-vector SVG must not contain <image> elements: ${rel}`)
+    assert.doesNotMatch(raw, SCRIPT_TAG_RE, `SVG must not contain <script>: ${rel}`)
+    assert.doesNotMatch(raw, EXTERNAL_HTTP_RE, `SVG must not reference external HTTP(S) URLs: ${rel}`)
+    assert.doesNotMatch(raw, EXTERNAL_VECTOR_REF_RE, `pure-vector SVG must only use local #fragment refs: ${rel}`)
+    assert.doesNotMatch(raw, EXTERNAL_CSS_URL_RE, `SVG url() references must be local #fragments: ${rel}`)
+  }
+})
+
+test('hyperfunflation embedded-image SVGs are self-contained with zero external refs (#236)', () => {
+  const embeddedAssets = [
     'hyperfunflation/assets/coming-soon.svg',
     'hyperfunflation/assets/brick-wall.svg',
     'hyperfunflation/assets/viper-island-slots.svg',
     'hyperfunflation/assets/luxury-waitlist-dark.svg',
     'hyperfunflation/assets/glitch-revenge-blackjack.svg',
   ]
-  for (const rel of assets) {
-    assert.ok(exists(rel), `missing asset ${rel}`)
-    const raw = read(rel)
-    assert.ok(raw.startsWith('<svg ') && raw.includes('data:image/') && raw.endsWith('</svg>'), `invalid self-contained SVG: ${rel}`)
+  for (const rel of embeddedAssets) {
+    assert.ok(exists(rel), `missing embedded asset ${rel}`)
+    const raw = read(rel).trim()
+    assert.ok(raw.startsWith('<svg ') && raw.includes('data:image/') && raw.endsWith('</svg>'), `invalid self-contained embedded SVG: ${rel}`)
+    assert.doesNotMatch(raw, SCRIPT_TAG_RE, `SVG must not contain <script>: ${rel}`)
+    assert.doesNotMatch(raw, EXTERNAL_HTTP_RE, `SVG must not reference external HTTP(S) URLs: ${rel}`)
+    assert.doesNotMatch(raw, EXTERNAL_EMBEDDED_REF_RE, `embedded SVG must only reference data:image/ or #fragments: ${rel}`)
+    assert.doesNotMatch(raw, EXTERNAL_CSS_URL_RE, `SVG url() references must be local #fragments: ${rel}`)
   }
 })
 
@@ -97,4 +139,15 @@ test('hyperfunflation landing page meets baseline accessibility and reduced-moti
   assert.match(css, /prefers-reduced-motion/)
   assert.match(css, /@media\s*\(max-width:\s*860px\)/)
   assert.match(css, /overflow-x:\s*clip/)
+})
+
+test('hyperfunflation README enforces domain verification and Pages binding before Porkbun DNS traffic cutover (#236)', () => {
+  const readme = read('hyperfunflation/README.md')
+  assert.match(readme, /root `CNAME` \(`rblvnt\.com`\) intact/i, 'README must preserve root rblvnt.com CNAME')
+  assert.match(readme, /https:\/\/rblvnt\.com\/hyperfunflation\//, 'README must distinguish subpath preview')
+  const idxVerify = readme.search(/Verify domain ownership in GitHub first/i)
+  const idxBind = readme.search(/Create, deploy, and bind the dedicated GitHub Pages origin/i)
+  const idxDns = readme.search(/Point live traffic in Porkbun DNS/i)
+  assert.ok(idxVerify > 0 && idxBind > idxVerify && idxDns > idxBind, 'README must order ownership verification -> Pages binding -> DNS traffic cutover')
+  assert.match(readme, /_github-pages-challenge-/i, 'README must document GitHub verification TXT record')
 })
