@@ -1,4 +1,4 @@
-import { labCounts, listLabCards, hideRevokedCards, restoreRevokedCard } from './lab-queue.js'
+import { labCounts, labSearchWithTotal, listLabCards, hideRevokedCards, restoreRevokedCard } from './lab-queue.js'
 export const identity = Object.freeze({ name: 'rblvnt.agents', version: '1.3.4' })
 const secHeaders = Object.freeze({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Strict-Transport-Security': 'max-age=31536000' })
 
@@ -1264,10 +1264,8 @@ async function labFind(db,a){
   const cols="CASE WHEN "+imported+" THEN 'Astra 6.3' END AS preparedBy,"+'l.id,l.ts,l.actor,l.actorRole,l.reportedModel,l.directed,l.kind,l.title,l.note,l.why,l.tags,l.ref,l.parent,l.state,c.state AS current,c.holder,c.latest'
   const summary="l.parent IS NULL AND c.state='closed'"
   const sql='SELECT '+cols+',z.actor AS closedBy,z.ts AS closedAt,z.note AS closeReason FROM '+from+' JOIN lab_current c ON c.root=coalesce(l.parent,l.id) LEFT JOIN lab_log z ON z.id=c.latest AND '+summary+' '+(where.length?'WHERE '+where.join(' AND '):'')+' ORDER BY l.id DESC LIMIT ?'
-  const countSql='SELECT count(*) AS n FROM '+from+' JOIN lab_current c ON c.root=coalesce(l.parent,l.id) '+(where.length?'WHERE '+where.join(' AND '):'')
-  const countRow=await db.prepare(countSql).bind(...args).first()
   const {results}=await db.prepare(sql).bind(...args,limit+1).all()
-  return {total:countRow?.n??0,before:results.length>limit?results[limit-1].id:null,items:results.slice(0,limit).map(r=>Object.fromEntries(Object.entries(r).filter(([,v])=>v!=null&&v!=='')))}
+  return {before:results.length>limit?results[limit-1].id:null,items:results.slice(0,limit).map(r=>Object.fromEntries(Object.entries(r).filter(([,v])=>v!=null&&v!=='')))}
 }
 // A retry can arrive after another transition. Report both the original event
 // and the current ticket, without applying the original transition again.
@@ -1297,7 +1295,7 @@ async function labRun(env,user,op,a){
   }
   if(op==='counts')return labCounts(db,user)
   if(op==='capabilities')return labCapabilities(env,a)
-  if(op==='search')return labFind(db,a)
+  if(op==='search')return labSearchWithTotal(db,a,labFind,labString,labCheck)
   if(['cards','issue','revoke','hide_revoked','restore_revoked'].includes(op)){
     labCheck(owner,'Owner only',403)
     if(op==='cards')return listLabCards(db,a.includeHidden===true)

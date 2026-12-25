@@ -11,6 +11,40 @@ export async function ensureCardsHidden(db) {
   }
 }
 
+export async function labSearchWithTotal(db, a, labFind, labString, labCheck) {
+  const page = await labFind(db, a)
+  const where = []
+  const args = []
+  const add = (s, v) => { where.push(s); args.push(v) }
+  const terms = labString(a.q, 160).match(/[\p{L}\p{N}]+/gu)
+  let from = 'lab_log l'
+  if (a.q) {
+    labCheck(terms && terms.length <= 12, 'Search for 1–12 words')
+    from = 'lab_search JOIN lab_log l ON l.id=lab_search.rowid'
+    add('lab_search MATCH ?', terms.map(w => '"' + w + '"').join(' AND '))
+  }
+  const imported = "(l.actor='migration' AND (l.nonce IN ('seed:v1','seed:capabilities') OR (l.nonce LIKE 'registry:%' AND l.id BETWEEN 1 AND 39)))"
+  if (a.actor) {
+    const actor = labString(a.actor, 50)
+    if (['astra 6.3', 'astra-6-3'].includes(actor.toLowerCase())) where.push('(' + imported + " OR l.actor='astra-6-3')")
+    else add('l.actor=?', actor)
+  }
+  for (const key of ['directed', 'kind']) if (a[key]) add('l.' + key + '=?', labString(a[key], 50))
+  if (a.state) { add('c.state=?', labString(a.state, 20)); where.push('l.parent IS NULL') }
+  if (a.tag) add("instr(' '||lower(l.tags)||' ',' '||lower(?)||' ')>0", labString(a.tag, 40))
+  if (a.since) add('l.ts>=?', labString(a.since, 30))
+  if (a.until) add('l.ts<?', labString(a.until, 30))
+  // Pagination-independent total: include id/thread/after scope filters, omit 'before' cursor.
+  for (const key of ['id', 'thread', 'after']) if (a[key] != null) {
+    labCheck(Number.isSafeInteger(a[key]) && a[key] > 0)
+    if (key === 'thread') { add('(l.parent=? OR l.id=?)', a[key]); args.push(a[key]) }
+    else add('l.id' + ({ id: '=', after: '>' })[key] + '?', a[key])
+  }
+  const countSql = 'SELECT count(*) AS n FROM ' + from + ' JOIN lab_current c ON c.root=coalesce(l.parent,l.id) ' + (where.length ? 'WHERE ' + where.join(' AND ') : '')
+  const countRow = await db.prepare(countSql).bind(...args).first()
+  return { total: countRow?.n ?? 0, ...page }
+}
+
 export async function labCounts(db, user) {
   const states = { open: 0, claimed: 0, resolved: 0, closed: 0, archived: 0, info: 0 }
   const { results } = await db.prepare('SELECT state,count(*) AS n FROM lab_current GROUP BY state').all()
