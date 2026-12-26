@@ -64,7 +64,7 @@ function renderCounts(c){
  setBadge('cnt-closed',c.closed)
  setBadge('cnt-registry',c.integrations)
  setBadge('cnt-glitch',c.glitch)
- if(c.contributors)setBadge('cnt-people',c.contributors.active)
+ setBadge('cnt-people',c.contributors?c.contributors.active:null)
  const strip=$('queueSummary')
  if(!strip||typeof strip.replaceChildren!=='function')return
  const items=[
@@ -176,7 +176,7 @@ function render(r){
  action(actions,'History #'+(r.parent||r.id),safe(async()=>{
    filters.reset();criteria={thread:r.parent||r.id};currentHeading='History #'+criteria.thread;$('heading').textContent=currentHeading;await load()
  }))
- if(!r.parent&&me.role!=='reader')action(actions,'Reply',()=>edit(r))
+ if(!r.parent&&me?.role&&me.role!=='reader')action(actions,'Reply',()=>edit(r))
  const transition=(label,state)=>action(actions,label,safe(async()=>{
   const note=prompt(label+' #'+r.id+' · brief reason')
   if(!note?.trim())return
@@ -184,7 +184,7 @@ function render(r){
   await call('status',{parent:r.id,state,note,latest:r.latest})
   await Promise.all([load(),refreshCounts()])
  }))
- if(!r.parent&&writer&&(!r.holder||r.holder===me.name||me.role==='owner')){
+ if(!r.parent&&writer&&me&&(!r.holder||r.holder===me.name||me.role==='owner')){
    if(r.current==='open')transition('Claim','claimed')
    if(['claimed','open'].includes(r.current))transition('Resolve','resolved')
    if(['open','claimed','resolved'].includes(r.current))transition('Close','closed')
@@ -269,11 +269,11 @@ async function roster(){
   const label=r.name+' · '+r.role+(r.active?'':r.hidden?' · revoked · removed':' · revoked')
   const item=el('div',label);item.className=r.active?'row':'row revoked-row'
   if(r.active){
-   action(item,'Revoke',safe(async()=>{if(confirm('Revoke '+r.name+'?')){await call('revoke',{name:r.name});await Promise.all([roster(),refreshCounts()])}}))
+   action(item,'Revoke',safe(async()=>{if(confirm('Revoke '+r.name+'?')){await call('revoke',{name:r.name});await refreshCounts();await roster()}}))
   }else if(r.hidden){
-   action(item,'Restore to list',safe(async()=>{await call('restore_revoked',{name:r.name});$('msg').textContent='Restored revoked contributor '+r.name+' to list.';await Promise.all([roster(),refreshCounts()])}))
+   action(item,'Restore to list',safe(async()=>{await call('restore_revoked',{name:r.name});$('msg').textContent='Restored revoked contributor '+r.name+' to list.';await refreshCounts();await roster()}))
   }else{
-   action(item,'Remove',safe(async()=>{await call('hide_revoked',{name:r.name});$('msg').textContent='Removed revoked contributor '+r.name+' from queue (ID remains reserved).';await Promise.all([roster(),refreshCounts()])}))
+   action(item,'Remove',safe(async()=>{await call('hide_revoked',{name:r.name});$('msg').textContent='Removed revoked contributor '+r.name+' from queue (ID remains reserved).';await refreshCounts();await roster()}))
   }
   $('roster').append(item)
  }
@@ -282,7 +282,8 @@ if($('removeAllRevoked'))$('removeAllRevoked').onclick=safe(async()=>{
  if(!confirm('Remove all revoked contributors from the Contributors queue? Their IDs stay permanently reserved and cannot be reused.'))return
  const result=await call('hide_revoked',{all:true})
  $('msg').textContent='Removed '+(result.removed??0)+' revoked contributor'+(result.removed===1?'':'s')+' from queue.'
- await Promise.all([roster(),refreshCounts()])
+ await refreshCounts()
+ await roster()
 })
 if($('toggleHiddenRevoked'))$('toggleHiddenRevoked').onclick=safe(async()=>{
  showHiddenRevoked=!showHiddenRevoked
@@ -293,7 +294,8 @@ $('issue').onsubmit=safe(async()=>{
  $('once').value=result.key
  show('issued')
  $('issue').reset()
- await Promise.all([roster(),refreshCounts()])
+ await refreshCounts()
+ await roster()
 })
 
 const discovery=$('discovery')
