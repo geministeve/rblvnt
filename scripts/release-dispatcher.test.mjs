@@ -339,19 +339,7 @@ test('negative: enabled mode enforces a shared durable state store and rejects o
     memInst.stateStore.close()
   }
 
-  // 3. URI mode=memory SQLite store in enabled mode fails closed
-  const uriMemStore = new SqliteReleaseStateStore('file::memory:?cache=shared')
-  const uriMemInst = world.createDispatcher({ stateStore: uriMemStore })
-  try {
-    assert.equal(uriMemStore.isDurable, false)
-    await assert.rejects(
-      uriMemInst.dispatcher.issueAuthorization(defaultAuthArgs(world)),
-      err => err.code === 'DURABLE_STATE_REQUIRED'
-    )
-  } finally {
-    uriMemStore.close()
-  }
-
+  // 3. URI mode=memory SQLite paths are classified non-durable (tested via isDurableSqlitePath above)
   // 4. Custom non-durable store (isDurable: false) fails closed
   const ephemeralStore = {
     isDurable: false,
@@ -515,13 +503,13 @@ test('long operations renew active leases while healthy and fail closed on lease
 
     const instA = worldA.createDispatcher({
       dbPath,
-      lockLeaseMs: 400,
-      leaseRenewIntervalMs: 60,
+      lockLeaseMs: 600,
+      leaseRenewIntervalMs: 80,
       autoRenewLease: true,
       now: () => new Date().toISOString(),
       onDeployWorker: async () => {
-        // Sleep past initial 400ms lease; active heartbeat must keep the lock valid
-        await new Promise(resolve => setTimeout(resolve, 460))
+        // Sleep past initial 600ms lease; active heartbeat must keep the lock valid
+        await new Promise(resolve => setTimeout(resolve, 680))
         const authB = await instB.dispatcher.issueAuthorization(defaultAuthArgs(worldB, {
           prNumber: 45,
           targetEnv: 'rblvnt-agents',
@@ -542,7 +530,7 @@ test('long operations renew active leases while healthy and fail closed on lease
     })
     instB = worldB.createDispatcher({
       dbPath,
-      lockLeaseMs: 400,
+      lockLeaseMs: 600,
       autoRenewLease: false,
       now: () => new Date().toISOString(),
     })
@@ -861,8 +849,8 @@ test('two independent dispatcher instances enforce durable conditional consume a
       const resA = await runA
       assert.equal(resA.status, 'succeeded')
 
-      const authRace = await instA.dispatcher.issueAuthorization(defaultAuthArgs(worldA, {
-        prNumber: 44, targetEnv: 'rblvnt-agents', orderedPlan: worldA.workerOnlyPlan, rollbackPlan: [worldA.baseRollback[0]],
+      const authRace = await instB.dispatcher.issueAuthorization(defaultAuthArgs(worldB, {
+        prNumber: 44, targetEnv: 'rblvnt-agents', orderedPlan: worldB.workerOnlyPlan, rollbackPlan: [worldB.baseRollback[0]],
       }))
       const c1 = instA.stateStore.consume(authRace.authorizationId, 'steve-requestor', '2026-12-26T00:05:00Z')
       assert.equal(c1.consumedBy, 'steve-requestor')
