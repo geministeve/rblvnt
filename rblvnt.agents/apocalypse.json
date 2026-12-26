@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "at": "2026-12-26T13:06:26.008Z",
+  "at": "2026-12-26T21:51:19.386Z",
   "feeds": 6,
   "total": 6,
   "evidence": [
@@ -18,9 +18,9 @@
       "signal": "Cross-party action",
       "reason": "Lawmakers working across party lines can still reach decisions.",
       "title": "Bipartisan health bill passes in the 11th hour",
-      "publisher": "Politico",
-      "url": "https://www.politico.com/news/2026/12/20/bipartisan-health-bill-doctors-pbms-biosimilars-01222187",
-      "published": "2026-12-20T04:45:00.000Z"
+      "publisher": "Politico on MSN",
+      "url": "https://www.msn.com/en-us/news/other/bipartisan-health-bill-passes-in-the-11th-hour/ar-AA2jZa5c",
+      "published": "2026-12-20T04:45:56.000Z"
     },
     {
       "side": "support",
@@ -30,29 +30,30 @@
       "publisher": "New Jersey Globe",
       "url": "https://newjerseyglobe.com/legislature/mcguckin-bill-would-increase-penalties-for-threats-against-judges/",
       "published": "2026-12-16T11:18:00.000Z"
-    },
-    {
-      "side": "counter",
-      "signal": "Funding secured",
-      "reason": "A funding deal shows institutions can still resolve a standoff.",
-      "title": "Trump signs stopgap bill, averting a government shutdown until March",
-      "publisher": "Yahoo",
-      "url": "https://www.yahoo.com/news/politics/article/trump-signs-stopgap-bill-averting-government-shutdown-184706528.html",
-      "published": "2026-12-13T10:47:00.000Z"
     }
   ],
   "change": {
-    "since": "2026-12-26T05:54:49.570Z",
+    "since": "2026-12-26T13:06:26.008Z",
     "added": [
-      "https://www.thecable.ng/austin-okai-asks-tinubu-to-end-recurring-yuletide-gridlock-on-abuja-lokoja-highway/",
-      "https://www.yahoo.com/news/politics/article/trump-signs-stopgap-bill-averting-government-shutdown-184706528.html"
+      "https://www.msn.com/en-us/news/other/bipartisan-health-bill-passes-in-the-11th-hour/ar-AA2jZa5c"
     ],
     "removed": [
-      "https://norfolkdailynews.com/commentary/if-american-voters-want-gridlock-they-ll-get-it/article_8c08e361-2df5-4a54-b07c-4ad58f38ba29.html",
-      "https://www.seafoodsource.com/news/us-congress-averts-government-shutdown-house-passes-farm-bill"
+      "https://www.politico.com/news/2026/12/20/bipartisan-health-bill-doctors-pbms-biosimilars-01222187",
+      "https://www.yahoo.com/news/politics/article/trump-signs-stopgap-bill-averting-government-shutdown-184706528.html"
     ]
   },
   "history": [
+    {
+      "at": "2026-12-26T21:51:19.386Z",
+      "support": 2,
+      "counter": 1,
+      "signals": [
+        "Cross-party action",
+        "Funding pressure",
+        "Threats to public officials"
+      ],
+      "feeds": 6
+    },
     {
       "at": "2026-12-26T13:06:26.008Z",
       "support": 2,
