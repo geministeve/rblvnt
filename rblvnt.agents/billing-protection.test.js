@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import worker, { BILLING_LIMITS, external, glitchStatus, record, refreshBrief } from './worker.js'
 
@@ -507,6 +507,43 @@ test('resource isolation: GET /glitch.json, /intelligence.json, and /reviews use
   assert.equal(puts, putsBeforeErr)
 })
 
+const ALLOWED_LOCAL_WORKER_MODULES = Object.freeze([
+  './lab-research-registry.js',
+  './lab-queue.js'
+])
+
+function extractModuleSpecifiers(source) {
+  const specs = []
+  const staticRe = /(?:^|[;\n])\s*(?:import\s+(?:[^;'"]*?\s+from\s+)?|export\s+(?:\*|\{[^}]*\})\s+from\s+)(['"])([^'"\r\n]+)\1/g
+  let match
+  while ((match = staticRe.exec(source)) !== null) specs.push(match[2])
+  return specs
+}
+
+function assertAllowlistedWorkerImports(source, { allowlist = ALLOWED_LOCAL_WORKER_MODULES, readLocal }) {
+  assert.ok(!/\bimport\s*\(/.test(source), 'worker.js must not use dynamic import()')
+  assert.ok(!/\brequire\s*\(/.test(source), 'worker.js must not use require()')
+
+  const imported = extractModuleSpecifiers(source)
+  for (const spec of imported) {
+    assert.ok(
+      spec.startsWith('./') && !spec.includes('..') && !spec.includes('\\') && allowlist.includes(spec),
+      `Unallowlisted worker.js module import: ${spec}`
+    )
+    const localSrc = readLocal(spec)
+    assert.equal(typeof localSrc, 'string', `Allowlisted local module could not be read: ${spec}`)
+    assert.ok(!/\bimport\s*\(/.test(localSrc), `Local module ${spec} must not use dynamic import()`)
+    assert.ok(!/\brequire\s*\(/.test(localSrc), `Local module ${spec} must not use require()`)
+    assert.deepEqual(
+      extractModuleSpecifiers(localSrc),
+      [],
+      `Local module ${spec} must remain standalone with zero transitive imports`
+    )
+    assert.ok(!/\bfetch\s*\(/.test(localSrc), `Local module ${spec} must not invoke fetch() directly outside worker billing guards`)
+  }
+  return imported
+}
+
 test('static policy gate: wrangler.jsonc and worker.js prohibit paid bindings, active cron drift, and unallowlisted providers', () => {
   const wranglerRaw = readFileSync('wrangler.jsonc', 'utf8')
   const wranglerClean = wranglerRaw.replace(/^\s*\/\/.*$/gm, '')
@@ -520,10 +557,62 @@ test('static policy gate: wrangler.jsonc and worker.js prohibit paid bindings, a
   assert.deepEqual(wrangler.triggers?.crons || [], [], 'Glitch cron must stay disabled in wrangler.jsonc until #51/#221 Owner approval')
   assert.equal(wrangler.vars?.AI_BRIEF_ENABLED, 'false', 'wrangler.jsonc must default AI_BRIEF_ENABLED to false (fail-closed)')
 
-  // Static worker.js invariants: standalone ES module (no local imports), OpenRouter max_price=0, redirect:'error'
+  // Static worker.js invariants: verified multi-module local allowlist (matches live Cloudflare Workers upload/wrangler packaging), OpenRouter max_price=0, redirect:'error'
   const src = readFileSync('worker.js', 'utf8')
-  assert.ok(!/^\s*import\s+/m.test(src), 'worker.js must remain a standalone ES module with zero imports for Quick Edit compatibility')
+  assertAllowlistedWorkerImports(src, {
+    readLocal: spec => {
+      const resolved = new URL(spec, import.meta.url)
+      assert.ok(existsSync(resolved), `Allowlisted local worker module missing on disk: ${spec}`)
+      return readFileSync(resolved, 'utf8')
+    }
+  })
   assert.ok(src.includes("model:'openrouter/free'") || src.includes("'openrouter/free'"), 'OpenRouter must use openrouter/free')
   assert.ok(src.includes('max_price:{prompt:0,completion:0,request:0}'), 'OpenRouter must enforce max_price=0')
   assert.ok(src.includes("redirect:'error'"), 'External provider fetches must enforce redirect:error')
+})
+
+test('static policy gate: module import allowlist rejects external packages, URLs, parent traversal, dynamic imports, and transitive fetch/imports', () => {
+  const okModules = {
+    './lab-research-registry.js': 'export function labServiceSearch() { return [] }\n',
+    './lab-queue.js': 'export function labCounts() { return {} }\n'
+  }
+  const allowed = assertAllowlistedWorkerImports(
+    "import { labServiceSearch } from './lab-research-registry.js'\nimport { labCounts } from './lab-queue.js'\nexport default {}\n",
+    { readLocal: spec => okModules[spec] }
+  )
+  assert.deepEqual(allowed, ['./lab-research-registry.js', './lab-queue.js'])
+
+  const rejectedSources = [
+    "import OpenAI from 'openai'\n",
+    "import 'https://evil.example/payload.js'\n",
+    "import fs from 'node:fs'\n",
+    "import x from '../outside.js'\n",
+    "import x from './unapproved.js'\n",
+    "export * from './unapproved.js'\n",
+    "export { x } from 'https://evil.example/x.js'\n",
+    "const m = await import('./lab-queue.js')\n",
+    "const fs = require('node:fs')\n"
+  ]
+  for (const bad of rejectedSources) {
+    assert.throws(
+      () => assertAllowlistedWorkerImports(bad, { readLocal: spec => okModules[spec] }),
+      `Expected allowlist gate to reject: ${bad.trim()}`
+    )
+  }
+
+  // Transitive external import in an allowlisted sibling module must fail closed
+  assert.throws(
+    () => assertAllowlistedWorkerImports("import { a } from './lab-queue.js'\n", {
+      readLocal: () => "import x from 'openai'\nexport const a = 1\n"
+    }),
+    /zero transitive imports/
+  )
+
+  // Unallowlisted outbound fetch() inside an allowlisted sibling module must fail closed
+  assert.throws(
+    () => assertAllowlistedWorkerImports("import { a } from './lab-queue.js'\n", {
+      readLocal: () => "export async function a() { return fetch('https://api.openai.com/v1/chat/completions') }\n"
+    }),
+    /must not invoke fetch/
+  )
 })
