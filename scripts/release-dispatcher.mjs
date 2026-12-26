@@ -799,8 +799,8 @@ export class ReleaseDispatcher {
    * active lease renewal & expiry detection, verifies all live preconditions pinned to
    * exact headSha/baseSha/integrationSha, atomically consumes the single-use authorization,
    * repeats FULL live revalidation before every step, requires actual returned receipts,
-   * rolls back completed mutations only while still holding a valid lock (escalating cleanly
-   * without clobbering successor locks if the lease expired), and logs a Lab audit record.
+   * enforces per-action lease verification during rollback while preserving all partial
+   * receipts on any rollback or receipt failure, and logs a complete Lab audit record.
    */
   async executeRelease(request) {
     this.assertEnabled()
@@ -826,6 +826,7 @@ export class ReleaseDispatcher {
     })
 
     const stepResults = []
+    const partialReceipts = []
     const mutatedActions = new Set()
     let workerReceipt = null
     let mergeReceipt = null
@@ -839,6 +840,7 @@ export class ReleaseDispatcher {
     let heartbeatTimer = null
 
     const renewActiveLease = () => {
+      if (heartbeatError) throw heartbeatError
       const renewed = this.stateStore.renewLocks({
         lockToken: lock.lockToken,
         resourceKeys: lock.resourceKeys,
@@ -889,8 +891,6 @@ export class ReleaseDispatcher {
       this.stateStore.consume(auth.authorizationId, requestor.actor, this.now())
 
       for (const step of auth.orderedPlan) {
-        // Renew lease if still active before starting the next step; fails closed on expiry.
-        if (heartbeatError) throw heartbeatError
         renewActiveLease()
 
         if (step.action !== 'smoke_check') {
@@ -911,16 +911,18 @@ export class ReleaseDispatcher {
             fenceToken: lock.fenceToken,
             scope: 'worker_deploy_only'
           })
-          check(
-            scoped && typeof scoped.versionId === 'string' && RECEIPT_ID_RE.test(scoped.versionId.trim()),
-            'Worker deployment receipt missing required versionId',
-            'MISSING_RECEIPT'
-          )
-          check(
-            typeof scoped.deployedSha === 'string' && SHA40_RE.test(scoped.deployedSha),
-            'Worker deployment receipt missing actual 40-character deployedSha',
-            'MISSING_RECEIPT'
-          )
+          const hasValidVersion = Boolean(scoped && typeof scoped.versionId === 'string' && RECEIPT_ID_RE.test(scoped.versionId.trim()))
+          const hasValidSha = Boolean(scoped && typeof scoped.deployedSha === 'string' && SHA40_RE.test(scoped.deployedSha))
+          if (!hasValidVersion || !hasValidSha || scoped.deployedSha !== auth.headSha) {
+            partialReceipts.push({
+              action: step.action,
+              target: step.target,
+              versionId: hasValidVersion ? scoped.versionId.trim() : null,
+              deployedSha: typeof scoped?.deployedSha === 'string' ? scoped.deployedSha : null
+            })
+          }
+          check(hasValidVersion, 'Worker deployment receipt missing required versionId', 'MISSING_RECEIPT')
+          check(hasValidSha, 'Worker deployment receipt missing actual 40-character deployedSha', 'MISSING_RECEIPT')
           check(
             scoped.deployedSha === auth.headSha,
             `Worker deployment receipt SHA mismatch (expected ${auth.headSha}, got ${scoped.deployedSha})`,
@@ -947,8 +949,17 @@ export class ReleaseDispatcher {
             fenceToken: lock.fenceToken,
             scope: 'repo_pr_merge_only'
           })
+          const hasValidMerge = Boolean(merged && merged.merged === true && typeof merged.mergeSha === 'string' && SHA40_RE.test(merged.mergeSha))
+          if (!hasValidMerge) {
+            partialReceipts.push({
+              action: step.action,
+              target: step.target,
+              merged: Boolean(merged?.merged),
+              mergeSha: typeof merged?.mergeSha === 'string' ? merged.mergeSha : null
+            })
+          }
           check(
-            merged && merged.merged === true && typeof merged.mergeSha === 'string' && SHA40_RE.test(merged.mergeSha),
+            hasValidMerge,
             'PR merge receipt missing required merged:true and actual 40-character mergeSha',
             'MISSING_RECEIPT'
           )
@@ -975,16 +986,19 @@ export class ReleaseDispatcher {
             expectedSha: expectedPublishedSha,
             fenceToken: lock.fenceToken
           })
-          check(
-            verified && verified.ok === true && typeof verified.url === 'string' && verified.url.startsWith('https://'),
-            'GitHub Pages publication verification failed or missing HTTPS URL receipt',
-            'PAGES_VERIFY_FAILED'
-          )
-          check(
-            typeof verified.deployedSha === 'string' && SHA40_RE.test(verified.deployedSha),
-            'GitHub Pages verification receipt missing actual 40-character deployedSha',
-            'MISSING_RECEIPT'
-          )
+          const hasValidUrl = Boolean(verified && verified.ok === true && typeof verified.url === 'string' && verified.url.startsWith('https://'))
+          const hasValidSha = Boolean(verified && typeof verified.deployedSha === 'string' && SHA40_RE.test(verified.deployedSha))
+          if (!hasValidUrl || !hasValidSha || verified.deployedSha !== expectedPublishedSha) {
+            partialReceipts.push({
+              action: step.action,
+              target: step.target,
+              ok: Boolean(verified?.ok),
+              url: typeof verified?.url === 'string' ? verified.url : null,
+              deployedSha: typeof verified?.deployedSha === 'string' ? verified.deployedSha : null
+            })
+          }
+          check(hasValidUrl, 'GitHub Pages publication verification failed or missing HTTPS URL receipt', 'PAGES_VERIFY_FAILED')
+          check(hasValidSha, 'GitHub Pages verification receipt missing actual 40-character deployedSha', 'MISSING_RECEIPT')
           check(
             verified.deployedSha === expectedPublishedSha,
             `GitHub Pages receipt SHA mismatch (expected ${expectedPublishedSha}, got ${verified.deployedSha})`,
@@ -1021,12 +1035,24 @@ export class ReleaseDispatcher {
           })
           assertLeaseAlive()
           if (!smokeResult?.ok) {
-            renewActiveLease()
             rollbackResult = await this._executeRollback(auth, {
               reason: 'smoke_check_failed',
               mutatedActions,
-              fenceToken: lock.fenceToken
+              fenceToken: lock.fenceToken,
+              ensureLease: renewActiveLease,
+              verifyLease: assertLeaseAlive
             })
+            if (!rollbackResult.ok) {
+              const rbFailure = new Error(
+                rollbackResult.leaseExpired
+                  ? 'Rollback aborted after lock lease expiry; partial receipts preserved for manual intervention'
+                  : `Rollback failed after smoke_check_failed: ${rollbackResult.error || 'incomplete rollback receipts'}`
+              )
+              rbFailure.code = rollbackResult.leaseExpired ? 'LOCK_LEASE_EXPIRED' : 'ROLLBACK_FAILED'
+              rbFailure.rollback = rollbackResult
+              rbFailure.requiresManualIntervention = true
+              throw rbFailure
+            }
             finalStatus = 'rolled_back'
             break
           }
@@ -1055,50 +1081,76 @@ export class ReleaseDispatcher {
         leaseRenewals,
         checks,
         steps: stepResults,
+        partialReceipts,
         smoke: smokeResult,
         rollback: rollbackResult,
+        requiresManualIntervention: false,
         status: finalStatus,
         timestamp: this.now()
       }
       if (this.labAudit) await this.labAudit.record(auditRecord)
       return auditRecord
     } catch (err) {
-      let leaseLost = err.code === 'LOCK_LEASE_EXPIRED'
+      let leaseLost = err.code === 'LOCK_LEASE_EXPIRED' || Boolean(rollbackResult?.leaseExpired)
       if (mutatedActions.size > 0 && !rollbackResult) {
-        if (!leaseLost) {
-          try {
-            renewActiveLease()
-          } catch (leaseErr) {
-            if (leaseErr.code === 'LOCK_LEASE_EXPIRED') {
-              leaseLost = true
-              err.leaseExpired = true
-            }
-          }
-        }
         if (leaseLost) {
           rollbackResult = {
             triggered: false,
+            ok: false,
             skipped: true,
             reason: 'LOCK_LEASE_EXPIRED',
+            abortedReason: 'LOCK_LEASE_EXPIRED',
+            leaseExpired: true,
             requiresManualIntervention: true,
             mutatedActions: [...mutatedActions],
-            actions: []
+            actions: [],
+            pendingActions: auth.rollbackPlan
+              .filter(rb => (rb.action === 'rollback_worker' && mutatedActions.has('deploy_worker')) || (rb.action === 'revert_pr' && mutatedActions.has('merge_pr')))
+              .map(rb => ({ action: rb.action, target: rb.target, previousVersionOrSha: rb.previousVersionOrSha, status: 'skipped_lease_expired' }))
           }
-          err.rollback = rollbackResult
         } else {
-          try {
-            rollbackResult = await this._executeRollback(auth, {
-              reason: err.code || 'MID_FLIGHT_ABORT',
-              mutatedActions,
-              fenceToken: lock.fenceToken
-            })
-            err.rollback = rollbackResult
-          } catch (rbErr) {
-            rollbackResult = { triggered: true, reason: err.code || 'MID_FLIGHT_ABORT', error: rbErr.message, actions: [] }
-            err.rollback = rollbackResult
+          rollbackResult = await this._executeRollback(auth, {
+            reason: err.code || 'MID_FLIGHT_ABORT',
+            mutatedActions,
+            fenceToken: lock.fenceToken,
+            ensureLease: renewActiveLease,
+            verifyLease: assertLeaseAlive
+          })
+          if (rollbackResult.leaseExpired) {
+            leaseLost = true
+            err.leaseExpired = true
           }
         }
       }
+
+      if (rollbackResult) {
+        err.rollback = rollbackResult
+      }
+      if (partialReceipts.length > 0) {
+        err.partialReceipts = partialReceipts
+      }
+
+      const requiresManualIntervention = Boolean(
+        (leaseLost && mutatedActions.size > 0) ||
+        (rollbackResult && rollbackResult.ok !== true)
+      )
+      err.requiresManualIntervention = requiresManualIntervention
+
+      let failureStatus = 'rejected'
+      if (rollbackResult) {
+        if (rollbackResult.triggered === false && leaseLost) {
+          failureStatus = 'aborted_lease_expired'
+        } else if (rollbackResult.leaseExpired) {
+          failureStatus = 'rollback_aborted_lease_expired'
+        } else if (rollbackResult.ok === true) {
+          failureStatus = 'rejected_rolled_back'
+        } else {
+          failureStatus = rollbackResult.reason === 'smoke_check_failed' ? 'rollback_failed' : 'rejected_rollback_failed'
+        }
+      } else if (leaseLost) {
+        failureStatus = 'aborted_lease_expired'
+      }
+
       if (this.labAudit) {
         await this.labAudit.record({
           actor: requestor.actor,
@@ -1119,10 +1171,11 @@ export class ReleaseDispatcher {
           leaseRenewals,
           checks,
           steps: stepResults,
+          partialReceipts,
           smoke: smokeResult,
           rollback: rollbackResult,
-          requiresManualIntervention: leaseLost && mutatedActions.size > 0,
-          status: leaseLost ? 'aborted_lease_expired' : (rollbackResult ? 'rejected_rolled_back' : 'rejected'),
+          requiresManualIntervention,
+          status: failureStatus,
           errorCode: err.code || 'ERROR',
           error: err.message,
           timestamp: this.now()
@@ -1138,48 +1191,171 @@ export class ReleaseDispatcher {
     }
   }
 
-  async _executeRollback(auth, { reason = 'smoke_check_failed', mutatedActions = null, fenceToken = null } = {}) {
+  /**
+   * Executes preauthorized rollback actions sequentially, verifying and renewing the active
+   * lock lease before and after EVERY individual rollback action, and always preserving
+   * partial receipts and unattempted pendingActions on lease expiry, provider throw, or
+   * invalid/missing rollback receipts.
+   */
+  async _executeRollback(auth, {
+    reason = 'smoke_check_failed',
+    mutatedActions = null,
+    fenceToken = null,
+    ensureLease = null,
+    verifyLease = null
+  } = {}) {
+    const applicable = auth.rollbackPlan.filter(rb => {
+      if (rb.action === 'rollback_worker') return !mutatedActions || mutatedActions.has('deploy_worker')
+      if (rb.action === 'revert_pr') return !mutatedActions || mutatedActions.has('merge_pr')
+      return false
+    })
+
     const actions = []
-    for (const rb of auth.rollbackPlan) {
-      if (rb.action === 'rollback_worker') {
-        if (mutatedActions && !mutatedActions.has('deploy_worker')) continue
-        const res = await this.cloudflare.rollbackWorker({
-          workerName: rb.target,
-          versionId: rb.previousVersionOrSha,
-          fenceToken,
-          scope: 'worker_deploy_only'
-        })
-        const receiptOk = Boolean(
-          res && res.ok === true && typeof res.restoredVersionId === 'string' && res.restoredVersionId.trim() === rb.previousVersionOrSha
-        )
+    let leaseExpired = false
+    let abortedReason = null
+    let lastError = null
+
+    for (let i = 0; i < applicable.length; i++) {
+      const rb = applicable[i]
+      if (ensureLease) {
+        try {
+          ensureLease()
+        } catch (leaseErr) {
+          leaseExpired = leaseErr.code === 'LOCK_LEASE_EXPIRED'
+          abortedReason = leaseErr.code || 'LOCK_LEASE_EXPIRED'
+          const pendingActions = applicable.slice(i).map(p => ({
+            action: p.action,
+            target: p.target,
+            previousVersionOrSha: p.previousVersionOrSha,
+            status: 'skipped_lease_expired'
+          }))
+          return {
+            triggered: actions.length > 0,
+            ok: false,
+            ...(actions.length === 0 ? { skipped: true } : {}),
+            reason,
+            abortedReason,
+            leaseExpired: true,
+            requiresManualIntervention: true,
+            error: leaseErr.message,
+            actions,
+            pendingActions
+          }
+        }
+      }
+
+      try {
+        if (rb.action === 'rollback_worker') {
+          const res = await this.cloudflare.rollbackWorker({
+            workerName: rb.target,
+            versionId: rb.previousVersionOrSha,
+            fenceToken,
+            scope: 'worker_deploy_only'
+          })
+          const receiptOk = Boolean(
+            res && res.ok === true && typeof res.restoredVersionId === 'string' && res.restoredVersionId.trim() === rb.previousVersionOrSha
+          )
+          actions.push({
+            action: rb.action,
+            target: rb.target,
+            restored: rb.previousVersionOrSha,
+            restoredVersionId: res?.restoredVersionId || null,
+            ok: receiptOk,
+            ...(receiptOk ? {} : { errorCode: 'ROLLBACK_RECEIPT_INVALID', error: 'Worker rollback receipt missing or mismatched restoredVersionId' })
+          })
+          if (!receiptOk) {
+            abortedReason = 'ROLLBACK_RECEIPT_INVALID'
+            lastError = 'Worker rollback receipt missing or mismatched restoredVersionId'
+          }
+        } else if (rb.action === 'revert_pr') {
+          const res = await this.github.revertCommit({
+            repo: auth.repo,
+            baseBranch: auth.baseBranch,
+            revertToSha: rb.previousVersionOrSha,
+            fenceToken,
+            scope: 'repo_pr_merge_only'
+          })
+          const receiptOk = Boolean(
+            res && res.ok === true && typeof res.revertCommitSha === 'string' && SHA40_RE.test(res.revertCommitSha)
+          )
+          actions.push({
+            action: rb.action,
+            target: rb.target,
+            restored: rb.previousVersionOrSha,
+            revertCommitSha: res?.revertCommitSha || null,
+            ok: receiptOk,
+            ...(receiptOk ? {} : { errorCode: 'ROLLBACK_RECEIPT_INVALID', error: 'PR revert receipt missing valid 40-character revertCommitSha' })
+          })
+          if (!receiptOk) {
+            abortedReason = 'ROLLBACK_RECEIPT_INVALID'
+            lastError = 'PR revert receipt missing valid 40-character revertCommitSha'
+          }
+        }
+      } catch (rbErr) {
         actions.push({
           action: rb.action,
           target: rb.target,
           restored: rb.previousVersionOrSha,
-          restoredVersionId: res?.restoredVersionId || null,
-          ok: receiptOk
+          ok: false,
+          errorCode: rbErr.code || 'ROLLBACK_ACTION_FAILED',
+          error: rbErr.message
         })
-      } else if (rb.action === 'revert_pr') {
-        if (mutatedActions && !mutatedActions.has('merge_pr')) continue
-        const res = await this.github.revertCommit({
-          repo: auth.repo,
-          baseBranch: auth.baseBranch,
-          revertToSha: rb.previousVersionOrSha,
-          fenceToken,
-          scope: 'repo_pr_merge_only'
-        })
-        const receiptOk = Boolean(
-          res && res.ok === true && typeof res.revertCommitSha === 'string' && SHA40_RE.test(res.revertCommitSha)
-        )
-        actions.push({
-          action: rb.action,
-          target: rb.target,
-          restored: rb.previousVersionOrSha,
-          revertCommitSha: res?.revertCommitSha || null,
-          ok: receiptOk
-        })
+        const pendingActions = applicable.slice(i + 1).map(p => ({
+          action: p.action,
+          target: p.target,
+          previousVersionOrSha: p.previousVersionOrSha,
+          status: 'not_attempted'
+        }))
+        return {
+          triggered: true,
+          ok: false,
+          reason,
+          abortedReason: rbErr.code || 'ROLLBACK_ACTION_FAILED',
+          leaseExpired: false,
+          requiresManualIntervention: true,
+          error: rbErr.message,
+          actions,
+          pendingActions
+        }
+      }
+
+      if (verifyLease) {
+        try {
+          verifyLease()
+        } catch (leaseErr) {
+          leaseExpired = leaseErr.code === 'LOCK_LEASE_EXPIRED'
+          abortedReason = leaseErr.code || 'LOCK_LEASE_EXPIRED'
+          const pendingActions = applicable.slice(i + 1).map(p => ({
+            action: p.action,
+            target: p.target,
+            previousVersionOrSha: p.previousVersionOrSha,
+            status: 'skipped_lease_expired'
+          }))
+          return {
+            triggered: true,
+            ok: false,
+            reason,
+            abortedReason,
+            leaseExpired: true,
+            requiresManualIntervention: true,
+            error: leaseErr.message,
+            actions,
+            pendingActions
+          }
+        }
       }
     }
-    return { triggered: true, reason, actions }
+
+    const allOk = actions.length === applicable.length && actions.every(a => a.ok === true)
+    return {
+      triggered: true,
+      ok: allOk,
+      reason,
+      ...(allOk ? {} : { abortedReason: abortedReason || 'ROLLBACK_RECEIPT_INVALID', error: lastError || 'One or more rollback actions failed receipt verification' }),
+      leaseExpired,
+      requiresManualIntervention: !allOk,
+      actions,
+      pendingActions: []
+    }
   }
 }

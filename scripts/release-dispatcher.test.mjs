@@ -85,9 +85,13 @@ function makeSharedWorld(overrides = {}) {
     checkCalls: { reviews: 0, protection: 0, checks: 0, billing: 0 },
     driftBeforeStep2: false,
     onAfterDeployWorker: null,
+    onRollbackWorker: null,
+    onRevertCommit: null,
     deployWorkerResult: null,
     mergePullRequestResult: null,
     verifyPagesResult: null,
+    rollbackWorkerResult: null,
+    revertCommitResult: null,
     ...overrides,
   }
 
@@ -177,6 +181,8 @@ function makeSharedWorld(overrides = {}) {
           assert.equal(scope, 'repo_pr_merge_only')
           assert.ok(Number.isInteger(fenceToken) && fenceToken >= 1)
           state.events.push(['revert_pr', revertToSha])
+          if (state.onRevertCommit) await state.onRevertCommit(state)
+          if (state.revertCommitResult) return state.revertCommitResult
           return { ok: true, revertCommitSha: REVERT_SHA }
         },
       },
@@ -195,6 +201,8 @@ function makeSharedWorld(overrides = {}) {
           assert.equal(scope, 'worker_deploy_only')
           assert.ok(Number.isInteger(fenceToken) && fenceToken >= 1)
           state.events.push(['rollback_worker', workerName, versionId])
+          if (state.onRollbackWorker) await state.onRollbackWorker(state)
+          if (state.rollbackWorkerResult) return state.rollbackWorkerResult
           return { ok: true, restoredVersionId: versionId }
         },
       },
@@ -392,7 +400,6 @@ test('positive end-to-end synthetic release repeats live checks per mutation, ve
 })
 
 test('negative: pinned base/integration drift and mismatched CI integration are rejected before and during release', async () => {
-  // 1. Authorization rejects invalid/missing baseSha or integrationSha, or live base/integration mismatch
   await withFixture({}, async f => {
     await assert.rejects(
       f.dispatcher.issueAuthorization(defaultAuthArgs(f, { baseSha: 'short' })),
@@ -412,7 +419,6 @@ test('negative: pinned base/integration drift and mismatched CI integration are 
     )
   })
 
-  // 2. Base branch advances before execution (same headSha, drifted baseSha) -> BASE_DRIFT
   await withFixture({}, async f => {
     const auth = await f.dispatcher.issueAuthorization(defaultAuthArgs(f))
     f.state.pr.baseSha = DRIFT_BASE_SHA
@@ -424,7 +430,6 @@ test('negative: pinned base/integration drift and mismatched CI integration are 
     assert.equal(f.state.events.length, 0)
   })
 
-  // 3. Base branch advances mid-flight (after deploy_worker, before merge_pr) -> BASE_DRIFT + rollback of step 1
   await withFixture({
     onAfterDeployWorker: async state => {
       state.pr.baseSha = DRIFT_BASE_SHA
@@ -439,7 +444,6 @@ test('negative: pinned base/integration drift and mismatched CI integration are 
     assert.deepEqual(f.state.events.map(e => e[0]), ['deploy_worker', 'rollback_worker'])
   })
 
-  // 4. Intended integration SHA drifts while headSha & baseBranch stay identical -> INTEGRATION_DRIFT
   await withFixture({}, async f => {
     const auth = await f.dispatcher.issueAuthorization(defaultAuthArgs(f))
     f.state.pr.integrationSha = DRIFT_INTEGRATION_SHA
@@ -450,7 +454,6 @@ test('negative: pinned base/integration drift and mismatched CI integration are 
     assert.equal(f.state.events.length, 0)
   })
 
-  // 5. Trusted CI passed for headSha on an older baseSha / different integrationSha -> CI_INTEGRATION_MISMATCH
   await withFixture({
     checks: [
       {
@@ -473,7 +476,6 @@ test('negative: pinned base/integration drift and mismatched CI integration are 
     assert.equal(f.state.events.length, 0)
   })
 
-  // 6. Request tampering with baseSha/integrationSha breaks cryptographic binding
   await withFixture({}, async f => {
     const auth = await f.dispatcher.issueAuthorization(defaultAuthArgs(f))
     await assert.rejects(
@@ -486,7 +488,6 @@ test('negative: pinned base/integration drift and mismatched CI integration are 
     )
   })
 
-  // 7. PR becomes non-mergeable before merge_pr -> PR_NOT_MERGEABLE
   await withFixture({}, async f => {
     const auth = await f.dispatcher.issueAuthorization(defaultAuthArgs(f))
     f.state.pr.mergeable = false
@@ -498,7 +499,6 @@ test('negative: pinned base/integration drift and mismatched CI integration are 
 })
 
 test('long operations renew active leases while healthy and fail closed on lease expiry without clobbering successor locks', async () => {
-  // 1. Positive: active lease heartbeat keeps lock alive during a long step exceeding initial lockLeaseMs
   await withTempDbPath(async dbPath => {
     const worldA = makeSharedWorld()
     const worldB = makeSharedWorld()
@@ -512,7 +512,6 @@ test('long operations renew active leases while healthy and fail closed on lease
       autoRenewLease: true,
       now: () => new Date().toISOString(),
       onDeployWorker: async () => {
-        // Sleep past initial 400ms lease; active heartbeat must keep the lock valid
         await new Promise(resolve => setTimeout(resolve, 460))
         const authB = await instB.dispatcher.issueAuthorization(defaultAuthArgs(worldB, {
           prNumber: 45,
@@ -561,9 +560,6 @@ test('long operations renew active leases while healthy and fail closed on lease
     }
   })
 
-  // 2. Negative: lease expires during a long step and Instance B acquires the overlapping lock;
-  //    Instance A detects LOCK_LEASE_EXPIRED, halts before step 2, skips unguarded rollback,
-  //    preserves Instance B's active lock, and logs aborted_lease_expired + requiresManualIntervention.
   await withTempDbPath(async dbPath => {
     const worldA = makeSharedWorld()
     const worldB = makeSharedWorld()
@@ -575,9 +571,7 @@ test('long operations renew active leases while healthy and fail closed on lease
       lockLeaseMs: 15 * 60 * 1000,
       autoRenewLease: false,
       onDeployWorker: async () => {
-        // Simulate a stalled step exceeding the 15-minute lease
         worldA.advanceMinutes(20)
-        // Instance B now legitimately acquires the expired lock with a higher fenceToken
         successorLock = instB.stateStore.acquireLocks({
           resourceKeys: computeLockResourceKeys({
             repo: 'rebelventures/rblvnt',
@@ -602,18 +596,15 @@ test('long operations renew active leases while healthy and fail closed on lease
         err => err.code === 'LOCK_LEASE_EXPIRED' && err.rollback?.skipped === true && err.rollback?.requiresManualIntervention === true
       )
 
-      // Step 2 (merge_pr) MUST NOT have run, and unguarded rollback_worker MUST NOT have run!
       assert.deepEqual(worldA.state.events.map(e => e[0]), ['deploy_worker'])
       assert.equal(worldA.state.auditLog[0].status, 'aborted_lease_expired')
       assert.equal(worldA.state.auditLog[0].requiresManualIntervention, true)
 
-      // Instance A's finally block MUST NOT have deleted Instance B's active lock!
       const remainingLocks = instB.stateStore.listActiveLocks('2026-12-26T00:21:00Z')
       assert.equal(remainingLocks.length, 1)
       assert.equal(remainingLocks[0].lock_token, successorLock.lockToken)
       assert.equal(remainingLocks[0].fence_token, 2)
 
-      // Expired locks cannot be resurrected via renewLocks
       assert.throws(
         () => instB.stateStore.renewLocks({
           lockToken: 'lock_stale_expired',
@@ -789,6 +780,7 @@ test('negative: failed post-deploy smoke test automatically executes preauthoriz
     const result = await f.dispatcher.executeRelease(defaultExecArgs(f, auth.authorizationId))
     assert.equal(result.status, 'rolled_back')
     assert.equal(result.rollback.triggered, true)
+    assert.equal(result.rollback.ok, true)
     assert.equal(result.rollback.actions.length, 2)
     assert.equal(result.rollback.actions[0].restoredVersionId, '84e80030-prev')
     assert.equal(result.rollback.actions[0].ok, true)
@@ -989,6 +981,154 @@ test('missing or mismatched deployment, merge, and Pages receipts fail closed wi
       err => err.code === 'MISSING_RECEIPT' && err.rollback?.triggered === true
     )
     assert.deepEqual(fMissingPagesSha.state.events.map(e => e[0]), ['deploy_worker', 'merge_pr', 'verify_pages', 'rollback_worker', 'revert_pr'])
+    assert.equal(fMissingPagesSha.state.auditLog[0].partialReceipts.length, 1)
+    assert.equal(fMissingPagesSha.state.auditLog[0].partialReceipts[0].url, 'https://rblvnt.com/')
+    assert.equal(fMissingPagesSha.state.auditLog[0].partialReceipts[0].deployedSha, null)
+  })
+})
+
+test('negative: per-action rollback lease checks halt remaining rollback actions on lease expiry while preserving partial receipts and successor locks', async () => {
+  await withTempDbPath(async dbPath => {
+    const worldA = makeSharedWorld({ smokeOk: false })
+    const worldB = makeSharedWorld()
+    let instB
+    let successorLock = null
+
+    worldA.state.onRollbackWorker = async () => {
+      // Simulate rollback_worker exceeding the lease and Instance B acquiring the expired lock before revert_pr
+      worldA.advanceMinutes(20)
+      successorLock = instB.stateStore.acquireLocks({
+        resourceKeys: computeLockResourceKeys({
+          repo: 'rebelventures/rblvnt',
+          targetEnv: 'rblvnt-pages',
+          baseBranch: 'main',
+          orderedPlan: worldB.pagesOnlyPlan,
+        }),
+        authorizationId: 'rel_successor_rb',
+        ownerActor: 'steve-requestor',
+        nowIso: '2026-12-26T00:20:00Z',
+        leaseMs: 15 * 60 * 1000,
+      })
+    }
+
+    const instA = worldA.createDispatcher({ dbPath, lockLeaseMs: 15 * 60 * 1000, autoRenewLease: false })
+    instB = worldB.createDispatcher({ dbPath, autoRenewLease: false })
+
+    try {
+      const authA = await instA.dispatcher.issueAuthorization(defaultAuthArgs(worldA, { ttlMinutes: 60 }))
+      await assert.rejects(
+        instA.dispatcher.executeRelease(defaultExecArgs(worldA, authA.authorizationId)),
+        err =>
+          err.code === 'LOCK_LEASE_EXPIRED' &&
+          err.requiresManualIntervention === true &&
+          err.rollback?.ok === false &&
+          err.rollback?.leaseExpired === true &&
+          err.rollback?.actions?.length === 1 &&
+          err.rollback.actions[0].action === 'rollback_worker' &&
+          err.rollback.actions[0].restoredVersionId === '84e80030-prev' &&
+          err.rollback.actions[0].ok === true &&
+          err.rollback?.pendingActions?.length === 1 &&
+          err.rollback.pendingActions[0].action === 'revert_pr'
+      )
+
+      // revert_pr MUST NOT have executed after lease expiry!
+      assert.deepEqual(worldA.state.events.map(e => e[0]), ['deploy_worker', 'merge_pr', 'verify_pages', 'smoke_check', 'rollback_worker'])
+      const audit = worldA.state.auditLog[0]
+      assert.equal(audit.status, 'rollback_aborted_lease_expired')
+      assert.equal(audit.requiresManualIntervention, true)
+      assert.equal(audit.workerVersionId, 'ver-40')
+      assert.equal(audit.mergeSha, MERGE_SHA)
+      assert.equal(audit.rollback.actions[0].restoredVersionId, '84e80030-prev')
+      assert.equal(audit.rollback.pendingActions[0].action, 'revert_pr')
+
+      // Successor Instance B's lock MUST remain intact!
+      const activeLocks = instB.stateStore.listActiveLocks('2026-12-26T00:21:00Z')
+      assert.equal(activeLocks.length, 2)
+      assert.ok(activeLocks.every(l => l.lock_token === successorLock.lockToken))
+    } finally {
+      if (successorLock) instB.stateStore.releaseLocks(successorLock.lockToken)
+      instA.stateStore.close()
+      instB.stateStore.close()
+    }
+  })
+})
+
+test('negative: rollback throws or invalid rollback receipts fail accurately and preserve all partial step and rollback receipts', async () => {
+  // 1. Smoke-check rollback where rollback_worker succeeds and revert_pr throws -> ROLLBACK_FAILED with partial receipt preserved
+  await withFixture({
+    smokeOk: false,
+    onRevertCommit: async () => {
+      throw new Error('GitHub revert API 503')
+    },
+  }, async fThrow => {
+    const auth = await fThrow.dispatcher.issueAuthorization(defaultAuthArgs(fThrow))
+    await assert.rejects(
+      fThrow.dispatcher.executeRelease(defaultExecArgs(fThrow, auth.authorizationId)),
+      err =>
+        err.code === 'ROLLBACK_FAILED' &&
+        err.requiresManualIntervention === true &&
+        err.rollback?.ok === false &&
+        err.rollback?.actions?.length === 2 &&
+        err.rollback.actions[0].ok === true &&
+        err.rollback.actions[0].restoredVersionId === '84e80030-prev' &&
+        err.rollback.actions[1].ok === false &&
+        err.rollback.actions[1].errorCode === 'ROLLBACK_ACTION_FAILED'
+    )
+    const audit = fThrow.state.auditLog[0]
+    assert.equal(audit.status, 'rollback_failed')
+    assert.equal(audit.requiresManualIntervention, true)
+    assert.equal(audit.rollback.actions[0].restoredVersionId, '84e80030-prev')
+    assert.equal(audit.rollback.actions[1].ok, false)
+  })
+
+  // 2. Smoke-check rollback where revert_pr returns missing revertCommitSha -> ROLLBACK_FAILED (never reports rolled_back)
+  await withFixture({
+    smokeOk: false,
+    revertCommitResult: { ok: true, revertCommitSha: 'not-a-40-char-sha' },
+  }, async fBadReceipt => {
+    const auth = await fBadReceipt.dispatcher.issueAuthorization(defaultAuthArgs(fBadReceipt))
+    await assert.rejects(
+      fBadReceipt.dispatcher.executeRelease(defaultExecArgs(fBadReceipt, auth.authorizationId)),
+      err =>
+        err.code === 'ROLLBACK_FAILED' &&
+        err.requiresManualIntervention === true &&
+        err.rollback?.ok === false &&
+        err.rollback?.actions?.[0]?.ok === true &&
+        err.rollback?.actions?.[1]?.ok === false &&
+        err.rollback?.actions?.[1]?.errorCode === 'ROLLBACK_RECEIPT_INVALID'
+    )
+    assert.equal(fBadReceipt.state.auditLog[0].status, 'rollback_failed')
+    assert.equal(fBadReceipt.state.auditLog[0].requiresManualIntervention, true)
+  })
+
+  // 3. Mid-flight failure (verify_pages missing deployedSha) where rollback_worker succeeds and revert_pr throws ->
+  //    preserves both verify_pages partialReceipts AND rollback_worker partial receipt (never wiped to actions: [])
+  await withFixture({
+    verifyPagesResult: { ok: true, url: 'https://rblvnt.com/' },
+    onRevertCommit: async () => {
+      throw new Error('GitHub revert timeout')
+    },
+  }, async fMidRollbackFail => {
+    const auth = await fMidRollbackFail.dispatcher.issueAuthorization(defaultAuthArgs(fMidRollbackFail))
+    await assert.rejects(
+      fMidRollbackFail.dispatcher.executeRelease(defaultExecArgs(fMidRollbackFail, auth.authorizationId)),
+      err =>
+        err.code === 'MISSING_RECEIPT' &&
+        err.requiresManualIntervention === true &&
+        err.partialReceipts?.length === 1 &&
+        err.partialReceipts[0].url === 'https://rblvnt.com/' &&
+        err.rollback?.ok === false &&
+        err.rollback?.actions?.length === 2 &&
+        err.rollback.actions[0].ok === true &&
+        err.rollback.actions[0].restoredVersionId === '84e80030-prev' &&
+        err.rollback.actions[1].ok === false
+    )
+    const audit = fMidRollbackFail.state.auditLog[0]
+    assert.equal(audit.status, 'rejected_rollback_failed')
+    assert.equal(audit.requiresManualIntervention, true)
+    assert.equal(audit.partialReceipts[0].url, 'https://rblvnt.com/')
+    assert.equal(audit.rollback.actions[0].restoredVersionId, '84e80030-prev')
+    assert.equal(audit.rollback.actions[1].ok, false)
   })
 })
 
@@ -1005,6 +1145,7 @@ test('release autonomy runbook, templates, and onboarding docs exist, align, and
   assert.match(runbook, /disabled by default/i)
   assert.match(runbook, /DURABLE_STATE_REQUIRED/i)
   assert.match(runbook, /LOCK_LEASE_EXPIRED/i)
+  assert.match(runbook, /ROLLBACK_FAILED/i)
   assert.match(runbook, /integrationSha/i)
   assert.match(runbook, /conditional consume/i)
   assert.match(runbook, /overlapping.*lock|shared.*lock/i)
