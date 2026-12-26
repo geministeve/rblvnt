@@ -1,4 +1,3 @@
-import { assertNotDirectResearchClose, labResearchQueue, labResearchAuthorize, labResearchReview, labServiceSearch, labServiceUpsert, labServiceDismiss, researchRegistryTools } from './lab-research-registry.js'
 export const identity = Object.freeze({ name: 'rblvnt.agents', version: '1.3.4' })
 const secHeaders = Object.freeze({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Strict-Transport-Security': 'max-age=31536000' })
 
@@ -26,6 +25,7 @@ export function handle(path, method, log = console.log, gitSha = '') {
   })
 }
 
+import { assertNotDirectResearchClose, labResearchQueue, labResearchAuthorize, labResearchReview, labServiceSearch, labServiceUpsert, labServiceDismiss, researchRegistryTools } from './lab-research-registry.js'
 const endpoint = 'https://bitview.space/api/series/bulk?series=date,price,nupl,mvrv_z,lth_sopr_24h,age_6m_to_9m_realized_cap,age_9m_to_1y_realized_cap,age_1y_to_18m_realized_cap,age_18m_to_2y_realized_cap,age_2y_to_3y_realized_cap,age_1d_to_1w_realized_cap,age_1w_to_1m_realized_cap,age_1m_to_2m_realized_cap,age_2m_to_3m_realized_cap&index=day1&start=-720';
 const day = 86400000;
 const iso = t => new Date(t).toISOString().slice(0,10);
@@ -1289,6 +1289,12 @@ async function labRun(env,user,op,a){
   labCheck(a&&typeof a==='object'&&!Array.isArray(a))
   if(['search','brief','add','status'].includes(op))await ensureAttribution(db,'lab_log')
   if(channelSpec.some(row=>row[0]===op))return channel(db,user,op,a)
+  if(op==='me'){
+    const r=await db.prepare('SELECT max(id) AS last FROM lab_log').all()
+    return {...user,types:labTypes,storageBytes:r.meta?.size_after??null}
+  }
+  if(op==='capabilities')return labCapabilities(env,a)
+  if(op==='search')return labFind(db,a)
   if(op==='status'&&a?.state==='closed'&&['owner','writer','delegate'].includes(role))await assertNotDirectResearchClose(db,a.parent,labCheck)
   if(op==='research_queue'){await ensureAttribution(db,'lab_log');return labResearchQueue(db,a)}
   if(op==='research_authorize')return labResearchAuthorize(db,user,a)
@@ -1296,12 +1302,6 @@ async function labRun(env,user,op,a){
   if(op==='service_search')return labServiceSearch(db,a)
   if(op==='service_upsert')return labServiceUpsert(db,user,a,{labBudget})
   if(op==='service_dismiss')return labServiceDismiss(db,user,a,{labBudget})
-  if(op==='me'){
-    const r=await db.prepare('SELECT max(id) AS last FROM lab_log').all()
-    return {...user,types:labTypes,storageBytes:r.meta?.size_after??null}
-  }
-  if(op==='capabilities')return labCapabilities(env,a)
-  if(op==='search')return labFind(db,a)
   if(op==='cards'||op==='issue'||op==='revoke'){
     labCheck(owner,'Owner only',403)
     if(op==='cards')return (await db.prepare('SELECT name,role,issued,digest IS NOT NULL AS active FROM lab_cards ORDER BY name').all()).results
@@ -1446,12 +1446,12 @@ async function labRoute(req,env,path){
     if(path==='/lab')return send(await labRun(env,user,b.op,b.args??{}))
     const id=b.id??null,jsonrpc='2.0'
     const rpc=result=>send({id,jsonrpc,result})
-    if(b.method==='initialize')return rpc({protocolVersion:['2025-11-25','2025-06-18','2025-03-26'].includes(b.params?.protocolVersion)?b.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'rblvnt-lab',version:'1.2.0'}})
+    if(b.method==='initialize')return rpc({protocolVersion:['2025-11-25','2025-06-18','2025-03-26'].includes(b.params?.protocolVersion)?b.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'rblvnt-lab',version:'1.0.0'}})
     if(b.method?.startsWith('notifications/'))return new Response(null,{status:202,headers})
     if(b.method==='ping')return rpc({})
     const available=user.role==='reader'?2:user.role==='commenter'?3:4
     // Lab Notes is append-only and status transitions are reversible and auditable.
-    const tools=labTools.slice(0,available).concat(channelTools(user.role),researchRegistryTools(user.role)).map(tool=>({...tool,annotations:{readOnlyHint:['lab_search','lab_capabilities','lab_brief','lab_inbox','lab_team','lab_research_queue','lab_service_search'].includes(tool.name),destructiveHint:false,openWorldHint:false}}))
+    const tools=labTools.slice(0,available).concat(channelTools(user.role)).map(tool=>({...tool,annotations:{readOnlyHint:['lab_search','lab_capabilities','lab_brief','lab_inbox','lab_team'].includes(tool.name),destructiveHint:false,openWorldHint:false}}))
     if(b.method==='tools/list')return rpc({tools})
     if(b.method==='tools/call'&&tools.some(t=>t.name===b.params?.name)){
       try{
@@ -1573,7 +1573,7 @@ function channelTools(role){
  return channelSpec.slice(0,role==='reader'?3:5).map(([op,description,fields,required])=>({
    name:'lab_'+op,description,inputSchema:{type:'object',additionalProperties:false,required,
    properties:Object.fromEntries(fields.split(' ').filter(Boolean).map(k=>[k,k==='reportedModel'?modelField:{type:['ticket','id','before','limit'].includes(k)?'integer':'string'}]))}
- }))
+ })).concat(researchRegistryTools(role))
 }
 async function channel(db,user,op,a){
  const {name,role}=user
