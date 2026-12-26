@@ -1,20 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {
+import deskWorker, {
   DEFAULT_LAB_ENDPOINT,
+  DEFAULT_MCP_PATH,
   DESK_DISALLOWED_OPS,
   DESK_READ_ONLY_TOOLS,
+  DESK_SECURITY_HEADERS,
   DESK_SERVER_INFO,
+  DESK_TOKEN_BINDING,
   DESK_TOOLS,
-  LAB_SERVICE_CARD_VALUES,
-  LAB_SERVICE_DISMISS_ACTIONS,
-  LAB_SERVICE_STATUSES,
-  LAB_SERVICE_VIEWS,
-  LAB_STATUS_STATES,
   assertSafeEndpoint,
   createDeskAdapter,
   createDeskClient,
+  createDeskFetchHandler,
   registerDeskToolsWithMcpServer,
+  resolveDeskToken,
   validateDeskToolArguments,
   verifyDeskParityAgainstWorkerTools
 } from './desk-adapter.mjs'
@@ -22,6 +22,241 @@ import {
 const VALID_WRITER_KEY = 'w'.repeat(48)
 const VALID_READER_KEY = 'r'.repeat(48)
 const VALID_COMMENTER_KEY = 'c'.repeat(48)
+
+// Independent Worker writer-role tools/list snapshot captured directly from
+// live rblvnt.agents/worker.js + rblvnt.agents/lab-research-registry.js at
+// commit 3f914c1d1f98cecba5d603994aa5cd2025fc0ca2 (rblvnt-lab 1.2.0).
+// Intentionally independent of DESK_TOOLS and desk-adapter.mjs schema exports.
+const WORKER_3F914C1D_WRITER_TOOLS = Object.freeze([
+  {
+    name: 'lab_capabilities',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: [],
+      properties: {
+        q: { type: 'string' },
+        availability: { type: 'string' },
+        offset: { type: 'integer' },
+        limit: { type: 'integer' }
+      }
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: 'lab_search',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: [],
+      properties: {
+        q: { type: 'string' },
+        actor: { type: 'string' },
+        directed: { type: 'string' },
+        kind: { type: 'string' },
+        state: { type: 'string' },
+        tag: { type: 'string' },
+        since: { type: 'string' },
+        until: { type: 'string' },
+        id: { type: 'integer' },
+        thread: { type: 'integer' },
+        before: { type: 'integer' },
+        after: { type: 'integer' },
+        limit: { type: 'integer' }
+      }
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: 'lab_add',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'note'],
+      properties: {
+        kind: { type: 'string' },
+        title: { type: 'string' },
+        note: { type: 'string' },
+        why: { type: 'string' },
+        tags: { type: 'string' },
+        ref: { type: 'string' },
+        parent: { type: 'integer' },
+        state: { type: 'string' },
+        directed: { type: 'string' },
+        requestId: { type: 'string' },
+        reportedModel: { type: 'string', maxLength: 80 }
+      }
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: 'lab_status',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['parent', 'state', 'note'],
+      properties: {
+        parent: { type: 'integer' },
+        state: { type: 'string', enum: ['claimed', 'open', 'resolved', 'closed', 'archived'] },
+        note: { type: 'string' },
+        ref: { type: 'string' },
+        directed: { type: 'string' },
+        requestId: { type: 'string' },
+        latest: { type: 'integer' },
+        reportedModel: { type: 'string', maxLength: 80 }
+      }
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: 'lab_brief',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: [],
+      properties: {}
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: 'lab_inbox',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: [],
+      properties: {
+        mode: { type: 'string' },
+        ticket: { type: 'integer' },
+        before: { type: 'integer' },
+        limit: { type: 'integer' }
+      }
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: 'lab_team',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: [],
+      properties: {}
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: 'lab_send',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['to', 'body', 'requestId'],
+      properties: {
+        to: { type: 'string' },
+        body: { type: 'string' },
+        ticket: { type: 'integer' },
+        requestId: { type: 'string' },
+        reportedModel: { type: 'string', maxLength: 80 }
+      }
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: 'lab_ack',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: {
+        id: { type: 'integer' }
+      }
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: 'lab_research_queue',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: [],
+      properties: {
+        q: { type: 'string' },
+        bucket: { type: 'string', enum: ['active', 'awaiting_review', 'deferred'] },
+        actor: { type: 'string' },
+        limit: { type: 'integer' }
+      }
+    },
+    // Worker 3f914c1d marks only the original 5 read tools readOnlyHint: true; Desk improves this to true.
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: 'lab_service_search',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: [],
+      properties: {
+        id: { type: 'string' },
+        q: { type: 'string' },
+        category: { type: 'string' },
+        status: { type: 'string', enum: ['candidate', 'evaluated', 'adopted', 'rejected', 'retired'] },
+        creditCardRequired: { type: 'string', enum: ['yes', 'no', 'unknown'] },
+        ticket: { type: 'integer' },
+        view: { type: 'string', enum: ['active', 'unused_leads', 'overdue', 'adopted', 'dismissed', 'inactive', 'all'] },
+        overdueOnly: { type: 'boolean' },
+        includeDismissed: { type: 'boolean' },
+        includeInactive: { type: 'boolean' },
+        limit: { type: 'integer' },
+        offset: { type: 'integer' }
+      }
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: 'lab_service_upsert',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: {
+        id: { type: 'string' },
+        name: { type: 'string' },
+        url: { type: 'string' },
+        category: { type: 'string' },
+        capabilities: { type: 'string' },
+        freeTierLimits: { type: 'string' },
+        creditCardRequired: { type: 'string', enum: ['yes', 'no', 'unknown'] },
+        potentialValue: { type: 'string' },
+        status: { type: 'string', enum: ['candidate', 'evaluated', 'adopted', 'rejected', 'retired'] },
+        rejectionRationale: { type: 'string' },
+        inventoryRef: { type: 'string' },
+        tickets: { type: 'array', items: { type: 'integer' }, minItems: 1, maxItems: 20 },
+        lastVerified: { type: 'string' },
+        reverifyDays: { type: 'integer' },
+        evidence: { type: 'string' },
+        deteriorationFlag: { type: 'boolean' },
+        deteriorationNote: { type: 'string' },
+        requestId: { type: 'string' },
+        reportedModel: { type: 'string', maxLength: 80 }
+      }
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: 'lab_service_dismiss',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id', 'action'],
+      properties: {
+        id: { type: 'string' },
+        action: { type: 'string', enum: ['dismiss', 'restore'] },
+        reason: { type: 'string' },
+        requestId: { type: 'string' },
+        reportedModel: { type: 'string', maxLength: 80 }
+      }
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+  }
+])
 
 const TRANSITIONS = {
   info: ['open', 'archived'],
@@ -38,6 +273,12 @@ function normalizeUrl(raw) {
   const host = parsed.hostname.toLowerCase().replace(/^www\./, '')
   const path = parsed.pathname.replace(/\/+$/, '') || ''
   return { url: parsed.toString(), canonical: `${host}${path}` }
+}
+
+function assertSecHeaders(res, label) {
+  for (const [k, v] of Object.entries(DESK_SECURITY_HEADERS)) {
+    assert.equal(res.headers.get(k.toLowerCase()), v, `${label} missing ${k}`)
+  }
 }
 
 // Isolated synthetic fixture faithfully modeling live rblvnt-agents (rblvnt-lab 1.2.0) POST /lab contracts.
@@ -157,6 +398,11 @@ function createSyntheticLabWorker() {
   async function fetchImpl(url, init = {}) {
     assert.equal(url, DEFAULT_LAB_ENDPOINT)
     assert.equal(init.method, 'POST')
+    assert.equal(init.redirect, 'manual')
+
+    const headerKeys = Object.keys(init.headers || {}).map(k => k.toLowerCase())
+    assert.ok(!headerKeys.includes('oai-sites-id-token'), 'Must never forward OAI-Sites-ID-Token upstream')
+    assert.ok(!headerKeys.includes('cookie'), 'Must never forward cookies upstream')
 
     const auth = init.headers?.Authorization || init.headers?.authorization || ''
     const match = /^Bearer ([a-zA-Z0-9_-]{40,128})$/.exec(auth)
@@ -164,7 +410,7 @@ function createSyntheticLabWorker() {
     if (!user) return jsonResponse({ error: 'Invalid or revoked key' }, 401)
 
     const payload = JSON.parse(init.body)
-    requests.push({ actor: user.name, role: user.role, op: payload.op, args: payload.args })
+    requests.push({ actor: user.name, role: user.role, op: payload.op, args: payload.args, headers: init.headers })
 
     const { op, args = {} } = payload
 
@@ -466,7 +712,9 @@ function createSyntheticLabWorker() {
           }
         }
         const status = args.status ?? existing?.status
-        if (!LAB_SERVICE_STATUSES.includes(status)) return jsonResponse({ error: 'Invalid status' }, 400)
+        if (!['candidate', 'evaluated', 'adopted', 'rejected', 'retired'].includes(status)) {
+          return jsonResponse({ error: 'Invalid status' }, 400)
+        }
         if (['rejected', 'retired'].includes(status)) {
           const rationale = args.rejectionRationale ?? existing?.rejectionRationale ?? ''
           if (rationale.length < 10) return jsonResponse({ error: 'rejectionRationale must be at least 10 characters' }, 400)
@@ -591,55 +839,271 @@ async function callToolJson(adapter, name, args = {}, id = 1) {
   }
 }
 
-test('MCP initialize, ping, notifications, and tools/list discover all 13 writer-authorized tools', async () => {
-  const worker = createSyntheticLabWorker()
-  const adapter = createDeskAdapter({ token: VALID_WRITER_KEY, fetchImpl: worker.fetchImpl })
-
-  const init = await callRpc(adapter, 'initialize', { protocolVersion: '2025-11-25' }, 1)
-  assert.equal(init.status, 200)
-  assert.equal(init.body.result.protocolVersion, '2025-11-25')
-  assert.deepEqual(init.body.result.capabilities, { tools: {} })
-  assert.deepEqual(init.body.result.serverInfo, { name: DESK_SERVER_INFO.name, version: DESK_SERVER_INFO.version })
-
-  const fallbackInit = await callRpc(adapter, 'initialize', { protocolVersion: '2099-01-01' }, 2)
-  assert.equal(fallbackInit.body.result.protocolVersion, '2025-06-18')
-
-  const notif = await callRpc(adapter, 'notifications/initialized', {}, null)
-  assert.equal(notif.status, 202)
-  assert.equal(notif.body, null)
-
-  const ping = await callRpc(adapter, 'ping', {}, 3)
-  assert.deepEqual(ping.body.result, {})
-
-  const list = await callRpc(adapter, 'tools/list', {}, 4)
-  const tools = list.body.result.tools
-  assert.equal(tools.length, 13)
-
-  const names = tools.map(t => t.name)
-  const expectedNames = [
-    'lab_capabilities', 'lab_search', 'lab_add', 'lab_status',
-    'lab_brief', 'lab_inbox', 'lab_team', 'lab_send', 'lab_ack',
-    'lab_research_queue', 'lab_service_search', 'lab_service_upsert', 'lab_service_dismiss'
-  ]
-  assert.deepEqual(names, expectedNames)
-
-  for (const tool of tools) {
-    assert.equal(tool.inputSchema.type, 'object')
-    assert.equal(tool.inputSchema.additionalProperties, false)
-    assert.equal(tool.annotations.destructiveHint, false)
-    assert.equal(tool.annotations.openWorldHint, false)
-    assert.equal(tool.annotations.readOnlyHint, DESK_READ_ONLY_TOOLS.includes(tool.name))
-  }
-
-  for (const forbidden of DESK_DISALLOWED_OPS) {
-    assert.ok(!names.includes('lab_' + forbidden), `Disallowed op lab_${forbidden} must not be registered`)
-  }
-
-  // Parity helper verifies exact alignment with Worker writer manifest.
-  const parity = verifyDeskParityAgainstWorkerTools(tools)
-  assert.equal(parity.ok, true)
+test('Desk tool manifest matches independent live Worker 3f914c1d writer fixture and detects every schema/tool drift', () => {
+  const parity = verifyDeskParityAgainstWorkerTools(WORKER_3F914C1D_WRITER_TOOLS)
+  assert.equal(parity.ok, true, `Unexpected drift: ${JSON.stringify(parity)}`)
   assert.equal(parity.deskCount, 13)
   assert.equal(parity.workerCount, 13)
+  assert.deepEqual(parity.missingInDesk, [])
+  assert.deepEqual(parity.extraInDesk, [])
+  assert.deepEqual(parity.schemaMismatches, [])
+
+  // Verify intentional Desk annotation improvements (all 7 read tools marked readOnlyHint: true).
+  for (const tool of DESK_TOOLS) {
+    assert.equal(tool.annotations.readOnlyHint, DESK_READ_ONLY_TOOLS.includes(tool.name))
+    assert.equal(tool.annotations.destructiveHint, false)
+    assert.equal(tool.annotations.openWorldHint, false)
+  }
+
+  // Drift 1: Worker adds a 14th writer tool -> missingInDesk catches it.
+  const addedToolFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
+  addedToolFixture.push({
+    name: 'lab_future_writer_tool',
+    inputSchema: { type: 'object', additionalProperties: false, required: [], properties: {} }
+  })
+  const addedDrift = verifyDeskParityAgainstWorkerTools(addedToolFixture)
+  assert.equal(addedDrift.ok, false)
+  assert.deepEqual(addedDrift.missingInDesk, ['lab_future_writer_tool'])
+
+  // Drift 2: Worker drops a tool -> extraInDesk catches it.
+  const droppedToolFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS).filter(t => t.name !== 'lab_service_dismiss')
+  const droppedDrift = verifyDeskParityAgainstWorkerTools(droppedToolFixture)
+  assert.equal(droppedDrift.ok, false)
+  assert.deepEqual(droppedDrift.extraInDesk, ['lab_service_dismiss'])
+
+  // Drift 3: Required field change -> schemaMismatches catches it.
+  const reqDriftFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
+  reqDriftFixture.find(t => t.name === 'lab_status').inputSchema.required.push('requestId')
+  const reqDrift = verifyDeskParityAgainstWorkerTools(reqDriftFixture)
+  assert.equal(reqDrift.ok, false)
+  assert.ok(reqDrift.schemaMismatches.some(m => m.includes('lab_status: required mismatch')))
+
+  // Drift 4: Property key addition/removal -> schemaMismatches catches it.
+  const propDriftFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
+  propDriftFixture.find(t => t.name === 'lab_service_upsert').inputSchema.properties.pricingTier = { type: 'string' }
+  const propDrift = verifyDeskParityAgainstWorkerTools(propDriftFixture)
+  assert.equal(propDrift.ok, false)
+  assert.ok(propDrift.schemaMismatches.some(m => m.includes('lab_service_upsert: properties mismatch')))
+
+  // Drift 5: Property type change -> schemaMismatches catches it.
+  const typeDriftFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
+  typeDriftFixture.find(t => t.name === 'lab_ack').inputSchema.properties.id = { type: 'string' }
+  const typeDrift = verifyDeskParityAgainstWorkerTools(typeDriftFixture)
+  assert.equal(typeDrift.ok, false)
+  assert.ok(typeDrift.schemaMismatches.some(m => m.includes('lab_ack.id: schema mismatch')))
+
+  // Drift 6: Enum value change -> schemaMismatches catches it.
+  const enumDriftFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
+  enumDriftFixture.find(t => t.name === 'lab_service_upsert').inputSchema.properties.status.enum.push('archived')
+  const enumDrift = verifyDeskParityAgainstWorkerTools(enumDriftFixture)
+  assert.equal(enumDrift.ok, false)
+  assert.ok(enumDrift.schemaMismatches.some(m => m.includes('lab_service_upsert.status: schema mismatch')))
+
+  // Drift 7: Array constraint change (maxItems) -> schemaMismatches catches it.
+  const arrDriftFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
+  arrDriftFixture.find(t => t.name === 'lab_service_upsert').inputSchema.properties.tickets.maxItems = 10
+  const arrDrift = verifyDeskParityAgainstWorkerTools(arrDriftFixture)
+  assert.equal(arrDrift.ok, false)
+  assert.ok(arrDrift.schemaMismatches.some(m => m.includes('lab_service_upsert.tickets: schema mismatch')))
+
+  // Drift 8: additionalProperties relaxed -> schemaMismatches catches it.
+  const apDriftFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
+  apDriftFixture.find(t => t.name === 'lab_brief').inputSchema.additionalProperties = true
+  const apDrift = verifyDeskParityAgainstWorkerTools(apDriftFixture)
+  assert.equal(apDrift.ok, false)
+  assert.ok(apDrift.schemaMismatches.some(m => m.includes('lab_brief: additionalProperties mismatch')))
+})
+
+test('ChatGPT Sites MCP discovery on /mcp discovers all 13 tools, enforces /mcp route, explicit Desk binding, and security headers', async () => {
+  const worker = createSyntheticLabWorker()
+  const sitesFetch = createDeskFetchHandler({ fetchImpl: worker.fetchImpl })
+  const sitesEnv = {
+    [DESK_TOKEN_BINDING]: VALID_WRITER_KEY,
+    LAB_KEY: VALID_READER_KEY, // Must be ignored when RBLVNT_DESK_KEY is present
+    RBLVNT_LAB_ENDPOINT: 'https://evil.example.com/lab' // Must be ignored; endpoint is pinned
+  }
+  const sitesHeaders = {
+    'Content-Type': 'application/json; charset=utf-8',
+    Accept: 'application/json, text/event-stream',
+    'MCP-Protocol-Version': '2025-11-25',
+    'OAI-Sites-ID-Token': 'eyJ.sites.session.token'
+  }
+
+  // 1. Sites initialize on exact /mcp
+  const initRes = await sitesFetch(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+    method: 'POST',
+    headers: sitesHeaders,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } })
+  }), sitesEnv)
+  assert.equal(initRes.status, 200)
+  assertSecHeaders(initRes, 'Sites initialize')
+  const initJson = await initRes.json()
+  assert.equal(initJson.result.protocolVersion, '2025-11-25')
+  assert.deepEqual(initJson.result.capabilities, { tools: {} })
+  assert.deepEqual(initJson.result.serverInfo, { name: DESK_SERVER_INFO.name, version: DESK_SERVER_INFO.version })
+
+  // 2. Sites notifications/initialized
+  const notifRes = await sitesFetch(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+    method: 'POST',
+    headers: sitesHeaders,
+    body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
+  }), sitesEnv)
+  assert.equal(notifRes.status, 202)
+  assertSecHeaders(notifRes, 'Sites notification')
+
+  // 3. Sites tools/list discovers all 13 writer tools (and no privileged/admin ops)
+  const listRes = await sitesFetch(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+    method: 'POST',
+    headers: sitesHeaders,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+  }), sitesEnv)
+  assert.equal(listRes.status, 200)
+  assertSecHeaders(listRes, 'Sites tools/list')
+  const listJson = await listRes.json()
+  assert.equal(listJson.result.tools.length, 13)
+  const discoveredNames = listJson.result.tools.map(t => t.name)
+  assert.deepEqual(discoveredNames, WORKER_3F914C1D_WRITER_TOOLS.map(t => t.name))
+  for (const forbidden of DESK_DISALLOWED_OPS) {
+    assert.ok(!discoveredNames.includes('lab_' + forbidden))
+  }
+
+  // 4. Sites tools/call invokes lab_brief & lab_service_search using RBLVNT_DESK_KEY only, without leaking OAI-Sites-ID-Token
+  const briefRes = await sitesFetch(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+    method: 'POST',
+    headers: sitesHeaders,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'lab_brief', arguments: {} } })
+  }), sitesEnv)
+  assert.equal(briefRes.status, 200)
+  assertSecHeaders(briefRes, 'Sites tools/call lab_brief')
+  const briefPayload = JSON.parse((await briefRes.json()).result.content[0].text)
+  assert.equal(briefPayload.name, 'chatgpt-desk')
+  assert.equal(briefPayload.role, 'writer')
+
+  const leadsRes = await sitesFetch(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+    method: 'POST',
+    headers: sitesHeaders,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'lab_service_search', arguments: { view: 'unused_leads' } } })
+  }), sitesEnv)
+  assert.equal(leadsRes.status, 200)
+  const leadsPayload = JSON.parse((await leadsRes.json()).result.content[0].text)
+  assert.equal(leadsPayload.total, 0)
+
+  // 5. Strict /mcp route enforcement: non-/mcp paths return 404 with security headers
+  for (const badPath of ['/', '/lab', '/mcp/', '/mcp/extra', '/.well-known/oauth-protected-resource', '/healthz']) {
+    const res = await deskWorker.fetch(new Request('https://rblvnt-desk.chatgpt.site' + badPath, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    }), sitesEnv)
+    assert.equal(res.status, 404, `Expected 404 for ${badPath}`)
+    assertSecHeaders(res, `404 ${badPath}`)
+  }
+
+  // 6. Methods on /mcp: OPTIONS -> 204, GET/DELETE -> 405 with Allow header
+  const optRes = await deskWorker.fetch(new Request('https://rblvnt-desk.chatgpt.site' + DEFAULT_MCP_PATH, { method: 'OPTIONS' }), sitesEnv)
+  assert.equal(optRes.status, 204)
+  assert.equal(optRes.headers.get('allow'), 'POST, OPTIONS')
+  assertSecHeaders(optRes, 'OPTIONS /mcp')
+
+  for (const method of ['GET', 'DELETE', 'PUT']) {
+    const res = await deskWorker.fetch(new Request('https://rblvnt-desk.chatgpt.site' + DEFAULT_MCP_PATH, { method }), sitesEnv)
+    assert.equal(res.status, 405, `Expected 405 for ${method} /mcp`)
+    assert.equal(res.headers.get('allow'), 'POST, OPTIONS')
+    assertSecHeaders(res, `${method} /mcp`)
+  }
+
+  // 7. Oversized incoming JSON-RPC request body (> 24KB) rejected with 413 before JSON.parse
+  const hugeRes = await deskWorker.fetch(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'lab_add', arguments: { kind: 'thought', note: 'z'.repeat(26000) } } })
+  }), sitesEnv)
+  assert.equal(hugeRes.status, 413)
+  assertSecHeaders(hugeRes, '413 /mcp')
+
+  // 8. Explicit Desk binding only: LAB_KEY fallback MUST NOT be used when RBLVNT_DESK_KEY is absent
+  assert.equal(resolveDeskToken({ LAB_KEY: VALID_WRITER_KEY, LAB_OWNER_KEY: VALID_WRITER_KEY }), '')
+  assert.equal(resolveDeskToken({ [DESK_TOKEN_BINDING]: VALID_WRITER_KEY }), VALID_WRITER_KEY)
+
+  const countBeforeFallbackCheck = worker.requests.length
+  const noDeskKeyRes = await sitesFetch(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+    method: 'POST',
+    headers: sitesHeaders,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'lab_brief', arguments: {} } })
+  }), { LAB_KEY: VALID_WRITER_KEY })
+  assert.equal(noDeskKeyRes.status, 200)
+  const noDeskKeyBody = await noDeskKeyRes.json()
+  assert.equal(noDeskKeyBody.result.isError, true)
+  assert.match(noDeskKeyBody.result.content[0].text, /Access key required/)
+  assert.equal(worker.requests.length, countBeforeFallbackCheck, 'Must not call upstream without explicit RBLVNT_DESK_KEY')
+})
+
+test('exact endpoint validation and strict no-redirect handling reject alternate URLs and 3xx responses', async () => {
+  assert.equal(assertSafeEndpoint('https://agents.rblvnt.com/lab'), DEFAULT_LAB_ENDPOINT)
+
+  for (const invalidEndpoint of [
+    'http://agents.rblvnt.com/lab',
+    'https://agents.rblvnt.com:8443/lab',
+    'https://agents.rblvnt.com/lab/',
+    'https://agents.rblvnt.com/lab/mcp',
+    'https://agents.rblvnt.com/lab?x=1',
+    'https://agents.rblvnt.com/lab#frag',
+    'https://user:pass@agents.rblvnt.com/lab',
+    'https://AGENTS.RBLVNT.COM/lab',
+    ' https://agents.rblvnt.com/lab ',
+    'https://evil.example.com/lab'
+  ]) {
+    assert.throws(
+      () => assertSafeEndpoint(invalidEndpoint),
+      /HTTPS required|Lab endpoint must/,
+      `Expected endpoint rejection for ${invalidEndpoint}`
+    )
+  }
+
+  // Upstream 301/302/307/308 redirects must be rejected without following
+  for (const status of [301, 302, 307, 308]) {
+    let seenRedirectOption = null
+    const adapter = createDeskAdapter({
+      token: VALID_WRITER_KEY,
+      fetchImpl: async (_url, init) => {
+        seenRedirectOption = init.redirect
+        return new Response(null, { status, headers: { Location: 'https://evil.example.com/steal' } })
+      }
+    })
+    const res = await callToolJson(adapter, 'lab_brief', {})
+    assert.equal(seenRedirectOption, 'manual')
+    assert.equal(res.isError, true)
+    assert.match(res.text, /Upstream redirects are not allowed/)
+  }
+
+  // Opaque/redirected Response objects must also be rejected
+  const redirectedAdapter = createDeskAdapter({
+    token: VALID_WRITER_KEY,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      redirected: true,
+      type: 'basic',
+      text: async () => JSON.stringify({ name: 'chatgpt-desk' })
+    })
+  })
+  const redirectedRes = await callToolJson(redirectedAdapter, 'lab_brief', {})
+  assert.equal(redirectedRes.isError, true)
+  assert.match(redirectedRes.text, /Upstream redirects are not allowed/)
+
+  const opaqueAdapter = createDeskAdapter({
+    token: VALID_WRITER_KEY,
+    fetchImpl: async () => ({
+      ok: false,
+      status: 0,
+      redirected: false,
+      type: 'opaqueredirect',
+      text: async () => ''
+    })
+  })
+  const opaqueRes = await callToolJson(opaqueAdapter, 'lab_brief', {})
+  assert.equal(opaqueRes.isError, true)
+  assert.match(opaqueRes.text, /Upstream redirects are not allowed/)
 })
 
 test('existing briefing, search, add, capabilities, team, inbox, send, ack, and research queue remain intact', async () => {
@@ -711,7 +1175,6 @@ test('ticket lifecycle operations on designated test ticket #205 verify transiti
   const worker = createSyntheticLabWorker()
   const adapter = createDeskAdapter({ token: VALID_WRITER_KEY, fetchImpl: worker.fetchImpl })
 
-  // 1. open -> claimed
   const claim = await callToolJson(adapter, 'lab_status', {
     parent: 205,
     state: 'claimed',
@@ -724,7 +1187,6 @@ test('ticket lifecycle operations on designated test ticket #205 verify transiti
   assert.equal(claim.data.current, 'claimed')
   assert.equal(claim.data.holder, 'chatgpt-desk')
 
-  // Stale latest rejected with 409 conflict
   const stale = await callToolJson(adapter, 'lab_status', {
     parent: 205,
     state: 'resolved',
@@ -735,7 +1197,6 @@ test('ticket lifecycle operations on designated test ticket #205 verify transiti
   assert.equal(stale.isError, true)
   assert.match(stale.text, /Task changed\. Refresh before updating\./)
 
-  // 2. claimed -> resolved
   const resolve = await callToolJson(adapter, 'lab_status', {
     parent: 205,
     state: 'resolved',
@@ -747,7 +1208,6 @@ test('ticket lifecycle operations on designated test ticket #205 verify transiti
   assert.equal(resolve.data.current, 'resolved')
   assert.equal(resolve.data.holder, null)
 
-  // 3. resolved -> closed
   const close = await callToolJson(adapter, 'lab_status', {
     parent: 205,
     state: 'closed',
@@ -758,7 +1218,6 @@ test('ticket lifecycle operations on designated test ticket #205 verify transiti
   assert.equal(close.isError, false)
   assert.equal(close.data.current, 'closed')
 
-  // Direct closed -> claimed rejected ("Reopen closed work first")
   const badTransition = await callToolJson(adapter, 'lab_status', {
     parent: 205,
     state: 'claimed',
@@ -769,7 +1228,6 @@ test('ticket lifecycle operations on designated test ticket #205 verify transiti
   assert.equal(badTransition.isError, true)
   assert.match(badTransition.text, /Reopen closed work first/)
 
-  // 4. closed -> open (restore clean state)
   const reopen = await callToolJson(adapter, 'lab_status', {
     parent: 205,
     state: 'open',
@@ -780,7 +1238,6 @@ test('ticket lifecycle operations on designated test ticket #205 verify transiti
   assert.equal(reopen.isError, false)
   assert.equal(reopen.data.current, 'open')
 
-  // Exact retry with same requestId is idempotent
   const reopenReplay = await callToolJson(adapter, 'lab_status', {
     parent: 205,
     state: 'open',
@@ -792,7 +1249,6 @@ test('ticket lifecycle operations on designated test ticket #205 verify transiti
   assert.equal(reopenReplay.data.idempotent, true)
   assert.equal(reopenReplay.data.id, reopen.data.id)
 
-  // Reused requestId with modified payload rejected
   const reusedNonce = await callToolJson(adapter, 'lab_status', {
     parent: 205,
     state: 'open',
@@ -803,7 +1259,6 @@ test('ticket lifecycle operations on designated test ticket #205 verify transiti
   assert.equal(reusedNonce.isError, true)
   assert.match(reusedNonce.text, /Reused requestId/)
 
-  // Direct close of research ticket (#289) remains blocked
   const researchClose = await callToolJson(adapter, 'lab_status', {
     parent: 289,
     state: 'closed',
@@ -819,7 +1274,6 @@ test('Service Research Registry supports unadopted candidate registration, sourc
   const worker = createSyntheticLabWorker()
   const adapter = createDeskAdapter({ token: VALID_WRITER_KEY, fetchImpl: worker.fetchImpl })
 
-  // 1. Register an unadopted candidate directly for Unused Leads with canonical source tickets & findings
   const candidatePayload = {
     id: 'dexpaprika-mcp',
     name: 'DexPaprika MCP',
@@ -845,13 +1299,11 @@ test('Service Research Registry supports unadopted candidate registration, sourc
   assert.deepEqual(created.data.service.tickets, [289, 313])
   assert.equal(created.data.service.updatedBy, 'chatgpt-desk')
 
-  // 2. Idempotent replay with identical requestId
   const replayed = await callToolJson(adapter, 'lab_service_upsert', candidatePayload)
   assert.equal(replayed.isError, false)
   assert.equal(replayed.data.idempotent, true)
   assert.equal(replayed.data.auditId, created.data.auditId)
 
-  // 3. Reused requestId with altered payload returns conflict
   const conflict = await callToolJson(adapter, 'lab_service_upsert', {
     ...candidatePayload,
     potentialValue: 'Changed payload with same requestId'
@@ -859,7 +1311,6 @@ test('Service Research Registry supports unadopted candidate registration, sourc
   assert.equal(conflict.isError, true)
   assert.match(conflict.text, /Reused requestId/)
 
-  // 4. Duplicate canonical URL rejected
   const duplicateUrl = await callToolJson(adapter, 'lab_service_upsert', {
     ...candidatePayload,
     id: 'dexpaprika-duplicate',
@@ -869,7 +1320,6 @@ test('Service Research Registry supports unadopted candidate registration, sourc
   assert.equal(duplicateUrl.isError, true)
   assert.match(duplicateUrl.text, /Duplicate service detected/)
 
-  // 5. Readback via Unused Leads view and single-record detail with audit history
   const leads = await callToolJson(adapter, 'lab_service_search', { view: 'unused_leads', ticket: 313 })
   assert.equal(leads.isError, false)
   assert.equal(leads.data.total, 1)
@@ -882,7 +1332,6 @@ test('Service Research Registry supports unadopted candidate registration, sourc
   assert.equal(detail.data.audit.length, 1)
   assert.equal(detail.data.audit[0].action, 'created')
 
-  // 6. Dismiss lead from Unused Leads without deleting canonical record
   const dismissed = await callToolJson(adapter, 'lab_service_dismiss', {
     id: 'dexpaprika-mcp',
     action: 'dismiss',
@@ -893,7 +1342,6 @@ test('Service Research Registry supports unadopted candidate registration, sourc
   assert.equal(dismissed.data.action, 'dismiss')
   assert.equal(dismissed.data.service.dismissed, true)
 
-  // Idempotent dismiss replay
   const dismissedReplay = await callToolJson(adapter, 'lab_service_dismiss', {
     id: 'dexpaprika-mcp',
     action: 'dismiss',
@@ -903,7 +1351,6 @@ test('Service Research Registry supports unadopted candidate registration, sourc
   assert.equal(dismissedReplay.isError, false)
   assert.equal(dismissedReplay.data.idempotent, true)
 
-  // Dismissed lead is excluded from unused_leads and stays dismissed after metadata upsert
   const leadsAfterDismiss = await callToolJson(adapter, 'lab_service_search', { view: 'unused_leads', q: 'dexpaprika' })
   assert.equal(leadsAfterDismiss.data.total, 0)
 
@@ -917,7 +1364,6 @@ test('Service Research Registry supports unadopted candidate registration, sourc
   assert.equal(updatedWhileDismissed.data.service.dismissed, true)
   assert.deepEqual(updatedWhileDismissed.data.service.tickets, [289, 313])
 
-  // 7. Restore lead back into Unused Leads
   const restored = await callToolJson(adapter, 'lab_service_dismiss', {
     id: 'dexpaprika-mcp',
     action: 'restore',
@@ -930,7 +1376,6 @@ test('Service Research Registry supports unadopted candidate registration, sourc
   const leadsAfterRestore = await callToolJson(adapter, 'lab_service_search', { view: 'unused_leads', q: 'dexpaprika' })
   assert.equal(leadsAfterRestore.data.total, 1)
 
-  // 8. Adopted service cannot be dismissed; deterioration flag works instead
   const dismissAdopted = await callToolJson(adapter, 'lab_service_dismiss', {
     id: 'fred-api',
     action: 'dismiss',
@@ -954,7 +1399,6 @@ test('Service Research Registry supports unadopted candidate registration, sourc
 test('unauthorized roles, disallowed privileged tools, invalid schemas, and security boundaries are strictly enforced', async () => {
   const worker = createSyntheticLabWorker()
 
-  // Disallowed owner/delegate/admin tools fail at MCP dispatch without hitting upstream
   const writerAdapter = createDeskAdapter({ token: VALID_WRITER_KEY, fetchImpl: worker.fetchImpl })
   const countBefore = worker.requests.length
   for (const op of DESK_DISALLOWED_OPS) {
@@ -963,7 +1407,6 @@ test('unauthorized roles, disallowed privileged tools, invalid schemas, and secu
   }
   assert.equal(worker.requests.length, countBefore)
 
-  // Writer attempting directed=owner is rejected by Worker (403)
   const directedAttempt = await callToolJson(writerAdapter, 'lab_add', {
     kind: 'comment',
     parent: 205,
@@ -973,7 +1416,6 @@ test('unauthorized roles, disallowed privileged tools, invalid schemas, and secu
   assert.equal(directedAttempt.isError, true)
   assert.match(directedAttempt.text, /Delegated posting permission required/)
 
-  // Reader role cannot mutate tickets or registry
   const readerAdapter = createDeskAdapter({ token: VALID_READER_KEY, fetchImpl: worker.fetchImpl })
   const readerAdd = await callToolJson(readerAdapter, 'lab_add', { kind: 'comment', parent: 205, note: 'Blocked' })
   assert.equal(readerAdd.isError, true)
@@ -987,7 +1429,6 @@ test('unauthorized roles, disallowed privileged tools, invalid schemas, and secu
   assert.equal(readerDismiss.isError, true)
   assert.match(readerDismiss.text, /Writer access required/)
 
-  // Commenter role cannot change status or mutate registry
   const commenterAdapter = createDeskAdapter({ token: VALID_COMMENTER_KEY, fetchImpl: worker.fetchImpl })
   const commenterStatus = await callToolJson(commenterAdapter, 'lab_status', { parent: 205, state: 'claimed', note: 'Blocked' })
   assert.equal(commenterStatus.isError, true)
@@ -997,7 +1438,6 @@ test('unauthorized roles, disallowed privileged tools, invalid schemas, and secu
   assert.equal(commenterUpsert.isError, true)
   assert.match(commenterUpsert.text, /Writer access required/)
 
-  // Invalid / missing token returns clean error and NEVER leaks token material
   const badToken = 'x'.repeat(48)
   const badTokenAdapter = createDeskAdapter({
     token: badToken,
@@ -1008,7 +1448,6 @@ test('unauthorized roles, disallowed privileged tools, invalid schemas, and secu
   assert.ok(!badAuth.text.includes(badToken), 'Token must never leak in error output')
   assert.match(badAuth.text, /\[REDACTED\]/)
 
-  // Spoofed identity fields and invalid enums are blocked locally before network call
   const beforeValidation = worker.requests.length
   assert.equal(validateDeskToolArguments('lab_add', { kind: 'comment', note: 'hi', actor: 'owner' }).ok, false)
   assert.equal(validateDeskToolArguments('lab_status', { parent: 205, state: 'invalid', note: 'hi' }).ok, false)
@@ -1022,38 +1461,13 @@ test('unauthorized roles, disallowed privileged tools, invalid schemas, and secu
   assert.match(badArgsCall.text, /Unknown or restricted argument: role/)
   assert.equal(worker.requests.length, beforeValidation)
 
-  // Endpoint guard rejects non-HTTPS or unexpected host/path
-  assert.throws(() => assertSafeEndpoint('http://agents.rblvnt.com/lab'), /HTTPS required/)
-  assert.throws(() => assertSafeEndpoint('https://evil.example.com/lab'), /agents\.rblvnt\.com\/lab/)
-  assert.throws(() => assertSafeEndpoint('https://agents.rblvnt.com/lab?key=leak'), /query, hash, or credentials/)
-
-  // Oversized payload (>16KB) rejected before fetch
   const oversized = await callToolJson(writerAdapter, 'lab_add', { kind: 'thought', note: 'a'.repeat(17000) })
   assert.equal(oversized.isError, true)
   assert.match(oversized.text, /Request too large/)
 })
 
-test('HTTP Request wrapper and registerDeskToolsWithMcpServer helper work end-to-end', async () => {
+test('registerDeskToolsWithMcpServer helper registers all 13 tools and dispatches cleanly', async () => {
   const worker = createSyntheticLabWorker()
-  const adapter = createDeskAdapter({ token: VALID_WRITER_KEY, fetchImpl: worker.fetchImpl })
-
-  // HTTP POST / GET / OPTIONS behavior
-  const optRes = await adapter.handleRequest(new Request('https://desk.example/mcp', { method: 'OPTIONS' }))
-  assert.equal(optRes.status, 204)
-
-  const getRes = await adapter.handleRequest(new Request('https://desk.example/mcp', { method: 'GET' }))
-  assert.equal(getRes.status, 405)
-
-  const postRes = await adapter.handleRequest(new Request('https://desk.example/mcp', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/list' })
-  }))
-  assert.equal(postRes.status, 200)
-  const postJson = await postRes.json()
-  assert.equal(postJson.result.tools.length, 13)
-
-  // Imperative MCP server registration helper (for ChatGPT Sites / MCP SDK hosts)
   const registry = new Map()
   const fakeMcpServer = {
     registerTool(name, config, handler) {
@@ -1069,21 +1483,4 @@ test('HTTP Request wrapper and registerDeskToolsWithMcpServer helper work end-to
   assert.equal(Boolean(searchRes.isError), false)
   const parsed = JSON.parse(searchRes.content[0].text)
   assert.equal(parsed.items[0].id, 'fred-api')
-})
-
-test('exported schema enums stay synchronized with live Worker contract constants', () => {
-  const statusTool = DESK_TOOLS.find(t => t.name === 'lab_status')
-  assert.deepEqual(statusTool.inputSchema.properties.state.enum, [...LAB_STATUS_STATES])
-
-  const searchSvcTool = DESK_TOOLS.find(t => t.name === 'lab_service_search')
-  assert.deepEqual(searchSvcTool.inputSchema.properties.status.enum, [...LAB_SERVICE_STATUSES])
-  assert.deepEqual(searchSvcTool.inputSchema.properties.creditCardRequired.enum, [...LAB_SERVICE_CARD_VALUES])
-  assert.deepEqual(searchSvcTool.inputSchema.properties.view.enum, [...LAB_SERVICE_VIEWS])
-
-  const upsertSvcTool = DESK_TOOLS.find(t => t.name === 'lab_service_upsert')
-  assert.deepEqual(upsertSvcTool.inputSchema.properties.status.enum, [...LAB_SERVICE_STATUSES])
-  assert.deepEqual(upsertSvcTool.inputSchema.properties.creditCardRequired.enum, [...LAB_SERVICE_CARD_VALUES])
-
-  const dismissSvcTool = DESK_TOOLS.find(t => t.name === 'lab_service_dismiss')
-  assert.deepEqual(dismissSvcTool.inputSchema.properties.action.enum, [...LAB_SERVICE_DISMISS_ACTIONS])
 })

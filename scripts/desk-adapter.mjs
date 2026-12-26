@@ -1,13 +1,23 @@
 // Canonical RBLVNT Desk MCP Adapter (#209)
-// Translates MCP Streamable HTTP JSON-RPC 2.0 requests into authenticated
+// Translates MCP Streamable HTTP JSON-RPC 2.0 requests on /mcp into authenticated
 // POST https://agents.rblvnt.com/lab ({ op, args }) calls matching live
 // rblvnt-agents (rblvnt-lab 1.2.0) writer-role contracts without altering
 // credentials, identity, permissions, or Worker behavior.
 
 export const DEFAULT_LAB_ENDPOINT = 'https://agents.rblvnt.com/lab'
+export const DEFAULT_MCP_PATH = '/mcp'
+export const DESK_TOKEN_BINDING = 'RBLVNT_DESK_KEY'
 export const MAX_UPSTREAM_BYTES = 16384
+export const MAX_RPC_BYTES = 24576
 export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26'])
 export const DESK_SERVER_INFO = Object.freeze({ name: 'rblvnt-desk', version: '1.2.0', backendContract: 'rblvnt-lab@1.2.0' })
+
+export const DESK_SECURITY_HEADERS = Object.freeze({
+  'Cache-Control': 'private, no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Strict-Transport-Security': 'max-age=31536000'
+})
 
 export const LAB_TYPES = Object.freeze([
   'change', 'decision', 'idea', 'bug', 'roadmap', 'priority', 'feedback',
@@ -299,7 +309,16 @@ export const DESK_TOOLS = Object.freeze([
 
 export const DESK_TOOL_MAP = new Map(DESK_TOOLS.map(tool => [tool.name, tool]))
 
+// Only the explicit Desk contributor secret binding is accepted; never fall back to LAB_KEY or owner keys.
+export function resolveDeskToken(env) {
+  if (!env || typeof env !== 'object') return ''
+  return typeof env[DESK_TOKEN_BINDING] === 'string' ? env[DESK_TOKEN_BINDING] : ''
+}
+
 export function assertSafeEndpoint(rawUrl) {
+  if (typeof rawUrl !== 'string') {
+    throw new Error('Invalid Lab endpoint URL')
+  }
   let parsed
   try {
     parsed = new URL(rawUrl)
@@ -309,13 +328,18 @@ export function assertSafeEndpoint(rawUrl) {
   if (parsed.protocol !== 'https:') {
     throw new Error('HTTPS required for Lab endpoint')
   }
-  if (parsed.hostname !== 'agents.rblvnt.com' || parsed.pathname !== '/lab') {
-    throw new Error('Lab endpoint must be https://agents.rblvnt.com/lab')
-  }
   if (parsed.search || parsed.hash || parsed.username || parsed.password) {
     throw new Error('Lab endpoint must not contain query, hash, or credentials')
   }
-  return parsed.toString()
+  if (
+    parsed.origin !== 'https://agents.rblvnt.com' ||
+    parsed.port !== '' ||
+    parsed.pathname !== '/lab' ||
+    rawUrl !== DEFAULT_LAB_ENDPOINT
+  ) {
+    throw new Error('Lab endpoint must be exact https://agents.rblvnt.com/lab')
+  }
+  return DEFAULT_LAB_ENDPOINT
 }
 
 export function validateDeskToolArguments(toolName, rawArgs) {
@@ -420,6 +444,7 @@ export function createDeskClient({
     try {
       response = await fetchImpl(safeEndpoint, {
         method: 'POST',
+        redirect: 'manual',
         headers: {
           Authorization: 'Bearer ' + token,
           'Content-Type': 'application/json',
@@ -429,6 +454,12 @@ export function createDeskClient({
       })
     } catch (e) {
       const err = new Error(sanitizeErrorMessage('Upstream Lab request failed: ' + (e?.message || 'network error'), token))
+      err.code = 502
+      throw err
+    }
+
+    if (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+      const err = new Error('Upstream redirects are not allowed')
       err.code = 502
       throw err
     }
@@ -462,6 +493,31 @@ export function createDeskClient({
     tools: DESK_TOOLS,
     callTool
   })
+}
+
+async function readBoundedText(request, maxBytes) {
+  if (!request.body) return ''
+  const reader = request.body.getReader()
+  const decoder = new TextDecoder()
+  let raw = ''
+  let bytes = 0
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    bytes += value.length
+    if (bytes > maxBytes) {
+      try {
+        await reader.cancel()
+      } catch {
+        // Ignore stream cancellation failures on oversized input.
+      }
+      const err = new Error('Request too large')
+      err.status = 413
+      throw err
+    }
+    raw += decoder.decode(value, { stream: true })
+  }
+  return raw + decoder.decode()
 }
 
 export function createDeskAdapter(options = {}) {
@@ -550,19 +606,38 @@ export function createDeskAdapter(options = {}) {
   }
 
   async function handleRequest(request) {
-    const headers = { 'Cache-Control': 'private, no-store' }
+    const headers = { ...DESK_SECURITY_HEADERS }
+    let parsedUrl
+    try {
+      parsedUrl = new URL(request.url)
+    } catch {
+      return Response.json({ error: 'Invalid URL' }, { status: 400, headers })
+    }
+
+    if (parsedUrl.pathname !== DEFAULT_MCP_PATH) {
+      return Response.json({ error: 'Not found' }, { status: 404, headers })
+    }
+
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers })
+      return new Response(null, { status: 204, headers: { ...headers, Allow: 'POST, OPTIONS' } })
     }
     if (request.method !== 'POST') {
-      return Response.json({ error: 'POST required' }, { status: 405, headers })
+      return Response.json({ error: 'POST required' }, { status: 405, headers: { ...headers, Allow: 'POST, OPTIONS' } })
     }
-    if (!request.headers.get('content-type')?.startsWith('application/json')) {
+    if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
       return Response.json({ error: 'JSON required' }, { status: 400, headers })
     }
+
+    let raw
+    try {
+      raw = await readBoundedText(request, MAX_RPC_BYTES)
+    } catch (err) {
+      return Response.json({ error: err.message || 'Request too large' }, { status: err.status || 413, headers })
+    }
+
     let body
     try {
-      body = await request.json()
+      body = JSON.parse(raw)
     } catch {
       return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, { status: 400, headers })
     }
@@ -610,7 +685,18 @@ export function registerDeskToolsWithMcpServer(server, client) {
   return registered
 }
 
-// Verifies Desk tool manifest parity against a live or fixture Worker tools/list writer array.
+function normalizePropertySchema(spec = {}) {
+  return {
+    type: spec.type ?? null,
+    enum: Array.isArray(spec.enum) ? [...spec.enum] : null,
+    maxLength: spec.maxLength ?? null,
+    itemsType: spec.items?.type ?? null,
+    minItems: spec.minItems ?? null,
+    maxItems: spec.maxItems ?? null
+  }
+}
+
+// Verifies Desk tool manifest parity against an independent Worker tools/list writer array.
 export function verifyDeskParityAgainstWorkerTools(workerWriterTools) {
   if (!Array.isArray(workerWriterTools)) {
     throw new Error('workerWriterTools must be an array')
@@ -624,6 +710,12 @@ export function verifyDeskParityAgainstWorkerTools(workerWriterTools) {
   for (const deskTool of DESK_TOOLS) {
     const workerTool = workerMap.get(deskTool.name)
     if (!workerTool) continue
+    if (deskTool.inputSchema.type !== workerTool.inputSchema?.type) {
+      schemaMismatches.push(`${deskTool.name}: inputSchema.type mismatch (${deskTool.inputSchema.type} vs ${workerTool.inputSchema?.type})`)
+    }
+    if (deskTool.inputSchema.additionalProperties !== workerTool.inputSchema?.additionalProperties) {
+      schemaMismatches.push(`${deskTool.name}: additionalProperties mismatch (${deskTool.inputSchema.additionalProperties} vs ${workerTool.inputSchema?.additionalProperties})`)
+    }
     const deskReq = [...(deskTool.inputSchema.required || [])].sort()
     const workerReq = [...(workerTool.inputSchema?.required || [])].sort()
     if (JSON.stringify(deskReq) !== JSON.stringify(workerReq)) {
@@ -633,6 +725,14 @@ export function verifyDeskParityAgainstWorkerTools(workerWriterTools) {
     const workerProps = Object.keys(workerTool.inputSchema?.properties || {}).sort()
     if (JSON.stringify(deskProps) !== JSON.stringify(workerProps)) {
       schemaMismatches.push(`${deskTool.name}: properties mismatch (${deskProps.join(',')} vs ${workerProps.join(',')})`)
+      continue
+    }
+    for (const propName of deskProps) {
+      const deskSpec = normalizePropertySchema(deskTool.inputSchema.properties[propName])
+      const workerSpec = normalizePropertySchema(workerTool.inputSchema.properties[propName])
+      if (JSON.stringify(deskSpec) !== JSON.stringify(workerSpec)) {
+        schemaMismatches.push(`${deskTool.name}.${propName}: schema mismatch (${JSON.stringify(deskSpec)} vs ${JSON.stringify(workerSpec)})`)
+      }
     }
   }
 
@@ -646,12 +746,17 @@ export function verifyDeskParityAgainstWorkerTools(workerWriterTools) {
   }
 }
 
-export default {
-  async fetch(request, env) {
+export function createDeskFetchHandler({ fetchImpl = globalThis.fetch } = {}) {
+  return async function fetch(request, env) {
     const adapter = createDeskAdapter({
-      token: env?.RBLVNT_DESK_KEY || env?.LAB_KEY || '',
-      endpoint: env?.RBLVNT_LAB_ENDPOINT || DEFAULT_LAB_ENDPOINT
+      token: resolveDeskToken(env),
+      endpoint: DEFAULT_LAB_ENDPOINT,
+      fetchImpl
     })
     return adapter.handleRequest(request)
   }
+}
+
+export default {
+  fetch: createDeskFetchHandler()
 }
