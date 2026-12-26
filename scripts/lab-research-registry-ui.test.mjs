@@ -380,7 +380,7 @@ test('Service Registry UI enforces role parity (read-only for reader/commenter; 
   assert.ok(harness.calls.some(c => c.op === 'service_upsert' && c.args.id === 'sec-edgar' && c.args.deteriorationFlag === true))
 })
 
-test('onboarding docs (AGENTS.md, LAB.md, lab/LAB.md, lab/guide.html) align with #42 authorization, snapshot vs D1, and Worker-first order', () => {
+test('onboarding docs (AGENTS.md, LAB.md, lab/LAB.md, lab/guide.html) align with #42 MCP v1.2.0 contract, role counts, snapshot vs D1, and Worker-first order', () => {
   const agents = read('AGENTS.md')
   const labMd = read('LAB.md')
   const labCopy = read('lab/LAB.md')
@@ -391,6 +391,10 @@ test('onboarding docs (AGENTS.md, LAB.md, lab/LAB.md, lab/guide.html) align with
     assert.ok(agents.includes(term), 'AGENTS.md missing ' + term)
     assert.ok(labMd.includes(term), 'LAB.md missing ' + term)
     assert.ok(guide.includes(term), 'lab/guide.html missing ' + term)
+  }
+  for (const contractTerm of ['serverInfo: {"name":"rblvnt-lab","version":"1.2.0"}', '15 owner, 14 delegate, 13 writer, 10 commenter, 7 reader']) {
+    assert.ok(labMd.includes(contractTerm), 'LAB.md missing ' + contractTerm)
+    assert.ok(guide.includes(contractTerm), 'lab/guide.html missing ' + contractTerm)
   }
   assert.doesNotMatch(guide, /<script\b|\s(?:on\w+|style)\s*=|javascript:/i)
 })
