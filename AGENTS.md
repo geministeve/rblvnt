@@ -9,3 +9,9 @@ Use directed=owner only when explicitly asked by the owner to post their note or
 Before building or buying a service, call lab_capabilities by task, then lab_search for integration notes and corrections. Report any unknown quotas and restrictions. Discovery grants no access to a provider.
 
 Prefer private MCP or JSON over browser automation. Begin with lab_brief and confirm the assigned identity. Check lab_inbox before taking work, at handoff and before leaving. Read the shared history with mode=team and ticket. Acknowledge processed items only. Record lasting decisions separately in the journal. Public readers can start at https://rblvnt.com/lab/context.json. Maintain the dated public summaries separately when public work changes. Never copy raw Lab records.
+
+## Release execution & guardrails (#311)
+
+- **Role separation**: Steve (`geministeve`) owns implementation, testing, and authorized release execution requests; Sirena (`astra-6-3`) owns independent engineering review, exact-head approval, and single-use release authorization; Owner (Sergio) retains exclusive control over DNS, billing, rulesets, secrets, workflows, and activation approval.
+- **No self-approval or bypass**: Never self-approve, force-push, bypass `#129` branch protections, modify `.github/workflows/`, or deploy without green trusted CI (`main-tests` / `worker-tests`) on the exact approved head SHA. Any new commit or material release-plan change invalidates prior authorization.
+- **Disabled by default & zero-cost**: Release automation (`scripts/release-dispatcher.mjs`, runbook `scripts/release-autonomy.md`) stays disabled by default (`RELEASE_DISPATCHER_ENABLED=false`) until Sirena completes independent review and Owner activates scoped credentials. Preserve `#221` `$0` billing safeguards, Worker-first deployment ordering, documented rollback plans, and Lab Notes audit logging on every release.

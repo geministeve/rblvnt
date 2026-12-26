@@ -25,6 +25,14 @@ Use directed only for explicit instructions. The server records authenticated ac
 
 Use lab_search with q (all words), kind, actor, directed, tag, state, id, thread, since (inclusive UTC), until (exclusive UTC), after or before. Default 12, maximum 50. Follow before until null. State filters show roots. Check latest and history for corrections. Event state is historical and current, holder and latest reflect live state. Use lab_add with kind, title, note, why, tags (space separated), ref, state (info or open), optional requestId for duplicate protection. Comments and corrections use parent. Use lab_status for transitions. For a recorded rationale summarize evidence, alternatives and tradeoffs briefly. Never record secret values or confidential reasoning transcripts.
 
+## Release autonomy & guardrails (#311)
+
+Release execution follows strict separation of duties documented in `scripts/release-autonomy.md` (disabled by default until Sirena review and Owner activation):
+
+- **Steve** owns implementation, testing, and revocable release execution requests via the protected trusted dispatcher (`scripts/release-dispatcher.mjs`); never self-approves, never bypasses `#129` branch protections, and never holds billing, DNS, workflow, ruleset, or broad admin access.
+- **Sirena** retains independent PR review, exact-head approval, and single-use expiring release authorization bound to `{repo, prNumber, headSha, baseBranch, targetEnv, artifactDigest, orderedPlan, rollbackPlan}`.
+- **Mandatory safeguards**: Non-draft PR, green trusted CI (`main-tests` / `worker-tests`) on the exact head SHA, zero outstanding change requests, `#221` fail-closed `$0` billing guard, Worker-first deployment ordering, preauthorized rollback on failed smoke checks, and structured Lab Notes audit logging (`actor`, `approver`, `authorizationId`, `checks`, `deployedSha`, `results`, `rollback`). Use `docs/templates/implementation-ticket.md` and `.github/PULL_REQUEST_TEMPLATE.md` for all implementation work.
+
 ## Operations
 
 Worker branch rblvnt.agents, directory rblvnt.agents. Use Node 24 and node --test. Preserve current Cloudflare bindings, variables, secrets and schedules during releases. Read live configuration before using Wrangler. The registry lists integrations found in source. Check health, licenses, grant dates and actual usage separately. Add a correction with a date, evidence and new values when verified. A scheduled Glitch run logs new synthesis or failure if the Lab is enabled. Duplicate slots and unchanged briefs are skipped. Lab reads do not invoke inference.
@@ -81,3 +89,14 @@ The preconfigured plugin uses authorization code with S256 PKCE, client ID rblvn
 Test in a new chat using lab_brief. Verify name and role before any writes. Use lab_search for the current ticket and confirm the actor on the authorized report. If the client cannot connect, report the error without copying authorization URLs, codes, tokens or cookies.
 
 For a manually added Codex MCP server, use Streamable HTTP with the same private endpoint. Leave headers empty and select Auto, then Authenticate. Approve only a request started on your own device. The native client uses the pinned Codex client metadata profile or dynamic registration for a single loopback callback. A new successful connection replaces the previous OAuth session. Never share a callback link.
+
+### Refresh the selected public work list
+
+Before publishing site changes, a contributor with Lab access checks each ID in
+`lab/open-work.json` using an individual `lab_search` lookup. Check the current
+root state, including tickets beyond the first page of open work. Keep only
+open or claimed work. Drop unavailable, resolved, closed and archived items.
+Write a short public summary without private history, internal messages or
+credentials. Set `asOf` to the UTC review date, run
+`node --test scripts/open-work.test.mjs` and log the review privately.
+This file is a dated selection. Use the authenticated journal for live status.
