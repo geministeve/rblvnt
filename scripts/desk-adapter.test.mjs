@@ -1,27 +1,43 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import deskWorker, {
+import { readFileSync } from 'node:fs'
+import {
   DEFAULT_LAB_ENDPOINT,
   DEFAULT_MCP_PATH,
   DESK_DISALLOWED_OPS,
-  DESK_READ_ONLY_TOOLS,
   DESK_SECURITY_HEADERS,
   DESK_SERVER_INFO,
-  DESK_TOKEN_BINDING,
   DESK_TOOLS,
   assertSafeEndpoint,
   createDeskAdapter,
   createDeskClient,
-  createDeskFetchHandler,
   registerDeskToolsWithMcpServer,
-  resolveDeskToken,
   validateDeskToolArguments,
+  verifyDeskAnnotations,
   verifyDeskParityAgainstWorkerTools
 } from './desk-adapter.mjs'
 
 const VALID_WRITER_KEY = 'w'.repeat(48)
 const VALID_READER_KEY = 'r'.repeat(48)
 const VALID_COMMENTER_KEY = 'c'.repeat(48)
+
+// Independent expected Desk annotations map (explicitly enumerated for all 13 tools,
+// independent of DESK_READ_ONLY_TOOLS and DESK_TOOLS).
+const EXPECTED_DESK_ANNOTATIONS = Object.freeze({
+  lab_capabilities: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  lab_search: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  lab_add: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  lab_status: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  lab_brief: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  lab_inbox: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  lab_team: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  lab_send: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  lab_ack: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  lab_research_queue: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  lab_service_search: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  lab_service_upsert: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  lab_service_dismiss: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+})
 
 // Independent Worker writer-role tools/list snapshot captured directly from
 // live rblvnt.agents/worker.js + rblvnt.agents/lab-research-registry.js at
@@ -184,7 +200,7 @@ const WORKER_3F914C1D_WRITER_TOOLS = Object.freeze([
         limit: { type: 'integer' }
       }
     },
-    // Worker 3f914c1d marks only the original 5 read tools readOnlyHint: true; Desk improves this to true.
+    // Worker 3f914c1d marks only the original 5 read tools readOnlyHint: true; Desk upgrades this to true.
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
   },
   {
@@ -757,7 +773,6 @@ function createSyntheticLabWorker() {
           lastVerified: args.lastVerified ?? existing?.lastVerified ?? '2026-12-26',
           reverifyDays: args.reverifyDays ?? existing?.reverifyDays ?? 90,
           evidence: args.evidence ?? existing?.evidence ?? null,
-          // Never silently resurface a dismissed lead on upsert.
           dismissed: existing?.dismissed ?? false,
           dismissedBy: existing?.dismissedBy ?? null,
           dismissedAt: existing?.dismissedAt ?? null,
@@ -822,13 +837,13 @@ function createSyntheticLabWorker() {
   return { fetchImpl, requests, services, current }
 }
 
-async function callRpc(adapter, method, params = {}, id = 1) {
-  const { status, body } = await adapter.handleRpcMessage({ jsonrpc: '2.0', id, method, params })
+async function callRpc(adapter, method, params = {}, id = 1, context = undefined) {
+  const { status, body } = await adapter.handleRpcMessage({ jsonrpc: '2.0', id, method, params }, context)
   return { status, body }
 }
 
-async function callToolJson(adapter, name, args = {}, id = 1) {
-  const { status, body } = await callRpc(adapter, 'tools/call', { name, arguments: args }, id)
+async function callToolJson(adapter, name, args = {}, id = 1, context = undefined) {
+  const { status, body } = await callRpc(adapter, 'tools/call', { name, arguments: args }, id, context)
   assert.equal(status, 200)
   assert.ok(body.result, `Expected MCP result for ${name}, got ${JSON.stringify(body)}`)
   const text = body.result.content[0].text
@@ -839,102 +854,189 @@ async function callToolJson(adapter, name, args = {}, id = 1) {
   }
 }
 
-test('Desk tool manifest matches independent live Worker 3f914c1d writer fixture and detects every schema/tool drift', () => {
-  const parity = verifyDeskParityAgainstWorkerTools(WORKER_3F914C1D_WRITER_TOOLS)
+test('Desk tool manifest matches independent live Worker 3f914c1d writer fixture and detects schema and annotation drift independently', () => {
+  // 1. Strict parity without allowReadOnlyUpgrades catches the 2 documented Worker readOnlyHint differences
+  const strictParity = verifyDeskParityAgainstWorkerTools(WORKER_3F914C1D_WRITER_TOOLS)
+  assert.equal(strictParity.ok, false)
+  assert.deepEqual(strictParity.missingInDesk, [])
+  assert.deepEqual(strictParity.extraInDesk, [])
+  assert.deepEqual(strictParity.schemaMismatches, [])
+  assert.equal(strictParity.annotationMismatches.length, 2)
+  assert.ok(strictParity.annotationMismatches.some(m => m.includes('lab_research_queue.annotations.readOnlyHint')))
+  assert.ok(strictParity.annotationMismatches.some(m => m.includes('lab_service_search.annotations.readOnlyHint')))
+
+  // 2. Parity with the 2 documented readOnlyHint upgrades passes cleanly
+  const parity = verifyDeskParityAgainstWorkerTools(WORKER_3F914C1D_WRITER_TOOLS, {
+    allowReadOnlyUpgrades: ['lab_research_queue', 'lab_service_search']
+  })
   assert.equal(parity.ok, true, `Unexpected drift: ${JSON.stringify(parity)}`)
   assert.equal(parity.deskCount, 13)
   assert.equal(parity.workerCount, 13)
   assert.deepEqual(parity.missingInDesk, [])
   assert.deepEqual(parity.extraInDesk, [])
   assert.deepEqual(parity.schemaMismatches, [])
+  assert.deepEqual(parity.annotationMismatches, [])
 
-  // Verify intentional Desk annotation improvements (all 7 read tools marked readOnlyHint: true).
-  for (const tool of DESK_TOOLS) {
-    assert.equal(tool.annotations.readOnlyHint, DESK_READ_ONLY_TOOLS.includes(tool.name))
-    assert.equal(tool.annotations.destructiveHint, false)
-    assert.equal(tool.annotations.openWorldHint, false)
-  }
+  // 3. Independent Desk annotation verification against explicit literal map
+  const annCheck = verifyDeskAnnotations(DESK_TOOLS, EXPECTED_DESK_ANNOTATIONS)
+  assert.equal(annCheck.ok, true, `Unexpected annotation drift: ${JSON.stringify(annCheck)}`)
 
-  // Drift 1: Worker adds a 14th writer tool -> missingInDesk catches it.
+  // Schema & tool drift checks
   const addedToolFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
   addedToolFixture.push({
     name: 'lab_future_writer_tool',
-    inputSchema: { type: 'object', additionalProperties: false, required: [], properties: {} }
+    inputSchema: { type: 'object', additionalProperties: false, required: [], properties: {} },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
   })
-  const addedDrift = verifyDeskParityAgainstWorkerTools(addedToolFixture)
+  const addedDrift = verifyDeskParityAgainstWorkerTools(addedToolFixture, { allowReadOnlyUpgrades: ['lab_research_queue', 'lab_service_search'] })
   assert.equal(addedDrift.ok, false)
   assert.deepEqual(addedDrift.missingInDesk, ['lab_future_writer_tool'])
 
-  // Drift 2: Worker drops a tool -> extraInDesk catches it.
   const droppedToolFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS).filter(t => t.name !== 'lab_service_dismiss')
-  const droppedDrift = verifyDeskParityAgainstWorkerTools(droppedToolFixture)
+  const droppedDrift = verifyDeskParityAgainstWorkerTools(droppedToolFixture, { allowReadOnlyUpgrades: ['lab_research_queue', 'lab_service_search'] })
   assert.equal(droppedDrift.ok, false)
   assert.deepEqual(droppedDrift.extraInDesk, ['lab_service_dismiss'])
 
-  // Drift 3: Required field change -> schemaMismatches catches it.
   const reqDriftFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
   reqDriftFixture.find(t => t.name === 'lab_status').inputSchema.required.push('requestId')
-  const reqDrift = verifyDeskParityAgainstWorkerTools(reqDriftFixture)
+  const reqDrift = verifyDeskParityAgainstWorkerTools(reqDriftFixture, { allowReadOnlyUpgrades: ['lab_research_queue', 'lab_service_search'] })
   assert.equal(reqDrift.ok, false)
   assert.ok(reqDrift.schemaMismatches.some(m => m.includes('lab_status: required mismatch')))
 
-  // Drift 4: Property key addition/removal -> schemaMismatches catches it.
   const propDriftFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
   propDriftFixture.find(t => t.name === 'lab_service_upsert').inputSchema.properties.pricingTier = { type: 'string' }
-  const propDrift = verifyDeskParityAgainstWorkerTools(propDriftFixture)
+  const propDrift = verifyDeskParityAgainstWorkerTools(propDriftFixture, { allowReadOnlyUpgrades: ['lab_research_queue', 'lab_service_search'] })
   assert.equal(propDrift.ok, false)
   assert.ok(propDrift.schemaMismatches.some(m => m.includes('lab_service_upsert: properties mismatch')))
 
-  // Drift 5: Property type change -> schemaMismatches catches it.
   const typeDriftFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
   typeDriftFixture.find(t => t.name === 'lab_ack').inputSchema.properties.id = { type: 'string' }
-  const typeDrift = verifyDeskParityAgainstWorkerTools(typeDriftFixture)
+  const typeDrift = verifyDeskParityAgainstWorkerTools(typeDriftFixture, { allowReadOnlyUpgrades: ['lab_research_queue', 'lab_service_search'] })
   assert.equal(typeDrift.ok, false)
   assert.ok(typeDrift.schemaMismatches.some(m => m.includes('lab_ack.id: schema mismatch')))
 
-  // Drift 6: Enum value change -> schemaMismatches catches it.
   const enumDriftFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
   enumDriftFixture.find(t => t.name === 'lab_service_upsert').inputSchema.properties.status.enum.push('archived')
-  const enumDrift = verifyDeskParityAgainstWorkerTools(enumDriftFixture)
+  const enumDrift = verifyDeskParityAgainstWorkerTools(enumDriftFixture, { allowReadOnlyUpgrades: ['lab_research_queue', 'lab_service_search'] })
   assert.equal(enumDrift.ok, false)
   assert.ok(enumDrift.schemaMismatches.some(m => m.includes('lab_service_upsert.status: schema mismatch')))
 
-  // Drift 7: Array constraint change (maxItems) -> schemaMismatches catches it.
   const arrDriftFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
   arrDriftFixture.find(t => t.name === 'lab_service_upsert').inputSchema.properties.tickets.maxItems = 10
-  const arrDrift = verifyDeskParityAgainstWorkerTools(arrDriftFixture)
+  const arrDrift = verifyDeskParityAgainstWorkerTools(arrDriftFixture, { allowReadOnlyUpgrades: ['lab_research_queue', 'lab_service_search'] })
   assert.equal(arrDrift.ok, false)
   assert.ok(arrDrift.schemaMismatches.some(m => m.includes('lab_service_upsert.tickets: schema mismatch')))
 
-  // Drift 8: additionalProperties relaxed -> schemaMismatches catches it.
   const apDriftFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
   apDriftFixture.find(t => t.name === 'lab_brief').inputSchema.additionalProperties = true
-  const apDrift = verifyDeskParityAgainstWorkerTools(apDriftFixture)
+  const apDrift = verifyDeskParityAgainstWorkerTools(apDriftFixture, { allowReadOnlyUpgrades: ['lab_research_queue', 'lab_service_search'] })
   assert.equal(apDrift.ok, false)
   assert.ok(apDrift.schemaMismatches.some(m => m.includes('lab_brief: additionalProperties mismatch')))
+
+  // Independent annotation drift checks (Worker parity + Desk annotation map)
+  const destructiveDriftFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
+  destructiveDriftFixture.find(t => t.name === 'lab_status').annotations.destructiveHint = true
+  const destructiveDrift = verifyDeskParityAgainstWorkerTools(destructiveDriftFixture, { allowReadOnlyUpgrades: ['lab_research_queue', 'lab_service_search'] })
+  assert.equal(destructiveDrift.ok, false)
+  assert.ok(destructiveDrift.annotationMismatches.some(m => m.includes('lab_status.annotations.destructiveHint')))
+
+  const openWorldDriftFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
+  openWorldDriftFixture.find(t => t.name === 'lab_search').annotations.openWorldHint = true
+  const openWorldDrift = verifyDeskParityAgainstWorkerTools(openWorldDriftFixture, { allowReadOnlyUpgrades: ['lab_research_queue', 'lab_service_search'] })
+  assert.equal(openWorldDrift.ok, false)
+  assert.ok(openWorldDrift.annotationMismatches.some(m => m.includes('lab_search.annotations.openWorldHint')))
+
+  const staleUpgradeFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
+  staleUpgradeFixture.find(t => t.name === 'lab_service_search').annotations.readOnlyHint = true
+  const staleUpgrade = verifyDeskParityAgainstWorkerTools(staleUpgradeFixture, { allowReadOnlyUpgrades: ['lab_research_queue', 'lab_service_search'] })
+  assert.equal(staleUpgrade.ok, false)
+  assert.ok(staleUpgrade.annotationMismatches.some(m => m.includes('lab_service_search.annotations.readOnlyHint')))
+
+  const missingWorkerAnnFixture = structuredClone(WORKER_3F914C1D_WRITER_TOOLS)
+  delete missingWorkerAnnFixture.find(t => t.name === 'lab_team').annotations
+  const missingWorkerAnn = verifyDeskParityAgainstWorkerTools(missingWorkerAnnFixture, { allowReadOnlyUpgrades: ['lab_research_queue', 'lab_service_search'] })
+  assert.equal(missingWorkerAnn.ok, false)
+  assert.ok(missingWorkerAnn.annotationMismatches.some(m => m.includes('lab_team: worker tool missing annotations')))
+
+  const mutatedDeskTools = structuredClone(DESK_TOOLS)
+  mutatedDeskTools.find(t => t.name === 'lab_add').annotations.readOnlyHint = true
+  mutatedDeskTools.find(t => t.name === 'lab_brief').annotations.idempotentHint = true
+  const deskAnnDrift = verifyDeskAnnotations(mutatedDeskTools, EXPECTED_DESK_ANNOTATIONS)
+  assert.equal(deskAnnDrift.ok, false)
+  assert.ok(deskAnnDrift.mismatches.some(m => m.includes('lab_add.annotations.readOnlyHint')))
+  assert.ok(deskAnnDrift.mismatches.some(m => m.includes('lab_brief.annotations.idempotentHint')))
 })
 
-test('ChatGPT Sites MCP discovery on /mcp discovers all 13 tools, enforces /mcp route, explicit Desk binding, and security headers', async () => {
-  const worker = createSyntheticLabWorker()
-  const sitesFetch = createDeskFetchHandler({ fetchImpl: worker.fetchImpl })
-  const sitesEnv = {
-    [DESK_TOKEN_BINDING]: VALID_WRITER_KEY,
-    LAB_KEY: VALID_READER_KEY, // Must be ignored when RBLVNT_DESK_KEY is present
-    RBLVNT_LAB_ENDPOINT: 'https://evil.example.com/lab' // Must be ignored; endpoint is pinned
+test('desk-adapter.mjs never references unverified env bindings (DESK_WRAP_KEY, RBLVNT_DESK_KEY, LAB_KEY, process.env)', () => {
+  const adapterSource = readFileSync(new URL('./desk-adapter.mjs', import.meta.url), 'utf8')
+  for (const forbidden of ['DESK_WRAP_KEY', 'RBLVNT_DESK_KEY', 'LAB_KEY', 'process.env']) {
+    assert.ok(!adapterSource.includes(forbidden), `desk-adapter.mjs must not reference ${forbidden}`)
   }
-  const sitesHeaders = {
+})
+
+test('v2 Sites integration: client-boundary token injection, preserved owner auth, /mcp route, and synthetic success/failure', async () => {
+  const worker = createSyntheticLabWorker()
+  const resolvedCalls = []
+
+  // Simulates existing v2 Sites owner authentication + credential resolution without
+  // touching DESK_WRAP_KEY directly as a bearer token.
+  const adapter = createDeskAdapter({
+    authenticateRequest: async (request) => {
+      const idToken = request.headers.get('oai-sites-id-token')
+      if (!idToken) return { ok: false, status: 401, error: 'Owner session required' }
+      if (idToken === 'non-owner-token') return { ok: false, status: 403, error: 'Owner access required' }
+      if (idToken === 'throw-auth') throw new Error('internal verifier details')
+      return { ok: true, context: { ownerVerified: true, subject: 'owner-v2', siteVersion: 'v2' } }
+    },
+    resolveToken: async (authCtx) => {
+      resolvedCalls.push(authCtx)
+      if (authCtx?.ownerVerified !== true) return ''
+      return VALID_WRITER_KEY
+    },
+    fetchImpl: worker.fetchImpl
+  })
+
+  const ownerHeaders = {
     'Content-Type': 'application/json; charset=utf-8',
     Accept: 'application/json, text/event-stream',
     'MCP-Protocol-Version': '2025-11-25',
-    'OAI-Sites-ID-Token': 'eyJ.sites.session.token'
+    'OAI-Sites-ID-Token': 'verified-v2-owner-token'
   }
 
-  // 1. Sites initialize on exact /mcp
-  const initRes = await sitesFetch(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+  // 1. Preserved v2 owner auth failure (401, 403, thrown) fails closed before resolveToken or upstream
+  const unauthRes = await adapter.handleRequest(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
     method: 'POST',
-    headers: sitesHeaders,
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } })
-  }), sitesEnv)
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  }))
+  assert.equal(unauthRes.status, 401)
+  assertSecHeaders(unauthRes, '401 unauthenticated')
+
+  const nonOwnerRes = await adapter.handleRequest(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'OAI-Sites-ID-Token': 'non-owner-token' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+  }))
+  assert.equal(nonOwnerRes.status, 403)
+  assertSecHeaders(nonOwnerRes, '403 non-owner')
+
+  const thrownAuthRes = await adapter.handleRequest(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'OAI-Sites-ID-Token': 'throw-auth' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' })
+  }))
+  assert.equal(thrownAuthRes.status, 401)
+  assertSecHeaders(thrownAuthRes, '401 auth throw')
+  assert.equal((await thrownAuthRes.json()).error, 'Authentication failed')
+  assert.equal(resolvedCalls.length, 0)
+  assert.equal(worker.requests.length, 0)
+
+  // 2. Authenticated v2 Sites discovery on exact /mcp: initialize -> notifications/initialized -> tools/list -> tools/call
+  const initRes = await adapter.handleRequest(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+    method: 'POST',
+    headers: ownerHeaders,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'initialize', params: { protocolVersion: '2025-11-25' } })
+  }))
   assert.equal(initRes.status, 200)
   assertSecHeaders(initRes, 'Sites initialize')
   const initJson = await initRes.json()
@@ -942,21 +1044,19 @@ test('ChatGPT Sites MCP discovery on /mcp discovers all 13 tools, enforces /mcp 
   assert.deepEqual(initJson.result.capabilities, { tools: {} })
   assert.deepEqual(initJson.result.serverInfo, { name: DESK_SERVER_INFO.name, version: DESK_SERVER_INFO.version })
 
-  // 2. Sites notifications/initialized
-  const notifRes = await sitesFetch(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+  const notifRes = await adapter.handleRequest(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
     method: 'POST',
-    headers: sitesHeaders,
+    headers: ownerHeaders,
     body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
-  }), sitesEnv)
+  }))
   assert.equal(notifRes.status, 202)
   assertSecHeaders(notifRes, 'Sites notification')
 
-  // 3. Sites tools/list discovers all 13 writer tools (and no privileged/admin ops)
-  const listRes = await sitesFetch(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+  const listRes = await adapter.handleRequest(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
     method: 'POST',
-    headers: sitesHeaders,
-    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-  }), sitesEnv)
+    headers: ownerHeaders,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/list', params: {} })
+  }))
   assert.equal(listRes.status, 200)
   assertSecHeaders(listRes, 'Sites tools/list')
   const listJson = await listRes.json()
@@ -967,75 +1067,99 @@ test('ChatGPT Sites MCP discovery on /mcp discovers all 13 tools, enforces /mcp 
     assert.ok(!discoveredNames.includes('lab_' + forbidden))
   }
 
-  // 4. Sites tools/call invokes lab_brief & lab_service_search using RBLVNT_DESK_KEY only, without leaking OAI-Sites-ID-Token
-  const briefRes = await sitesFetch(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+  // 3. Authenticated tool calls inject the v2-resolved Desk token at the client boundary
+  const briefRes = await adapter.handleRequest(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
     method: 'POST',
-    headers: sitesHeaders,
-    body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'lab_brief', arguments: {} } })
-  }), sitesEnv)
+    headers: ownerHeaders,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'lab_brief', arguments: {} } })
+  }))
   assert.equal(briefRes.status, 200)
   assertSecHeaders(briefRes, 'Sites tools/call lab_brief')
   const briefPayload = JSON.parse((await briefRes.json()).result.content[0].text)
   assert.equal(briefPayload.name, 'chatgpt-desk')
   assert.equal(briefPayload.role, 'writer')
+  assert.equal(resolvedCalls.length, 1)
+  assert.equal(resolvedCalls[0].siteVersion, 'v2')
 
-  const leadsRes = await sitesFetch(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+  const leadsRes = await adapter.handleRequest(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
     method: 'POST',
-    headers: sitesHeaders,
-    body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'lab_service_search', arguments: { view: 'unused_leads' } } })
-  }), sitesEnv)
+    headers: ownerHeaders,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'lab_service_search', arguments: { view: 'unused_leads' } } })
+  }))
   assert.equal(leadsRes.status, 200)
-  const leadsPayload = JSON.parse((await leadsRes.json()).result.content[0].text)
-  assert.equal(leadsPayload.total, 0)
+  assert.equal(JSON.parse((await leadsRes.json()).result.content[0].text).total, 0)
 
-  // 5. Strict /mcp route enforcement: non-/mcp paths return 404 with security headers
+  // 4. Strict /mcp route enforcement: non-/mcp paths return 404 with security headers
   for (const badPath of ['/', '/lab', '/mcp/', '/mcp/extra', '/.well-known/oauth-protected-resource', '/healthz']) {
-    const res = await deskWorker.fetch(new Request('https://rblvnt-desk.chatgpt.site' + badPath, {
+    const res = await adapter.handleRequest(new Request('https://rblvnt-desk.chatgpt.site' + badPath, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: ownerHeaders,
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
-    }), sitesEnv)
+    }))
     assert.equal(res.status, 404, `Expected 404 for ${badPath}`)
     assertSecHeaders(res, `404 ${badPath}`)
   }
 
-  // 6. Methods on /mcp: OPTIONS -> 204, GET/DELETE -> 405 with Allow header
-  const optRes = await deskWorker.fetch(new Request('https://rblvnt-desk.chatgpt.site' + DEFAULT_MCP_PATH, { method: 'OPTIONS' }), sitesEnv)
+  // 5. Methods on /mcp: OPTIONS -> 204, GET/DELETE/PUT -> 405 with Allow header
+  const optRes = await adapter.handleRequest(new Request('https://rblvnt-desk.chatgpt.site' + DEFAULT_MCP_PATH, { method: 'OPTIONS' }))
   assert.equal(optRes.status, 204)
   assert.equal(optRes.headers.get('allow'), 'POST, OPTIONS')
   assertSecHeaders(optRes, 'OPTIONS /mcp')
 
   for (const method of ['GET', 'DELETE', 'PUT']) {
-    const res = await deskWorker.fetch(new Request('https://rblvnt-desk.chatgpt.site' + DEFAULT_MCP_PATH, { method }), sitesEnv)
+    const res = await adapter.handleRequest(new Request('https://rblvnt-desk.chatgpt.site' + DEFAULT_MCP_PATH, { method }))
     assert.equal(res.status, 405, `Expected 405 for ${method} /mcp`)
     assert.equal(res.headers.get('allow'), 'POST, OPTIONS')
     assertSecHeaders(res, `${method} /mcp`)
   }
 
-  // 7. Oversized incoming JSON-RPC request body (> 24KB) rejected with 413 before JSON.parse
-  const hugeRes = await deskWorker.fetch(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
+  // 6. Oversized incoming JSON-RPC request body (> 24KB) rejected with 413 before JSON.parse
+  const hugeRes = await adapter.handleRequest(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'lab_add', arguments: { kind: 'thought', note: 'z'.repeat(26000) } } })
-  }), sitesEnv)
+    headers: ownerHeaders,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'lab_add', arguments: { kind: 'thought', note: 'z'.repeat(26000) } } })
+  }))
   assert.equal(hugeRes.status, 413)
   assertSecHeaders(hugeRes, '413 /mcp')
+})
 
-  // 8. Explicit Desk binding only: LAB_KEY fallback MUST NOT be used when RBLVNT_DESK_KEY is absent
-  assert.equal(resolveDeskToken({ LAB_KEY: VALID_WRITER_KEY, LAB_OWNER_KEY: VALID_WRITER_KEY }), '')
-  assert.equal(resolveDeskToken({ [DESK_TOKEN_BINDING]: VALID_WRITER_KEY }), VALID_WRITER_KEY)
+test('client-boundary token resolution failures and ambiguous configuration fail safely without leaking secrets', async () => {
+  const worker = createSyntheticLabWorker()
 
-  const countBeforeFallbackCheck = worker.requests.length
-  const noDeskKeyRes = await sitesFetch(new Request('https://rblvnt-desk.chatgpt.site/mcp', {
-    method: 'POST',
-    headers: sitesHeaders,
-    body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'lab_brief', arguments: {} } })
-  }), { LAB_KEY: VALID_WRITER_KEY })
-  assert.equal(noDeskKeyRes.status, 200)
-  const noDeskKeyBody = await noDeskKeyRes.json()
-  assert.equal(noDeskKeyBody.result.isError, true)
-  assert.match(noDeskKeyBody.result.content[0].text, /Access key required/)
-  assert.equal(worker.requests.length, countBeforeFallbackCheck, 'Must not call upstream without explicit RBLVNT_DESK_KEY')
+  // Reject ambiguous configuration passing both token and resolveToken
+  assert.throws(
+    () => createDeskClient({ token: VALID_WRITER_KEY, resolveToken: () => VALID_WRITER_KEY, fetchImpl: worker.fetchImpl }),
+    /Provide either token or resolveToken, not both/
+  )
+  assert.throws(
+    () => createDeskClient({ resolveToken: 'not-a-function', fetchImpl: worker.fetchImpl }),
+    /resolveToken must be a function/
+  )
+
+  // Missing / empty / malformed resolved token fails before upstream fetch
+  for (const badResolved of [undefined, null, '', 'short-key', 'bad key with spaces ' + 'a'.repeat(30)]) {
+    const badAdapter = createDeskAdapter({
+      resolveToken: async () => badResolved,
+      fetchImpl: worker.fetchImpl
+    })
+    const res = await callToolJson(badAdapter, 'lab_brief', {})
+    assert.equal(res.isError, true)
+    assert.match(res.text, /Access key required/)
+  }
+
+  // Resolver throwing an error containing sensitive wrap-key material never leaks details
+  const leakSecret = 'wrap-secret-material-do-not-leak-99999'
+  const throwingAdapter = createDeskAdapter({
+    resolveToken: async () => {
+      throw new Error(`unwrap failed for ${leakSecret}`)
+    },
+    fetchImpl: worker.fetchImpl
+  })
+  const throwRes = await callToolJson(throwingAdapter, 'lab_brief', {})
+  assert.equal(throwRes.isError, true)
+  assert.equal(throwRes.text, 'Desk credential resolution failed')
+  assert.ok(!throwRes.text.includes(leakSecret), 'Resolver internal error must never leak')
+  assert.equal(worker.requests.length, 0)
 })
 
 test('exact endpoint validation and strict no-redirect handling reject alternate URLs and 3xx responses', async () => {
@@ -1060,7 +1184,6 @@ test('exact endpoint validation and strict no-redirect handling reject alternate
     )
   }
 
-  // Upstream 301/302/307/308 redirects must be rejected without following
   for (const status of [301, 302, 307, 308]) {
     let seenRedirectOption = null
     const adapter = createDeskAdapter({
@@ -1076,7 +1199,6 @@ test('exact endpoint validation and strict no-redirect handling reject alternate
     assert.match(res.text, /Upstream redirects are not allowed/)
   }
 
-  // Opaque/redirected Response objects must also be rejected
   const redirectedAdapter = createDeskAdapter({
     token: VALID_WRITER_KEY,
     fetchImpl: async () => ({
@@ -1466,7 +1588,7 @@ test('unauthorized roles, disallowed privileged tools, invalid schemas, and secu
   assert.match(oversized.text, /Request too large/)
 })
 
-test('registerDeskToolsWithMcpServer helper registers all 13 tools and dispatches cleanly', async () => {
+test('registerDeskToolsWithMcpServer helper registers all 13 tools and passes v2-resolved token cleanly', async () => {
   const worker = createSyntheticLabWorker()
   const registry = new Map()
   const fakeMcpServer = {
@@ -1474,13 +1596,21 @@ test('registerDeskToolsWithMcpServer helper registers all 13 tools and dispatche
       registry.set(name, { config, handler })
     }
   }
-  const client = createDeskClient({ token: VALID_WRITER_KEY, fetchImpl: worker.fetchImpl })
+  let seenExtra = null
+  const client = createDeskClient({
+    resolveToken: async (extra) => {
+      seenExtra = extra
+      return VALID_WRITER_KEY
+    },
+    fetchImpl: worker.fetchImpl
+  })
   const names = registerDeskToolsWithMcpServer(fakeMcpServer, client)
   assert.equal(names.length, 13)
   assert.equal(registry.size, 13)
 
-  const searchRes = await registry.get('lab_service_search').handler({ view: 'adopted' })
+  const searchRes = await registry.get('lab_service_search').handler({ view: 'adopted' }, { session: 'v2-owner' })
   assert.equal(Boolean(searchRes.isError), false)
+  assert.deepEqual(seenExtra, { session: 'v2-owner' })
   const parsed = JSON.parse(searchRes.content[0].text)
   assert.equal(parsed.items[0].id, 'fred-api')
 })

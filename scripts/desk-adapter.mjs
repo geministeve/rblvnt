@@ -1,12 +1,12 @@
 // Canonical RBLVNT Desk MCP Adapter (#209)
-// Translates MCP Streamable HTTP JSON-RPC 2.0 requests on /mcp into authenticated
-// POST https://agents.rblvnt.com/lab ({ op, args }) calls matching live
-// rblvnt-agents (rblvnt-lab 1.2.0) writer-role contracts without altering
-// credentials, identity, permissions, or Worker behavior.
+// Composable MCP Streamable HTTP JSON-RPC 2.0 tool layer for the existing
+// private RBLVNT Desk ChatGPT Sites app (v2). Preserves v2 owner authentication,
+// discovery, and credential resolution by injecting the already-resolved Desk
+// bearer token strictly at the client boundary and translating authorized
+// writer-role MCP tool calls into POST https://agents.rblvnt.com/lab ({ op, args }).
 
 export const DEFAULT_LAB_ENDPOINT = 'https://agents.rblvnt.com/lab'
 export const DEFAULT_MCP_PATH = '/mcp'
-export const DESK_TOKEN_BINDING = 'RBLVNT_DESK_KEY'
 export const MAX_UPSTREAM_BYTES = 16384
 export const MAX_RPC_BYTES = 24576
 export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26'])
@@ -309,12 +309,6 @@ export const DESK_TOOLS = Object.freeze([
 
 export const DESK_TOOL_MAP = new Map(DESK_TOOLS.map(tool => [tool.name, tool]))
 
-// Only the explicit Desk contributor secret binding is accepted; never fall back to LAB_KEY or owner keys.
-export function resolveDeskToken(env) {
-  if (!env || typeof env !== 'object') return ''
-  return typeof env[DESK_TOKEN_BINDING] === 'string' ? env[DESK_TOKEN_BINDING] : ''
-}
-
 export function assertSafeEndpoint(rawUrl) {
   if (typeof rawUrl !== 'string') {
     throw new Error('Invalid Lab endpoint URL')
@@ -404,8 +398,12 @@ function sanitizeErrorMessage(message, token) {
   return redacted.replace(/Bearer\s+[a-zA-Z0-9_-]{8,}/gi, 'Bearer [REDACTED]').slice(0, 400)
 }
 
+// Client boundary: accepts an already-resolved Desk contributor token (string) or
+// a resolveToken(context) callback owned by the host Sites v2 credential resolver.
+// Never reads process/Worker env bindings directly.
 export function createDeskClient({
   token,
+  resolveToken,
   endpoint = DEFAULT_LAB_ENDPOINT,
   fetchImpl = globalThis.fetch
 } = {}) {
@@ -413,8 +411,35 @@ export function createDeskClient({
   if (typeof fetchImpl !== 'function') {
     throw new Error('A fetch implementation is required')
   }
+  if (token !== undefined && resolveToken !== undefined) {
+    throw new Error('Provide either token or resolveToken, not both')
+  }
+  if (resolveToken !== undefined && typeof resolveToken !== 'function') {
+    throw new Error('resolveToken must be a function')
+  }
 
-  async function callTool(toolName, rawArgs = {}) {
+  async function obtainResolvedToken(context) {
+    let resolved
+    if (resolveToken) {
+      try {
+        resolved = await resolveToken(context)
+      } catch {
+        const err = new Error('Desk credential resolution failed')
+        err.code = 401
+        throw err
+      }
+    } else {
+      resolved = token
+    }
+    if (typeof resolved !== 'string' || !TOKEN_PATTERN.test(resolved)) {
+      const err = new Error('Access key required')
+      err.code = 401
+      throw err
+    }
+    return resolved
+  }
+
+  async function callTool(toolName, rawArgs = {}, context = undefined) {
     const check = validateDeskToolArguments(toolName, rawArgs)
     if (!check.ok) {
       const err = new Error(check.error)
@@ -426,11 +451,8 @@ export function createDeskClient({
       err.code = -32601
       throw err
     }
-    if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) {
-      const err = new Error('Access key required')
-      err.code = 401
-      throw err
-    }
+
+    const resolvedToken = await obtainResolvedToken(context)
 
     const payload = JSON.stringify({ op: check.op, args: check.args })
     const byteLength = new TextEncoder().encode(payload).length
@@ -446,14 +468,14 @@ export function createDeskClient({
         method: 'POST',
         redirect: 'manual',
         headers: {
-          Authorization: 'Bearer ' + token,
+          Authorization: 'Bearer ' + resolvedToken,
           'Content-Type': 'application/json',
           Accept: 'application/json'
         },
         body: payload
       })
     } catch (e) {
-      const err = new Error(sanitizeErrorMessage('Upstream Lab request failed: ' + (e?.message || 'network error'), token))
+      const err = new Error(sanitizeErrorMessage('Upstream Lab request failed: ' + (e?.message || 'network error'), resolvedToken))
       err.code = 502
       throw err
     }
@@ -476,7 +498,7 @@ export function createDeskClient({
 
     if (!response.ok) {
       const errMsg = parsed?.error || `Lab returned HTTP ${response.status}`
-      const err = new Error(sanitizeErrorMessage(errMsg, token))
+      const err = new Error(sanitizeErrorMessage(errMsg, resolvedToken))
       err.code = response.status
       throw err
     }
@@ -520,10 +542,19 @@ async function readBoundedText(request, maxBytes) {
   return raw + decoder.decode()
 }
 
-export function createDeskAdapter(options = {}) {
-  const client = createDeskClient(options)
+export function createDeskAdapter({
+  token,
+  resolveToken,
+  authenticateRequest,
+  endpoint = DEFAULT_LAB_ENDPOINT,
+  fetchImpl = globalThis.fetch
+} = {}) {
+  if (authenticateRequest !== undefined && typeof authenticateRequest !== 'function') {
+    throw new Error('authenticateRequest must be a function')
+  }
+  const client = createDeskClient({ token, resolveToken, endpoint, fetchImpl })
 
-  async function handleRpcMessage(message) {
+  async function handleRpcMessage(message, context = undefined) {
     if (!message || typeof message !== 'object' || Array.isArray(message)) {
       return {
         status: 400,
@@ -573,7 +604,7 @@ export function createDeskAdapter(options = {}) {
         }
       }
       try {
-        const result = await client.callTool(toolName, params?.arguments ?? {})
+        const result = await client.callTool(toolName, params?.arguments ?? {}, context)
         return {
           status: 200,
           body: {
@@ -592,7 +623,7 @@ export function createDeskAdapter(options = {}) {
             id,
             result: {
               isError: true,
-              content: [{ type: 'text', text: sanitizeErrorMessage(err?.message, options.token) }]
+              content: [{ type: 'text', text: sanitizeErrorMessage(err?.message, typeof token === 'string' ? token : undefined) }]
             }
           }
         }
@@ -605,7 +636,7 @@ export function createDeskAdapter(options = {}) {
     }
   }
 
-  async function handleRequest(request) {
+  async function handleRequest(request, context = undefined) {
     const headers = { ...DESK_SECURITY_HEADERS }
     let parsedUrl
     try {
@@ -624,6 +655,25 @@ export function createDeskAdapter(options = {}) {
     if (request.method !== 'POST') {
       return Response.json({ error: 'POST required' }, { status: 405, headers: { ...headers, Allow: 'POST, OPTIONS' } })
     }
+
+    let authContext = context
+    if (authenticateRequest) {
+      let authResult
+      try {
+        authResult = await authenticateRequest(request, context)
+      } catch {
+        return Response.json({ error: 'Authentication failed' }, { status: 401, headers })
+      }
+      if (!authResult || authResult.ok !== true) {
+        const status = authResult?.status === 403 ? 403 : 401
+        const error = typeof authResult?.error === 'string' && authResult.error.trim()
+          ? sanitizeErrorMessage(authResult.error)
+          : (status === 403 ? 'Forbidden' : 'Unauthorized')
+        return Response.json({ error }, { status, headers })
+      }
+      authContext = authResult.context !== undefined ? authResult.context : context
+    }
+
     if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
       return Response.json({ error: 'JSON required' }, { status: 400, headers })
     }
@@ -641,7 +691,7 @@ export function createDeskAdapter(options = {}) {
     } catch {
       return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, { status: 400, headers })
     }
-    const { status, body: rpcBody } = await handleRpcMessage(body)
+    const { status, body: rpcBody } = await handleRpcMessage(body, authContext)
     if (status === 202 || rpcBody === null) {
       return new Response(null, { status, headers })
     }
@@ -663,9 +713,9 @@ export function registerDeskToolsWithMcpServer(server, client) {
   }
   const registered = []
   for (const tool of DESK_TOOLS) {
-    const handler = async (args = {}) => {
+    const handler = async (args = {}, extra = undefined) => {
       try {
-        const result = await client.callTool(tool.name, args)
+        const result = await client.callTool(tool.name, args, extra)
         return { content: [{ type: 'text', text: JSON.stringify(result) }] }
       } catch (err) {
         return { isError: true, content: [{ type: 'text', text: sanitizeErrorMessage(err?.message) }] }
@@ -696,20 +746,77 @@ function normalizePropertySchema(spec = {}) {
   }
 }
 
-// Verifies Desk tool manifest parity against an independent Worker tools/list writer array.
-export function verifyDeskParityAgainstWorkerTools(workerWriterTools) {
+function normalizeAnnotations(annotations) {
+  if (!annotations || typeof annotations !== 'object' || Array.isArray(annotations)) return null
+  return {
+    readOnlyHint: annotations.readOnlyHint,
+    destructiveHint: annotations.destructiveHint,
+    openWorldHint: annotations.openWorldHint
+  }
+}
+
+// Verifies Desk tool annotations independently against an expected annotations map.
+export function verifyDeskAnnotations(deskTools, expectedAnnotationsByName) {
+  if (!Array.isArray(deskTools)) {
+    throw new Error('deskTools must be an array')
+  }
+  if (!expectedAnnotationsByName || typeof expectedAnnotationsByName !== 'object' || Array.isArray(expectedAnnotationsByName)) {
+    throw new Error('expectedAnnotationsByName must be an object')
+  }
+  const mismatches = []
+  const deskMap = new Map(deskTools.map(t => [t.name, t]))
+
+  for (const name of Object.keys(expectedAnnotationsByName)) {
+    const tool = deskMap.get(name)
+    if (!tool) {
+      mismatches.push(`${name}: missing tool for expected annotation`)
+      continue
+    }
+    const actual = normalizeAnnotations(tool.annotations)
+    const expected = normalizeAnnotations(expectedAnnotationsByName[name])
+    if (!actual) {
+      mismatches.push(`${name}: missing annotations`)
+      continue
+    }
+    for (const key of ['readOnlyHint', 'destructiveHint', 'openWorldHint']) {
+      if (actual[key] !== expected?.[key]) {
+        mismatches.push(`${name}.annotations.${key}: mismatch (${actual[key]} vs ${expected?.[key]})`)
+      }
+    }
+    for (const extraKey of Object.keys(tool.annotations)) {
+      if (!['readOnlyHint', 'destructiveHint', 'openWorldHint'].includes(extraKey)) {
+        mismatches.push(`${name}.annotations.${extraKey}: unexpected annotation key`)
+      }
+    }
+  }
+
+  for (const tool of deskTools) {
+    if (!Object.hasOwn(expectedAnnotationsByName, tool.name)) {
+      mismatches.push(`${tool.name}: unverified tool annotations`)
+    }
+  }
+
+  return { ok: mismatches.length === 0, mismatches }
+}
+
+// Verifies Desk tool manifest parity (names, schemas, and annotations) against an
+// independent Worker tools/list writer array.
+export function verifyDeskParityAgainstWorkerTools(workerWriterTools, { allowReadOnlyUpgrades = [] } = {}) {
   if (!Array.isArray(workerWriterTools)) {
     throw new Error('workerWriterTools must be an array')
   }
+  const upgradeSet = new Set(allowReadOnlyUpgrades)
   const workerMap = new Map(workerWriterTools.map(t => [t.name, t]))
   const deskNames = DESK_TOOLS.map(t => t.name)
   const missingInDesk = workerWriterTools.map(t => t.name).filter(name => !DESK_TOOL_MAP.has(name))
   const extraInDesk = deskNames.filter(name => !workerMap.has(name))
   const schemaMismatches = []
+  const annotationMismatches = []
 
   for (const deskTool of DESK_TOOLS) {
     const workerTool = workerMap.get(deskTool.name)
     if (!workerTool) continue
+
     if (deskTool.inputSchema.type !== workerTool.inputSchema?.type) {
       schemaMismatches.push(`${deskTool.name}: inputSchema.type mismatch (${deskTool.inputSchema.type} vs ${workerTool.inputSchema?.type})`)
     }
@@ -725,38 +832,50 @@ export function verifyDeskParityAgainstWorkerTools(workerWriterTools) {
     const workerProps = Object.keys(workerTool.inputSchema?.properties || {}).sort()
     if (JSON.stringify(deskProps) !== JSON.stringify(workerProps)) {
       schemaMismatches.push(`${deskTool.name}: properties mismatch (${deskProps.join(',')} vs ${workerProps.join(',')})`)
-      continue
+    } else {
+      for (const propName of deskProps) {
+        const deskSpec = normalizePropertySchema(deskTool.inputSchema.properties[propName])
+        const workerSpec = normalizePropertySchema(workerTool.inputSchema.properties[propName])
+        if (JSON.stringify(deskSpec) !== JSON.stringify(workerSpec)) {
+          schemaMismatches.push(`${deskTool.name}.${propName}: schema mismatch (${JSON.stringify(deskSpec)} vs ${JSON.stringify(workerSpec)})`)
+        }
+      }
     }
-    for (const propName of deskProps) {
-      const deskSpec = normalizePropertySchema(deskTool.inputSchema.properties[propName])
-      const workerSpec = normalizePropertySchema(workerTool.inputSchema.properties[propName])
-      if (JSON.stringify(deskSpec) !== JSON.stringify(workerSpec)) {
-        schemaMismatches.push(`${deskTool.name}.${propName}: schema mismatch (${JSON.stringify(deskSpec)} vs ${JSON.stringify(workerSpec)})`)
+
+    const deskAnn = normalizeAnnotations(deskTool.annotations)
+    const workerAnn = normalizeAnnotations(workerTool.annotations)
+    if (!workerAnn) {
+      annotationMismatches.push(`${deskTool.name}: worker tool missing annotations`)
+    } else {
+      if (deskAnn.destructiveHint !== workerAnn.destructiveHint) {
+        annotationMismatches.push(`${deskTool.name}.annotations.destructiveHint: mismatch (${deskAnn.destructiveHint} vs ${workerAnn.destructiveHint})`)
+      }
+      if (deskAnn.openWorldHint !== workerAnn.openWorldHint) {
+        annotationMismatches.push(`${deskTool.name}.annotations.openWorldHint: mismatch (${deskAnn.openWorldHint} vs ${workerAnn.openWorldHint})`)
+      }
+      if (upgradeSet.has(deskTool.name)) {
+        if (deskAnn.readOnlyHint !== true || workerAnn.readOnlyHint !== false) {
+          annotationMismatches.push(`${deskTool.name}.annotations.readOnlyHint: expected documented upgrade (desk=true, worker=false), got desk=${deskAnn.readOnlyHint}, worker=${workerAnn.readOnlyHint}`)
+        }
+      } else if (deskAnn.readOnlyHint !== workerAnn.readOnlyHint) {
+        annotationMismatches.push(`${deskTool.name}.annotations.readOnlyHint: mismatch (${deskAnn.readOnlyHint} vs ${workerAnn.readOnlyHint})`)
       }
     }
   }
 
+  for (const upgradedName of upgradeSet) {
+    if (!DESK_TOOL_MAP.has(upgradedName) || !workerMap.has(upgradedName)) {
+      annotationMismatches.push(`${upgradedName}: unknown tool in allowReadOnlyUpgrades`)
+    }
+  }
+
   return {
-    ok: missingInDesk.length === 0 && extraInDesk.length === 0 && schemaMismatches.length === 0,
+    ok: missingInDesk.length === 0 && extraInDesk.length === 0 && schemaMismatches.length === 0 && annotationMismatches.length === 0,
     deskCount: DESK_TOOLS.length,
     workerCount: workerWriterTools.length,
     missingInDesk,
     extraInDesk,
-    schemaMismatches
+    schemaMismatches,
+    annotationMismatches
   }
-}
-
-export function createDeskFetchHandler({ fetchImpl = globalThis.fetch } = {}) {
-  return async function fetch(request, env) {
-    const adapter = createDeskAdapter({
-      token: resolveDeskToken(env),
-      endpoint: DEFAULT_LAB_ENDPOINT,
-      fetchImpl
-    })
-    return adapter.handleRequest(request)
-  }
-}
-
-export default {
-  fetch: createDeskFetchHandler()
 }
