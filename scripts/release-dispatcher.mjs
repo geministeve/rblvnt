@@ -12,6 +12,9 @@ export const FORBIDDEN_SCOPES = Object.freeze([
 const SHA40_RE = /^[0-9a-f]{40}$/
 const RECEIPT_ID_RE = /^[A-Za-z0-9._:-]{4,128}$/
 const DEFAULT_LOCK_LEASE_MS = 15 * 60 * 1000
+const REQUIRED_STATE_STORE_METHODS = Object.freeze([
+  'save', 'get', 'consume', 'revoke', 'acquireLocks', 'verifyLocks', 'renewLocks', 'releaseLocks'
+])
 
 function check(ok, message, code = 'POLICY_VIOLATION') {
   if (!ok) {
@@ -28,6 +31,16 @@ export function sha256Hex(value) {
 function safeDigestEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false
   return timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'))
+}
+
+export function isDurableSqlitePath(dbPath) {
+  if (typeof dbPath !== 'string') return false
+  const trimmed = dbPath.trim()
+  if (!trimmed) return false
+  if (trimmed === ':memory:') return false
+  if (/^file::memory:/i.test(trimmed)) return false
+  if (/[?&]mode=memory(?:&|$)/i.test(trimmed)) return false
+  return true
 }
 
 function canonicalPlan(plan) {
@@ -67,6 +80,8 @@ export function computeAuthorizationBinding(spec) {
     prNumber: spec.prNumber,
     headSha: spec.headSha,
     baseBranch: spec.baseBranch,
+    baseSha: spec.baseSha,
+    integrationSha: spec.integrationSha,
     targetEnv: spec.targetEnv,
     artifactDigest: spec.artifactDigest,
     orderedPlan: spec.orderedPlan,
@@ -108,6 +123,8 @@ function rowToAuthorization(row) {
     prNumber: row.pr_number,
     headSha: row.head_sha,
     baseBranch: row.base_branch,
+    baseSha: row.base_sha,
+    integrationSha: row.integration_sha,
     targetEnv: row.target_env,
     artifactDigest: row.artifact_digest,
     orderedPlan: JSON.parse(row.ordered_plan_json),
@@ -126,19 +143,24 @@ function rowToAuthorization(row) {
 
 /**
  * Durable SQLite-backed state store for single-use authorizations and shared cross-target locks.
- * Enforces atomic conditional consume and multi-resource locking across independent dispatcher
- * instances and process restarts via SQLite BEGIN IMMEDIATE transactions.
+ * Enforces atomic conditional consume, monotonic fencing, lease renewal/verification, and
+ * multi-resource locking across independent dispatcher instances and process restarts via
+ * SQLite BEGIN IMMEDIATE transactions.
  */
 export class SqliteReleaseStateStore {
   constructor(dbPath = ':memory:') {
+    check(typeof dbPath === 'string' && dbPath.trim().length > 0, 'SQLite dbPath must be a non-empty string', 'INVALID_STORE')
     this.dbPath = dbPath
+    this._isDurable = isDurableSqlitePath(dbPath)
     this.db = new DatabaseSync(dbPath)
     this._closed = false
-    if (dbPath !== ':memory:') {
+    if (this._isDurable) {
       this.db.exec('PRAGMA journal_mode = WAL;')
+      this.db.exec('PRAGMA synchronous = FULL;')
+    } else {
+      this.db.exec('PRAGMA synchronous = NORMAL;')
     }
     this.db.exec('PRAGMA busy_timeout = 5000;')
-    this.db.exec('PRAGMA synchronous = NORMAL;')
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS release_authorizations (
         authorization_id TEXT PRIMARY KEY,
@@ -146,6 +168,8 @@ export class SqliteReleaseStateStore {
         pr_number INTEGER NOT NULL,
         head_sha TEXT NOT NULL,
         base_branch TEXT NOT NULL,
+        base_sha TEXT NOT NULL,
+        integration_sha TEXT NOT NULL,
         target_env TEXT NOT NULL,
         artifact_digest TEXT NOT NULL,
         ordered_plan_json TEXT NOT NULL,
@@ -161,15 +185,25 @@ export class SqliteReleaseStateStore {
         revoked_at TEXT,
         revoke_reason TEXT
       );
+      CREATE TABLE IF NOT EXISTS release_lock_fences (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        next_fence INTEGER NOT NULL
+      );
+      INSERT OR IGNORE INTO release_lock_fences (id, next_fence) VALUES (1, 1);
       CREATE TABLE IF NOT EXISTS release_locks (
         resource_key TEXT PRIMARY KEY,
         lock_token TEXT NOT NULL,
+        fence_token INTEGER NOT NULL,
         authorization_id TEXT NOT NULL,
         owner_actor TEXT NOT NULL,
         acquired_at TEXT NOT NULL,
         expires_at_ms INTEGER NOT NULL
       );
     `)
+  }
+
+  get isDurable() {
+    return this._isDurable && !this._closed
   }
 
   _tx(fn) {
@@ -195,17 +229,19 @@ export class SqliteReleaseStateStore {
       check(!existing, 'Duplicate authorizationId', 'DUPLICATE_AUTH')
       this.db.prepare(`
         INSERT INTO release_authorizations (
-          authorization_id, repo, pr_number, head_sha, base_branch, target_env,
-          artifact_digest, ordered_plan_json, rollback_plan_json, binding_digest,
+          authorization_id, repo, pr_number, head_sha, base_branch, base_sha, integration_sha,
+          target_env, artifact_digest, ordered_plan_json, rollback_plan_json, binding_digest,
           issuer, issuer_digest, issued_at, expires_at, expires_at_ms,
           consumed_at, consumed_by, revoked_at, revoke_reason
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         record.authorizationId,
         record.repo,
         record.prNumber,
         record.headSha,
         record.baseBranch,
+        record.baseSha,
+        record.integrationSha,
         record.targetEnv,
         record.artifactDigest,
         JSON.stringify(record.orderedPlan),
@@ -286,14 +322,15 @@ export class SqliteReleaseStateStore {
 
   /**
    * Atomically acquires all overlapping resource locks in sorted order inside a single
-   * SQLite IMMEDIATE transaction. Fails closed without partial lock acquisition if any
-   * overlapping resource is currently leased.
+   * SQLite IMMEDIATE transaction with a monotonic fencing token. Fails closed without
+   * partial lock acquisition if any overlapping resource is currently leased.
    */
   acquireLocks({ resourceKeys, authorizationId, ownerActor, nowIso, leaseMs = DEFAULT_LOCK_LEASE_MS }) {
     const sortedKeys = [...new Set(resourceKeys)].sort()
     check(sortedKeys.length > 0, 'At least one lock resource key is required', 'INVALID_LOCK')
     const nowMs = Date.parse(nowIso)
     check(Number.isFinite(nowMs), 'Invalid lock timestamp', 'INVALID_TIME')
+    check(Number.isFinite(leaseMs) && leaseMs > 0, 'Positive lock leaseMs is required', 'INVALID_LOCK')
     const expiresAtMs = nowMs + leaseMs
     const lockToken = 'lock_' + randomBytes(16).toString('hex')
 
@@ -312,14 +349,85 @@ export class SqliteReleaseStateStore {
         }
       }
 
+      const fenceRow = this.db.prepare('SELECT next_fence FROM release_lock_fences WHERE id = 1').get()
+      const fenceToken = Number(fenceRow.next_fence)
+      this.db.prepare('UPDATE release_lock_fences SET next_fence = ? WHERE id = 1').run(fenceToken + 1)
+
       const insertLock = this.db.prepare(`
-        INSERT INTO release_locks (resource_key, lock_token, authorization_id, owner_actor, acquired_at, expires_at_ms)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO release_locks (resource_key, lock_token, fence_token, authorization_id, owner_actor, acquired_at, expires_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
       `)
       for (const key of sortedKeys) {
-        insertLock.run(key, lockToken, authorizationId, ownerActor, nowIso, expiresAtMs)
+        insertLock.run(key, lockToken, fenceToken, authorizationId, ownerActor, nowIso, expiresAtMs)
       }
-      return { lockToken, resourceKeys: sortedKeys, expiresAtMs }
+      return { lockToken, fenceToken, resourceKeys: sortedKeys, expiresAtMs }
+    })
+  }
+
+  /**
+   * Verifies that all expected resource locks are still actively held by this lockToken
+   * and have not expired or been superseded by another release instance.
+   */
+  verifyLocks({ lockToken, resourceKeys, authorizationId, nowIso }) {
+    const sortedKeys = [...new Set(resourceKeys)].sort()
+    check(typeof lockToken === 'string' && lockToken.length > 0 && sortedKeys.length > 0, 'Valid lockToken and resourceKeys required', 'LOCK_LEASE_EXPIRED')
+    const nowMs = Date.parse(nowIso)
+    check(Number.isFinite(nowMs), 'Invalid lock verification timestamp', 'INVALID_TIME')
+
+    return this._tx(() => {
+      const selectLock = this.db.prepare(
+        'SELECT lock_token, fence_token, authorization_id, expires_at_ms FROM release_locks WHERE resource_key = ?'
+      )
+      let minExpiresAtMs = Infinity
+      let fenceToken = null
+      for (const key of sortedKeys) {
+        const row = selectLock.get(key)
+        check(
+          row &&
+          row.lock_token === lockToken &&
+          row.authorization_id === authorizationId &&
+          Number(row.expires_at_ms) > nowMs,
+          `Release lock lease expired or ownership lost for ${key}; aborting to prevent concurrent mutation`,
+          'LOCK_LEASE_EXPIRED'
+        )
+        fenceToken = Number(row.fence_token)
+        if (Number(row.expires_at_ms) < minExpiresAtMs) minExpiresAtMs = Number(row.expires_at_ms)
+      }
+      return { lockToken, fenceToken, resourceKeys: sortedKeys, expiresAtMs: minExpiresAtMs }
+    })
+  }
+
+  /**
+   * Atomically extends an actively held, unexpired lock lease. Never resurrects an
+   * expired or lost lock; fails closed with LOCK_LEASE_EXPIRED if any resource key
+   * has expired or been acquired by another instance.
+   */
+  renewLocks({ lockToken, resourceKeys, authorizationId, nowIso, leaseMs = DEFAULT_LOCK_LEASE_MS }) {
+    const sortedKeys = [...new Set(resourceKeys)].sort()
+    check(typeof lockToken === 'string' && lockToken.length > 0 && sortedKeys.length > 0, 'Valid lockToken and resourceKeys required', 'LOCK_LEASE_EXPIRED')
+    const nowMs = Date.parse(nowIso)
+    check(Number.isFinite(nowMs), 'Invalid lock renewal timestamp', 'INVALID_TIME')
+    check(Number.isFinite(leaseMs) && leaseMs > 0, 'Positive lock leaseMs is required', 'INVALID_LOCK')
+    const newExpiresAtMs = nowMs + leaseMs
+
+    return this._tx(() => {
+      const updateLock = this.db.prepare(`
+        UPDATE release_locks
+        SET expires_at_ms = ?
+        WHERE resource_key = ?
+          AND lock_token = ?
+          AND authorization_id = ?
+          AND expires_at_ms > ?
+      `)
+      for (const key of sortedKeys) {
+        const res = updateLock.run(newExpiresAtMs, key, lockToken, authorizationId, nowMs)
+        check(
+          Number(res.changes) === 1,
+          `Release lock lease expired or ownership lost for ${key}; cannot renew`,
+          'LOCK_LEASE_EXPIRED'
+        )
+      }
+      return { lockToken, resourceKeys: sortedKeys, expiresAtMs: newExpiresAtMs }
     })
   }
 
@@ -335,7 +443,7 @@ export class SqliteReleaseStateStore {
     check(!this._closed, 'Release state store is closed', 'STORE_CLOSED')
     const nowMs = Date.parse(nowIso)
     return this.db
-      .prepare('SELECT resource_key, lock_token, authorization_id, owner_actor, acquired_at, expires_at_ms FROM release_locks WHERE expires_at_ms > ? ORDER BY resource_key')
+      .prepare('SELECT resource_key, lock_token, fence_token, authorization_id, owner_actor, acquired_at, expires_at_ms FROM release_locks WHERE expires_at_ms > ? ORDER BY resource_key')
       .all(nowMs)
   }
 
@@ -363,25 +471,38 @@ export class ReleaseDispatcher {
     smokeRunner,
     labAudit,
     lockLeaseMs = DEFAULT_LOCK_LEASE_MS,
+    leaseRenewIntervalMs = null,
+    autoRenewLease = true,
     now = () => new Date().toISOString()
   }) {
     this.env = env
     this.dispatcherOrigin = dispatcherOrigin
     this.identities = identities
-    this.stateStore = stateStore || authStore || new SqliteReleaseStateStore(dbPath || ':memory:')
+    const injectedStore = stateStore || authStore || null
+    if (injectedStore) {
+      this.stateStore = injectedStore
+      this._ownsStateStore = false
+    } else if (typeof dbPath === 'string' && dbPath.trim().length > 0) {
+      this.stateStore = new SqliteReleaseStateStore(dbPath)
+      this._ownsStateStore = true
+    } else {
+      this.stateStore = null
+      this._ownsStateStore = false
+    }
     this.authStore = this.stateStore
-    this._ownsStateStore = !(stateStore || authStore)
     this.github = github
     this.cloudflare = cloudflare
     this.billingGuard = billingGuard
     this.smokeRunner = smokeRunner
     this.labAudit = labAudit
     this.lockLeaseMs = lockLeaseMs
+    this.autoRenewLease = Boolean(autoRenewLease)
+    this.leaseRenewIntervalMs = leaseRenewIntervalMs
     this.now = now
   }
 
   close() {
-    if (this._ownsStateStore && typeof this.stateStore.close === 'function') {
+    if (this._ownsStateStore && this.stateStore && typeof this.stateStore.close === 'function') {
       this.stateStore.close()
     }
   }
@@ -390,6 +511,18 @@ export class ReleaseDispatcher {
     const enabled = this.env.RELEASE_DISPATCHER_ENABLED === 'true'
     check(enabled, 'Release dispatcher is disabled by default (set RELEASE_DISPATCHER_ENABLED=true only after independent Sirena review and Owner activation).', 'DISPATCHER_DISABLED')
     check(this.dispatcherOrigin === 'protected-trusted-dispatcher', 'Untrusted dispatcher origin: execution must occur inside protected trusted infrastructure outside submitted PR code.', 'UNTRUSTED_ORIGIN')
+    check(
+      this.stateStore &&
+      this.stateStore.isDurable === true &&
+      REQUIRED_STATE_STORE_METHODS.every(m => typeof this.stateStore[m] === 'function'),
+      'Enabled release dispatcher requires a shared durable state store (in-memory or ephemeral stores are prohibited).',
+      'DURABLE_STATE_REQUIRED'
+    )
+    check(
+      Number.isFinite(this.lockLeaseMs) && this.lockLeaseMs > 0,
+      'Valid positive lockLeaseMs is required',
+      'INVALID_LOCK'
+    )
   }
 
   authenticateActor(credential, expectedRole) {
@@ -407,7 +540,8 @@ export class ReleaseDispatcher {
 
   /**
    * Independent approver (Sirena) issues a durable, single-use, expiring authorization
-   * bound to exact repo, PR, head SHA, base branch, target, artifact digest, ordered plan, and rollback plan.
+   * bound to exact repo, PR, head SHA, base branch, pinned base SHA, tested integration SHA,
+   * target, artifact digest, ordered plan, and rollback plan.
    */
   async issueAuthorization({
     approverCredential,
@@ -415,6 +549,8 @@ export class ReleaseDispatcher {
     prNumber,
     headSha,
     baseBranch,
+    baseSha,
+    integrationSha,
     targetEnv,
     artifactDigest,
     orderedPlan,
@@ -427,6 +563,8 @@ export class ReleaseDispatcher {
     check(Number.isInteger(prNumber) && prNumber > 0, 'Valid PR number required', 'INVALID_PR')
     check(SHA40_RE.test(headSha || ''), 'Full 40-character headSha required', 'INVALID_SHA')
     check(['main', 'rblvnt.agents'].includes(baseBranch), 'Base branch must be main or rblvnt.agents', 'INVALID_BASE')
+    check(SHA40_RE.test(baseSha || ''), 'Full 40-character baseSha required to pin tested base branch state', 'INVALID_BASE_SHA')
+    check(SHA40_RE.test(integrationSha || ''), 'Full 40-character integrationSha required to pin tested integration commit', 'INVALID_INTEGRATION_SHA')
     check(ALLOWED_TARGETS.includes(targetEnv), `Invalid targetEnv: ${String(targetEnv)}`, 'INVALID_TARGET')
     check(/^sha256:[0-9a-f]{64}$/.test(artifactDigest || ''), 'artifactDigest must be sha256:<64 hex>', 'INVALID_DIGEST')
     check(Number.isInteger(ttlMinutes) && ttlMinutes >= 1 && ttlMinutes <= 240, 'ttlMinutes must be 1-240', 'INVALID_TTL')
@@ -444,6 +582,13 @@ export class ReleaseDispatcher {
     check(pr && pr.state === 'open' && !pr.draft, 'PR must be open and non-draft before authorization', 'PR_NOT_READY')
     check(pr.headSha === headSha, 'PR head SHA does not match requested authorization SHA', 'STALE_SHA')
     check(pr.baseBranch === baseBranch, 'PR base branch mismatch', 'BASE_MISMATCH')
+    check(pr.baseSha === baseSha, `PR base SHA mismatch (expected ${baseSha}, live ${pr.baseSha})`, 'BASE_DRIFT')
+    check(pr.integrationSha === integrationSha, `PR integration SHA mismatch (expected ${integrationSha}, live ${pr.integrationSha})`, 'INTEGRATION_DRIFT')
+    check(pr.mergeable === true, 'PR must be cleanly mergeable on pinned base before authorization', 'PR_NOT_MERGEABLE')
+    if (typeof this.github.getBranchHead === 'function') {
+      const liveBaseHead = await this.github.getBranchHead({ repo, branch: baseBranch })
+      check(liveBaseHead === baseSha, `Live ${baseBranch} ref SHA does not match pinned baseSha`, 'BASE_DRIFT')
+    }
     check(pr.author !== approver.actor, 'Self-approval prohibited: PR author cannot issue release authorization', 'SELF_APPROVAL')
 
     const issuedAt = this.now()
@@ -455,6 +600,8 @@ export class ReleaseDispatcher {
       prNumber,
       headSha,
       baseBranch,
+      baseSha,
+      integrationSha,
       targetEnv,
       artifactDigest,
       orderedPlan: plan,
@@ -473,12 +620,20 @@ export class ReleaseDispatcher {
   }
 
   /**
-   * Repeats FULL live revalidation of durable authorization state, PR state/SHA/base
-   * (accounting for expected post-merge transitions), independent exact-head approval,
-   * #129 zero-bypass branch protections, required trusted CI checks, #221 zero-cost
-   * billing guard, and cryptographic request binding.
+   * Repeats FULL live revalidation of active lock lease, durable authorization state,
+   * PR state/SHA/base/baseSha/integrationSha (accounting for expected post-merge transitions),
+   * independent exact-head approval, #129 zero-bypass branch protections, required trusted
+   * CI checks pinned to exact headSha + baseSha + integrationSha, #221 zero-cost billing
+   * guard, and cryptographic request binding.
    */
-  async _verifyLivePreconditions(auth, request, requestor, { phase = 'preflight', priorSteps = [] } = {}) {
+  async _verifyLivePreconditions(auth, request, requestor, lock, { phase = 'preflight', priorSteps = [] } = {}) {
+    this.stateStore.verifyLocks({
+      lockToken: lock.lockToken,
+      resourceKeys: lock.resourceKeys,
+      authorizationId: auth.authorizationId,
+      nowIso: this.now()
+    })
+
     const liveAuth = this.stateStore.get(auth.authorizationId)
     check(liveAuth, 'Unknown release authorization', 'AUTH_NOT_FOUND')
     check(!liveAuth.revokedAt, 'Release authorization has been revoked', 'AUTH_REVOKED')
@@ -500,6 +655,8 @@ export class ReleaseDispatcher {
       prNumber: request.prNumber,
       headSha: request.headSha,
       baseBranch: request.baseBranch,
+      baseSha: request.baseSha,
+      integrationSha: request.integrationSha,
       targetEnv: request.targetEnv,
       artifactDigest: request.artifactDigest,
       orderedPlan: requestedPlan,
@@ -507,7 +664,7 @@ export class ReleaseDispatcher {
     })
     check(
       safeDigestEqual(requestedBinding, liveAuth.bindingDigest),
-      'Request parameters drifted from authorized binding (target, plan, SHA, artifact, or rollback mismatch)',
+      'Request parameters drifted from authorized binding (target, plan, SHA, base/integration, artifact, or rollback mismatch)',
       'BINDING_MISMATCH'
     )
 
@@ -517,6 +674,8 @@ export class ReleaseDispatcher {
     check(!pr.draft, 'Draft PRs cannot be released', 'PR_DRAFT')
     check(pr.headSha === liveAuth.headSha, `Head SHA drift detected before ${phase} (expected ${liveAuth.headSha}, live ${pr.headSha})`, 'STALE_SHA')
     check(pr.baseBranch === liveAuth.baseBranch, `Base branch drift detected before ${phase}`, 'BASE_MISMATCH')
+    check(pr.baseSha === liveAuth.baseSha, `Base branch SHA drift detected before ${phase} (expected ${liveAuth.baseSha}, live ${pr.baseSha})`, 'BASE_DRIFT')
+
     if (mergeStep) {
       check(
         pr.state === 'closed' && pr.merged === true,
@@ -530,6 +689,20 @@ export class ReleaseDispatcher {
       )
     } else {
       check(pr.state === 'open', `PR is no longer open before ${phase}`, 'PR_NOT_OPEN')
+      check(
+        pr.integrationSha === liveAuth.integrationSha,
+        `Intended integration commit drift detected before ${phase} (expected ${liveAuth.integrationSha}, live ${pr.integrationSha})`,
+        'INTEGRATION_DRIFT'
+      )
+      check(pr.mergeable === true, `PR is no longer mergeable before ${phase}`, 'PR_NOT_MERGEABLE')
+      if (typeof this.github.getBranchHead === 'function') {
+        const liveBaseHead = await this.github.getBranchHead({ repo: liveAuth.repo, branch: liveAuth.baseBranch })
+        check(
+          liveBaseHead === liveAuth.baseSha,
+          `Live ${liveAuth.baseBranch} branch head drifted before ${phase} (expected ${liveAuth.baseSha}, live ${liveBaseHead})`,
+          'BASE_DRIFT'
+        )
+      }
     }
 
     check(pr.author !== liveAuth.issuer, 'Self-approval prohibited: PR author cannot approve own release', 'SELF_APPROVAL')
@@ -554,23 +727,51 @@ export class ReleaseDispatcher {
     check(protection && protection.enforced === true, `Branch protection (#129) must be enforced before ${phase}`, 'UNPROTECTED_BRANCH')
     check((protection.bypassCount ?? 1) === 0, `Branch protection bypasses are prohibited (#129) before ${phase}`, 'BYPASS_DETECTED')
 
-    // Live required trusted CI checks on intended integration commit.
+    // Live required trusted CI checks pinned to exact headSha + baseSha + integrationSha.
     const requiredChecks = new Set([liveAuth.baseBranch === 'rblvnt.agents' ? 'worker-tests' : 'main-tests'])
     for (const s of liveAuth.orderedPlan) {
       if (s.requiredCheck) requiredChecks.add(s.requiredCheck)
     }
-    const checks = await this.github.getChecks({ repo: liveAuth.repo, sha: liveAuth.headSha })
+    const checks = await this.github.getChecks({
+      repo: liveAuth.repo,
+      sha: liveAuth.headSha,
+      baseSha: liveAuth.baseSha,
+      integrationSha: liveAuth.integrationSha
+    })
     const checkSummary = []
     for (const name of requiredChecks) {
-      const found = (checks || []).find(c => c.name === name && c.trusted === true)
-      check(found && found.status === 'completed' && found.conclusion === 'success', `Required trusted CI check not green before ${phase}: ${name}`, 'CI_FAILED')
-      checkSummary.push({ name: found.name, conclusion: found.conclusion, runId: found.runId })
+      const candidates = (checks || []).filter(c => c.name === name && c.trusted === true)
+      const green = candidates.find(c => c.status === 'completed' && c.conclusion === 'success')
+      check(green, `Required trusted CI check not green before ${phase}: ${name}`, 'CI_FAILED')
+      const pinned = candidates.find(
+        c =>
+          c.status === 'completed' &&
+          c.conclusion === 'success' &&
+          c.headSha === liveAuth.headSha &&
+          c.baseSha === liveAuth.baseSha &&
+          c.integrationSha === liveAuth.integrationSha
+      )
+      check(
+        pinned,
+        `Required trusted CI check does not match pinned headSha/baseSha/integrationSha before ${phase}: ${name}`,
+        'CI_INTEGRATION_MISMATCH'
+      )
+      checkSummary.push({
+        name: pinned.name,
+        conclusion: pinned.conclusion,
+        runId: pinned.runId,
+        headSha: pinned.headSha,
+        baseSha: pinned.baseSha,
+        integrationSha: pinned.integrationSha
+      })
     }
 
     // Live #221 fail-closed zero-cost billing guard.
     const billing = await this.billingGuard.verify({
       repo: liveAuth.repo,
       headSha: liveAuth.headSha,
+      baseSha: liveAuth.baseSha,
+      integrationSha: liveAuth.integrationSha,
       targetEnv: liveAuth.targetEnv,
       phase
     })
@@ -580,17 +781,26 @@ export class ReleaseDispatcher {
       'BILLING_GUARD_FAILED'
     )
 
+    // Re-confirm authorization TTL and active lock ownership after async checks.
     check(Date.parse(liveAuth.expiresAt) > Date.parse(this.now()), `Release authorization expired during ${phase} verification`, 'AUTH_EXPIRED')
+    this.stateStore.verifyLocks({
+      lockToken: lock.lockToken,
+      resourceKeys: lock.resourceKeys,
+      authorizationId: auth.authorizationId,
+      nowIso: this.now()
+    })
+
     return { pr, checkSummary, billing }
   }
 
   /**
    * Steve requests execution using his revocable requestor identity.
-   * Acquires shared durable cross-target locks, verifies all live preconditions,
-   * atomically consumes the single-use authorization in SQLite, repeats FULL live
-   * revalidation before every mutating/verification step, requires actual returned
-   * deployment/merge identifiers (never falling back to requested headSha), rolls back
-   * any completed mutations on mid-flight or smoke failure, and logs a Lab audit record.
+   * Requires a shared durable state store, acquires fenced cross-target locks with
+   * active lease renewal & expiry detection, verifies all live preconditions pinned to
+   * exact headSha/baseSha/integrationSha, atomically consumes the single-use authorization,
+   * repeats FULL live revalidation before every step, requires actual returned receipts,
+   * rolls back completed mutations only while still holding a valid lock (escalating cleanly
+   * without clobbering successor locks if the lease expired), and logs a Lab audit record.
    */
   async executeRelease(request) {
     this.assertEnabled()
@@ -624,20 +834,67 @@ export class ReleaseDispatcher {
     let rollbackResult = null
     let checks = []
     let finalStatus = 'failed'
+    let leaseRenewals = 0
+    let heartbeatError = null
+    let heartbeatTimer = null
+
+    const renewActiveLease = () => {
+      const renewed = this.stateStore.renewLocks({
+        lockToken: lock.lockToken,
+        resourceKeys: lock.resourceKeys,
+        authorizationId: auth.authorizationId,
+        nowIso: this.now(),
+        leaseMs: this.lockLeaseMs
+      })
+      lock.expiresAtMs = renewed.expiresAtMs
+      leaseRenewals += 1
+      return renewed
+    }
+
+    const assertLeaseAlive = () => {
+      if (heartbeatError) throw heartbeatError
+      this.stateStore.verifyLocks({
+        lockToken: lock.lockToken,
+        resourceKeys: lock.resourceKeys,
+        authorizationId: auth.authorizationId,
+        nowIso: this.now()
+      })
+    }
+
+    if (this.autoRenewLease) {
+      const intervalMs = this.leaseRenewIntervalMs ?? Math.max(50, Math.floor(this.lockLeaseMs / 3))
+      if (Number.isFinite(intervalMs) && intervalMs > 0) {
+        heartbeatTimer = setInterval(() => {
+          try {
+            renewActiveLease()
+          } catch (err) {
+            heartbeatError = err
+            clearInterval(heartbeatTimer)
+            heartbeatTimer = null
+          }
+        }, intervalMs)
+        if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref()
+      }
+    }
 
     try {
-      const pre = await this._verifyLivePreconditions(auth, request, requestor, {
+      const pre = await this._verifyLivePreconditions(auth, request, requestor, lock, {
         phase: 'preflight',
         priorSteps: stepResults
       })
       checks = pre.checkSummary
 
+      assertLeaseAlive()
       // Durable conditional consume inside SQLite IMMEDIATE transaction before any mutation.
       this.stateStore.consume(auth.authorizationId, requestor.actor, this.now())
 
       for (const step of auth.orderedPlan) {
+        // Renew lease if still active before starting the next step; fails closed on expiry.
+        if (heartbeatError) throw heartbeatError
+        renewActiveLease()
+
         if (step.action !== 'smoke_check') {
-          const stepPre = await this._verifyLivePreconditions(auth, request, requestor, {
+          const stepPre = await this._verifyLivePreconditions(auth, request, requestor, lock, {
             phase: step.action,
             priorSteps: stepResults
           })
@@ -648,7 +905,10 @@ export class ReleaseDispatcher {
           const scoped = await this.cloudflare.deployWorker({
             workerName: step.target,
             headSha: auth.headSha,
+            baseSha: auth.baseSha,
+            integrationSha: auth.integrationSha,
             artifactDigest: auth.artifactDigest,
+            fenceToken: lock.fenceToken,
             scope: 'worker_deploy_only'
           })
           check(
@@ -676,11 +936,15 @@ export class ReleaseDispatcher {
             versionId: workerReceipt.versionId,
             deployedSha: workerReceipt.deployedSha
           })
+          assertLeaseAlive()
         } else if (step.action === 'merge_pr') {
           const merged = await this.github.mergePullRequest({
             repo: auth.repo,
             prNumber: auth.prNumber,
             expectedHeadSha: auth.headSha,
+            expectedBaseSha: auth.baseSha,
+            expectedIntegrationSha: auth.integrationSha,
+            fenceToken: lock.fenceToken,
             scope: 'repo_pr_merge_only'
           })
           check(
@@ -697,6 +961,7 @@ export class ReleaseDispatcher {
             ok: true,
             mergeSha: mergeReceipt.mergeSha
           })
+          assertLeaseAlive()
         } else if (step.action === 'verify_pages') {
           const expectedPublishedSha = mergeReceipt?.mergeSha || workerReceipt?.deployedSha || null
           check(
@@ -707,7 +972,8 @@ export class ReleaseDispatcher {
           const verified = await this.github.verifyPages({
             repo: auth.repo,
             target: step.target,
-            expectedSha: expectedPublishedSha
+            expectedSha: expectedPublishedSha,
+            fenceToken: lock.fenceToken
           })
           check(
             verified && verified.ok === true && typeof verified.url === 'string' && verified.url.startsWith('https://'),
@@ -731,6 +997,7 @@ export class ReleaseDispatcher {
             url: verified.url,
             deployedSha: verified.deployedSha
           })
+          assertLeaseAlive()
         } else if (step.action === 'smoke_check') {
           const verifiedTargetSha = mergeReceipt?.mergeSha || workerReceipt?.deployedSha || null
           check(
@@ -742,7 +1009,8 @@ export class ReleaseDispatcher {
             target: step.target,
             deployedSha: verifiedTargetSha,
             workerVersionId: workerReceipt?.versionId || null,
-            mergeSha: mergeReceipt?.mergeSha || null
+            mergeSha: mergeReceipt?.mergeSha || null,
+            fenceToken: lock.fenceToken
           })
           stepResults.push({
             action: step.action,
@@ -751,10 +1019,13 @@ export class ReleaseDispatcher {
             deployedSha: verifiedTargetSha,
             detail: smokeResult?.detail || ''
           })
+          assertLeaseAlive()
           if (!smokeResult?.ok) {
+            renewActiveLease()
             rollbackResult = await this._executeRollback(auth, {
               reason: 'smoke_check_failed',
-              mutatedActions
+              mutatedActions,
+              fenceToken: lock.fenceToken
             })
             finalStatus = 'rolled_back'
             break
@@ -762,6 +1033,7 @@ export class ReleaseDispatcher {
         }
       }
 
+      assertLeaseAlive()
       if (finalStatus !== 'rolled_back') finalStatus = 'succeeded'
 
       const auditRecord = {
@@ -771,11 +1043,16 @@ export class ReleaseDispatcher {
         repo: auth.repo,
         prNumber: auth.prNumber,
         headSha: auth.headSha,
+        baseBranch: auth.baseBranch,
+        baseSha: auth.baseSha,
+        integrationSha: auth.integrationSha,
         deployedSha,
         workerVersionId: workerReceipt?.versionId || null,
         mergeSha: mergeReceipt?.mergeSha || null,
         targetEnv: auth.targetEnv,
         locks: lock.resourceKeys,
+        fenceToken: lock.fenceToken,
+        leaseRenewals,
         checks,
         steps: stepResults,
         smoke: smokeResult,
@@ -786,16 +1063,40 @@ export class ReleaseDispatcher {
       if (this.labAudit) await this.labAudit.record(auditRecord)
       return auditRecord
     } catch (err) {
+      let leaseLost = err.code === 'LOCK_LEASE_EXPIRED'
       if (mutatedActions.size > 0 && !rollbackResult) {
-        try {
-          rollbackResult = await this._executeRollback(auth, {
-            reason: err.code || 'MID_FLIGHT_ABORT',
-            mutatedActions
-          })
+        if (!leaseLost) {
+          try {
+            renewActiveLease()
+          } catch (leaseErr) {
+            if (leaseErr.code === 'LOCK_LEASE_EXPIRED') {
+              leaseLost = true
+              err.leaseExpired = true
+            }
+          }
+        }
+        if (leaseLost) {
+          rollbackResult = {
+            triggered: false,
+            skipped: true,
+            reason: 'LOCK_LEASE_EXPIRED',
+            requiresManualIntervention: true,
+            mutatedActions: [...mutatedActions],
+            actions: []
+          }
           err.rollback = rollbackResult
-        } catch (rbErr) {
-          rollbackResult = { triggered: true, reason: err.code || 'MID_FLIGHT_ABORT', error: rbErr.message, actions: [] }
-          err.rollback = rollbackResult
+        } else {
+          try {
+            rollbackResult = await this._executeRollback(auth, {
+              reason: err.code || 'MID_FLIGHT_ABORT',
+              mutatedActions,
+              fenceToken: lock.fenceToken
+            })
+            err.rollback = rollbackResult
+          } catch (rbErr) {
+            rollbackResult = { triggered: true, reason: err.code || 'MID_FLIGHT_ABORT', error: rbErr.message, actions: [] }
+            err.rollback = rollbackResult
+          }
         }
       }
       if (this.labAudit) {
@@ -806,16 +1107,22 @@ export class ReleaseDispatcher {
           repo: auth.repo,
           prNumber: auth.prNumber,
           headSha: auth.headSha,
+          baseBranch: auth.baseBranch,
+          baseSha: auth.baseSha,
+          integrationSha: auth.integrationSha,
           deployedSha,
           workerVersionId: workerReceipt?.versionId || null,
           mergeSha: mergeReceipt?.mergeSha || null,
           targetEnv: auth.targetEnv,
           locks: lock.resourceKeys,
+          fenceToken: lock.fenceToken,
+          leaseRenewals,
           checks,
           steps: stepResults,
           smoke: smokeResult,
           rollback: rollbackResult,
-          status: rollbackResult ? 'rejected_rolled_back' : 'rejected',
+          requiresManualIntervention: leaseLost && mutatedActions.size > 0,
+          status: leaseLost ? 'aborted_lease_expired' : (rollbackResult ? 'rejected_rolled_back' : 'rejected'),
           errorCode: err.code || 'ERROR',
           error: err.message,
           timestamp: this.now()
@@ -823,11 +1130,15 @@ export class ReleaseDispatcher {
       }
       throw err
     } finally {
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer)
+        heartbeatTimer = null
+      }
       this.stateStore.releaseLocks(lock.lockToken)
     }
   }
 
-  async _executeRollback(auth, { reason = 'smoke_check_failed', mutatedActions = null } = {}) {
+  async _executeRollback(auth, { reason = 'smoke_check_failed', mutatedActions = null, fenceToken = null } = {}) {
     const actions = []
     for (const rb of auth.rollbackPlan) {
       if (rb.action === 'rollback_worker') {
@@ -835,6 +1146,7 @@ export class ReleaseDispatcher {
         const res = await this.cloudflare.rollbackWorker({
           workerName: rb.target,
           versionId: rb.previousVersionOrSha,
+          fenceToken,
           scope: 'worker_deploy_only'
         })
         const receiptOk = Boolean(
@@ -853,6 +1165,7 @@ export class ReleaseDispatcher {
           repo: auth.repo,
           baseBranch: auth.baseBranch,
           revertToSha: rb.previousVersionOrSha,
+          fenceToken,
           scope: 'repo_pr_merge_only'
         })
         const receiptOk = Boolean(
