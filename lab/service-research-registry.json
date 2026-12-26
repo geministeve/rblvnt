@@ -1,8 +1,15 @@
 {
   "schemaVersion": 1,
+  "snapshotType": "public-static-baseline-snapshot",
+  "seedProvenance": "PR #36 (#241) initial 23-service baseline seed from Lab Notes #239, #240, #123, #217, #218, #237",
   "asOf": "2026-12-25",
   "defaultReverifyDays": 90,
-  "description": "Machine-readable registry of researched external services, APIs, feeds, and infrastructure candidates for RBLVNT. Complements the live implemented inventory in lab_capabilities / labRegistry; adopted services link to inventoryRef rather than duplicating runtime configuration.",
+  "description": "Public static baseline snapshot of researched external services, APIs, feeds, and infrastructure candidates for RBLVNT. Used for initial idempotent seeding only; live canonical state, private edits, Unused Leads dismissals, and audit history live privately in Cloudflare D1 (OBS) and never appear in public exports.",
+  "canonicalLiveRegistry": {
+    "storage": "Cloudflare D1 (OBS, private Lab)",
+    "privateMcpTools": ["lab_service_search", "lab_service_upsert", "lab_service_dismiss"],
+    "privateEditsInPublicSnapshot": false
+  },
   "implementedInventory": {
     "source": "rblvnt.agents/worker.js (labRegistry & labUses)",
     "privateMcpTool": "lab_capabilities",
