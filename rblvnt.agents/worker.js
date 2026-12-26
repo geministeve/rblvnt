@@ -1446,7 +1446,7 @@ async function labRoute(req,env,path){
     if(path==='/lab')return send(await labRun(env,user,b.op,b.args??{}))
     const id=b.id??null,jsonrpc='2.0'
     const rpc=result=>send({id,jsonrpc,result})
-    if(b.method==='initialize')return rpc({protocolVersion:['2025-11-25','2025-06-18','2025-03-26'].includes(b.params?.protocolVersion)?b.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'rblvnt-lab',version:'1.0.0'}})
+    if(b.method==='initialize')return rpc({protocolVersion:['2025-11-25','2025-06-18','2025-03-26'].includes(b.params?.protocolVersion)?b.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'rblvnt-lab',version:'1.2.0'}})
     if(b.method?.startsWith('notifications/'))return new Response(null,{status:202,headers})
     if(b.method==='ping')return rpc({})
     const available=user.role==='reader'?2:user.role==='commenter'?3:4

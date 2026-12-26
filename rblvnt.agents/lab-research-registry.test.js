@@ -57,7 +57,23 @@ function createHarness() {
   return { key, sqlite, env, api, mcp, injectFailOnce: fragment => { failOnceOnSql = fragment } }
 }
 
-test('MCP tools/list enforces role-scoped discovery for Open Research, Service Registry, and Unused Leads (#296, #298, #299)', async () => {
+test('private Lab MCP initialize reports aligned rblvnt-lab serverInfo version 1.2.0 across all roles', async () => {
+  const { key, api } = createHarness()
+  await api('me')
+  const reader = (await api('issue', { name: 'init-reader', role: 'reader' })).key
+  const commenter = (await api('issue', { name: 'init-commenter', role: 'commenter' })).key
+  const writer = (await api('issue', { name: 'init-writer', role: 'writer' })).key
+  const delegate = (await api('issue', { name: 'init-delegate', role: 'delegate' })).key
+
+  for (const token of [reader, commenter, writer, delegate, key]) {
+    const init = await api('initialize', { protocolVersion: '2025-06-18' }, token, '/lab/mcp')
+    assert.equal(init.code, 200)
+    assert.equal(init.result.protocolVersion, '2025-06-18')
+    assert.deepEqual(init.result.serverInfo, { name: 'rblvnt-lab', version: '1.2.0' })
+  }
+})
+
+test('MCP tools/list independently enforces exact role-scoped tool discovery and call boundaries for all five roles (#296, #298, #299)', async () => {
   const { key, api } = createHarness()
   await api('me')
   const reader = (await api('issue', { name: 'reg-reader', role: 'reader' })).key
@@ -65,27 +81,33 @@ test('MCP tools/list enforces role-scoped discovery for Open Research, Service R
   const writer = (await api('issue', { name: 'vesper-desk', role: 'writer' })).key
   const delegate = (await api('issue', { name: 'sirena-del', role: 'delegate' })).key
 
-  const init = await api('initialize', { protocolVersion: '2025-06-18' }, writer, '/lab/mcp')
-  assert.equal(init.result.serverInfo.version, '1.2.0')
+  const expected = {
+    reader: ['lab_capabilities', 'lab_search', 'lab_brief', 'lab_inbox', 'lab_team', 'lab_research_queue', 'lab_service_search'],
+    commenter: ['lab_capabilities', 'lab_search', 'lab_add', 'lab_brief', 'lab_inbox', 'lab_team', 'lab_send', 'lab_ack', 'lab_research_queue', 'lab_service_search'],
+    writer: ['lab_capabilities', 'lab_search', 'lab_add', 'lab_status', 'lab_brief', 'lab_inbox', 'lab_team', 'lab_send', 'lab_ack', 'lab_research_queue', 'lab_service_search', 'lab_service_upsert', 'lab_service_dismiss'],
+    delegate: ['lab_capabilities', 'lab_search', 'lab_add', 'lab_status', 'lab_brief', 'lab_inbox', 'lab_team', 'lab_send', 'lab_ack', 'lab_research_queue', 'lab_service_search', 'lab_service_upsert', 'lab_service_dismiss', 'lab_research_review'],
+    owner: ['lab_capabilities', 'lab_search', 'lab_add', 'lab_status', 'lab_brief', 'lab_inbox', 'lab_team', 'lab_send', 'lab_ack', 'lab_research_queue', 'lab_service_search', 'lab_service_upsert', 'lab_service_dismiss', 'lab_research_authorize', 'lab_research_review'],
+  }
 
-  const readerTools = (await api('tools/list', {}, reader, '/lab/mcp')).result.tools
-  const commenterTools = (await api('tools/list', {}, commenter, '/lab/mcp')).result.tools
-  const writerTools = (await api('tools/list', {}, writer, '/lab/mcp')).result.tools
-  const delegateTools = (await api('tools/list', {}, delegate, '/lab/mcp')).result.tools
-  const ownerTools = (await api('tools/list', {}, key, '/lab/mcp')).result.tools
+  for (const [role, token] of [['reader', reader], ['commenter', commenter], ['writer', writer], ['delegate', delegate], ['owner', key]]) {
+    const listed = (await api('tools/list', {}, token, '/lab/mcp')).result.tools.map(t => t.name)
+    assert.deepEqual(listed, expected[role], `exact MCP tool list mismatch for role=${role}`)
 
-  assert.equal(readerTools.length, 7)
-  assert.equal(commenterTools.length, 10)
-  assert.equal(writerTools.length, 13, 'writer discovers service upsert/dismiss but NOT lab_research_review')
-  assert.equal(delegateTools.length, 14, 'delegate discovers lab_research_review (requires ownerAuthId)')
-  assert.equal(ownerTools.length, 15, 'owner discovers lab_research_authorize and lab_research_review')
+    // All 5 roles can call read-only research & service registry tools via authenticated MCP
+    const qCall = await api('tools/call', { name: 'lab_research_queue', arguments: {} }, token, '/lab/mcp')
+    assert.equal(qCall.code, 200)
+    assert.ok(!qCall.result.isError, `lab_research_queue should succeed for ${role}`)
+    const sCall = await api('tools/call', { name: 'lab_service_search', arguments: {} }, token, '/lab/mcp')
+    assert.equal(sCall.code, 200)
+    assert.ok(!sCall.result.isError, `lab_service_search should succeed for ${role}`)
+  }
 
-  assert.ok(!writerTools.some(x => x.name === 'lab_research_review'))
-  assert.ok(!writerTools.some(x => x.name === 'lab_research_authorize'))
-  assert.ok(writerTools.some(x => x.name === 'lab_service_upsert'))
-  assert.ok(writerTools.some(x => x.name === 'lab_service_dismiss'))
-  assert.ok(delegateTools.some(x => x.name === 'lab_research_review'))
-  assert.ok(ownerTools.some(x => x.name === 'lab_research_authorize'))
+  // Undiscovered tools are rejected at the MCP dispatch boundary (-32601)
+  assert.equal((await api('tools/call', { name: 'lab_research_review', arguments: {} }, writer, '/lab/mcp')).error.code, -32601)
+  assert.equal((await api('tools/call', { name: 'lab_research_authorize', arguments: {} }, writer, '/lab/mcp')).error.code, -32601)
+  assert.equal((await api('tools/call', { name: 'lab_research_authorize', arguments: {} }, delegate, '/lab/mcp')).error.code, -32601)
+  assert.equal((await api('tools/call', { name: 'lab_service_upsert', arguments: {} }, reader, '/lab/mcp')).error.code, -32601)
+  assert.equal((await api('tools/call', { name: 'lab_service_dismiss', arguments: {} }, commenter, '/lab/mcp')).error.code, -32601)
 })
 
 test('Open Research authorization matrix, resolved-state gate, linked implementation validation, and direct-close denial (#296)', async () => {
