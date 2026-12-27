@@ -1,3 +1,4 @@
+# publisher:risk.yml
 name: Refresh Risk Monitor
 on:
   schedule:
@@ -23,19 +24,54 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Seed latest validated data baseline before calculation
+        run: |
+          git fetch origin data
+          git show origin/data:risk/public-series.json > risk/public-series.json
+          git show origin/data:risk/snapshot.json > risk/snapshot.json
+          echo "BASE_BLOB_1=$(git rev-parse origin/data:risk/public-series.json)" >> "$GITHUB_ENV"
+          echo "BASE_BLOB_2=$(git rev-parse origin/data:risk/snapshot.json)" >> "$GITHUB_ENV"
       - name: Calculate and test
         run: |
           node --test risk/engine.test.mjs
           python scripts/refresh-risk.test.py
           python scripts/refresh-risk.py
           node scripts/build-risk.mjs
-      - name: Publish successful data only
+      - name: Publish validated snapshot to data branch (collision-safe, non-force)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- risk/public-series.json risk/snapshot.json
-          git diff --cached --quiet && exit 0
-          git commit -m "Refresh website risk monitor readings"
-          git pull --rebase origin main
-          git push origin HEAD:main
+          gh auth setup-git
+          for attempt in 1 2 3; do
+            git fetch origin data
+            CUR_BLOB_1=$(git rev-parse origin/data:risk/public-series.json)
+            CUR_BLOB_2=$(git rev-parse origin/data:risk/snapshot.json)
+            if [ "$CUR_BLOB_1" != "$BASE_BLOB_1" ] || [ "$CUR_BLOB_2" != "$BASE_BLOB_2" ]; then
+              echo "Same-file drift detected on attempt $attempt; re-seeding from origin/data and recomputing"
+              git show origin/data:risk/public-series.json > risk/public-series.json
+              git show origin/data:risk/snapshot.json > risk/snapshot.json
+              BASE_BLOB_1="$CUR_BLOB_1"
+              BASE_BLOB_2="$CUR_BLOB_2"
+              python scripts/refresh-risk.py
+              node scripts/build-risk.mjs
+            fi
+            rm -rf /tmp/data-pub && git worktree prune
+            git worktree add --detach /tmp/data-pub origin/data
+            cp risk/public-series.json /tmp/data-pub/risk/public-series.json
+            cp risk/snapshot.json /tmp/data-pub/risk/snapshot.json
+            (
+              cd /tmp/data-pub
+              git add -- risk/public-series.json risk/snapshot.json
+              git diff --cached --quiet && exit 0
+              git commit -m "Refresh website risk monitor readings"
+              git push origin HEAD:refs/heads/data
+            ) && exit 0
+            echo "Push rejected on attempt $attempt; retrying bounded non-force publish"
+          done
+          echo "Bounded non-force publish failed after 3 attempts" >&2
+          exit 1

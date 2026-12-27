@@ -1,3 +1,4 @@
+# publisher:apocalypse.yml
 name: Refresh Apocalypse Index
 on:
   schedule:
@@ -15,24 +16,47 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: rblvnt.agents
           fetch-depth: 0
           persist-credentials: false
+      - name: Seed latest validated data baseline before calculation
+        run: |
+          git fetch origin data
+          git show origin/data:rblvnt.agents/apocalypse.json > rblvnt.agents/apocalypse.json
+          echo "BASE_BLOB_1=$(git rev-parse origin/data:rblvnt.agents/apocalypse.json)" >> "$GITHUB_ENV"
       - name: Refresh, validate and save evidence
         working-directory: rblvnt.agents
         run: |
           node refresh.mjs
-          git add -- apocalypse.json
-      - name: Publish only the snapshot
+      - name: Publish validated snapshot to data branch (collision-safe, non-force)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git diff --cached --quiet && exit 0
-          git commit -m "Record Apocalypse Index evidence and history" -- rblvnt.agents/apocalypse.json
           gh auth setup-git
-          git pull --rebase origin rblvnt.agents
-          git push origin HEAD:rblvnt.agents
+          for attempt in 1 2 3; do
+            git fetch origin data
+            CUR_BLOB_1=$(git rev-parse origin/data:rblvnt.agents/apocalypse.json)
+            if [ "$CUR_BLOB_1" != "$BASE_BLOB_1" ]; then
+              echo "Same-file drift detected on attempt $attempt; re-seeding from origin/data and recomputing"
+              git show origin/data:rblvnt.agents/apocalypse.json > rblvnt.agents/apocalypse.json
+              BASE_BLOB_1="$CUR_BLOB_1"
+              (cd rblvnt.agents && node refresh.mjs)
+            fi
+            rm -rf /tmp/data-pub && git worktree prune
+            git worktree add --detach /tmp/data-pub origin/data
+            cp rblvnt.agents/apocalypse.json /tmp/data-pub/rblvnt.agents/apocalypse.json
+            (
+              cd /tmp/data-pub
+              git add -- rblvnt.agents/apocalypse.json
+              git diff --cached --quiet && exit 0
+              git commit -m "Record Apocalypse Index evidence and history"
+              git push origin HEAD:refs/heads/data
+            ) && exit 0
+            echo "Push rejected on attempt $attempt; retrying bounded non-force publish"
+          done
+          echo "Bounded non-force publish failed after 3 attempts" >&2
+          exit 1
