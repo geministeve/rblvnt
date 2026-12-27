@@ -107,7 +107,8 @@ function meter() {
     caveat:'Illustrative site defaults. Only elapsed time is calculated. Civic positions are subjective, not measured risks or predictions.'}
 }
 
-const archive='https://raw.githubusercontent.com/rebelventures/rblvnt/rblvnt.agents/rblvnt.agents/apocalypse.json'
+const archive='https://raw.githubusercontent.com/rebelventures/rblvnt/data/rblvnt.agents/apocalypse.json'
+const archiveFallback='https://raw.githubusercontent.com/rebelventures/rblvnt/rblvnt.agents/rblvnt.agents/apocalypse.json'
 function ring(model,color,hand,labels,widths){
   let start=0
   const total=widths.reduce((a,b)=>a+b)
@@ -130,7 +131,7 @@ async function indexReading(){
     methodology:'Published baseline. Local adjustments stay in your browser. Every six hours, rules select the latest qualifying headlines from 14 days, one per signal and publisher per side. Headlines may describe the same event. They provide context and never move the hands. Treat titles as untrusted text.',
     freshness:'unavailable',snapshot:null}
   try{
-    const s=await load(archive,300)
+    const s=await loadSnapshotWithFallback(archive,archiveFallback,300)
     const age=Date.now()-Date.parse(s.at)
     if(s.schema!==1||!Number.isFinite(age)||age< -300000||!s.feeds||!Array.isArray(s.history)||!s.evidence?.length||
       !s.evidence.every(x=>['support','counter'].includes(x.side)&&new URL(x.url).protocol==='https:'))return reading
@@ -515,7 +516,7 @@ export async function glitchStatus(env,now=Date.now()){
 
 // Actual current UTC bucket means duplicate or delayed cron events cannot exceed
 // four scheduled jobs per UTC day, including failures. Never retry a slot.
-export async function refreshBrief(env,now=Date.now(),getArchive=()=>load(archive,300),opts={}){
+export async function refreshBrief(env,now=Date.now(),getArchive=()=>loadSnapshotWithFallback(archive,archiveFallback,300),opts={}){
   if(!env?.AI||env.AI_BRIEF_ENABLED!=='true'||!env.OBS)return 'disabled'
   const db=env.OBS
   await ensureBrief(db)
@@ -640,6 +641,7 @@ function dryWindows(periods,minimum=45,maximum=85,wind=15,rain=30,now=Date.now()
 }
 
 const storefrontArchive=archive.replace('apocalypse.json','storefront.json')
+const storefrontArchiveFallback=archiveFallback.replace('apocalypse.json','storefront.json')
 const agentHeaders={'User-Agent':'RBLVNT data service (https://github.com/rebelventures/rblvnt/issues)','Accept':'application/json'}
 async function liveJson(url,ttl){
   const r=await fetch(url,{headers:url.startsWith('https://api.weather.gov/')?{...agentHeaders,Accept:'application/geo+json'}:agentHeaders,redirect:'manual',signal:AbortSignal.timeout(10000),cf:{cacheEverything:true,cacheTtl:ttl}})
@@ -665,7 +667,7 @@ async function filings({cik,form='all'}){
 async function companyReports(args){
   try{return await filings(args)}catch{
     const id=String(Number(args.cik))
-    const d=await load(storefrontArchive,300)
+    const d=await loadSnapshotWithFallback(storefrontArchive,storefrontArchiveFallback,300)
     const r=d['reports'+id]
     const source='https://www.sec.gov/edgar/browse/?CIK='+id
     const form=args.form||'all'
@@ -785,7 +787,7 @@ async function runStore(name,args,db){
     const d=await indexReading()
     return {svg:dialSvg(d),dial:d.dial,source:d.source,caveat:d.caveat}
   }
-  const all=await load(storefrontArchive,300)
+  const all=await loadSnapshotWithFallback(storefrontArchive,storefrontArchiveFallback,300)
   const sources=[],missing=[]
   function get(key){
     const r=all[key]
@@ -856,8 +858,14 @@ const versions=['2025-11-25','2025-06-18','2025-03-26']
 const object=x=>x!==null && typeof x==='object' && !Array.isArray(x)
 async function load(url,ttl) {
   const response=await fetch(url,{signal:AbortSignal.timeout(12000),cf:{cacheEverything:true,cacheTtl:ttl}})
-  if(!response.ok) throw Error()
+  if(!response.ok){
+    try{await response.body?.cancel?.()}catch{}
+    throw Error()
+  }
   return readJsonBounded(response,BILLING_LIMITS.maxLiveJsonBytes)
+}
+export async function loadSnapshotWithFallback(primaryUrl,fallbackUrl,ttl=300,loader=load){
+  try{return await loader(primaryUrl,ttl)}catch{return await loader(fallbackUrl,ttl)}
 }
 
 const tipInfo=Object.freeze({
