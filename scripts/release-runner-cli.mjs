@@ -232,7 +232,7 @@ export function parseEnabledProviderConfig(env = process.env) {
 
 function assertProviderWiring(providers) {
   const checks = [
-    ['credentialBroker', ['withGitHubToken', 'withCloudflareToken', 'redact']],
+    ['credentialBroker', ['mintGitHubMergeToken', 'mintGitHubReadToken', 'acquireCloudflareDeployToken', 'redact']],
     ['github', ['getPullRequest', 'getBranchHead', 'getBranchProtection', 'getReviews', 'getChecks', 'mergePullRequest']],
     ['cloudflare', ['deployWorker', 'rollbackWorker']],
     ['billingGuard', ['verify']],

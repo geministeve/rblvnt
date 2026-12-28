@@ -759,31 +759,32 @@ test('#311/#490 enabled CLI fails closed BEFORE binding on missing, shared, inva
 test('#311/#490 enabled launcher authorizes, executes full release, enforces MR01 Rulesets/data-branch isolation, and rejects unauthorized attempts', async () => {
   await withTempDir(async dir => {
     const mock = await startLauncherMockProviders()
-    const dbPath = path.join(dir, 'enabled-launcher.sqlite')
-    const manifest = computeTrustedCodeManifest(SCRIPTS_DIR, CODE_ROOT)
-
-    const idStore = new ReleaseIdentityStore(dbPath)
-    const approver = idStore.provisionIdentity({ actor: 'rebelventures', role: 'approver', ttlDays: 30, nowIso: mock.state.nowIso })
-    const requestor = idStore.provisionIdentity({ actor: 'geministeve', role: 'requestor', ttlDays: 30, nowIso: mock.state.nowIso })
-    idStore.provisionIdentity({ actor: 'sergio-owner', role: 'owner', ttlDays: 30, nowIso: mock.state.nowIso })
-    idStore.close()
-
-    const logs = []
-    const env = buildEnabledEnv({
-      dbPath,
-      codeRoot: CODE_ROOT,
-      manifestSha256: manifest.manifestSha256,
-      mockBaseUrl: mock.baseUrl,
-    })
-
-    const handle = await startReleaseRunnerCli({
-      env,
-      argv: [],
-      stdout: { write: s => logs.push(s) },
-      now: () => mock.state.nowIso,
-    })
-
+    let handle = null
     try {
+      const dbPath = path.join(dir, 'enabled-launcher.sqlite')
+      const manifest = computeTrustedCodeManifest(SCRIPTS_DIR, CODE_ROOT)
+
+      const idStore = new ReleaseIdentityStore(dbPath)
+      const approver = idStore.provisionIdentity({ actor: 'rebelventures', role: 'approver', ttlDays: 30, nowIso: mock.state.nowIso })
+      const requestor = idStore.provisionIdentity({ actor: 'geministeve', role: 'requestor', ttlDays: 30, nowIso: mock.state.nowIso })
+      idStore.provisionIdentity({ actor: 'sergio-owner', role: 'owner', ttlDays: 30, nowIso: mock.state.nowIso })
+      idStore.close()
+
+      const logs = []
+      const env = buildEnabledEnv({
+        dbPath,
+        codeRoot: CODE_ROOT,
+        manifestSha256: manifest.manifestSha256,
+        mockBaseUrl: mock.baseUrl,
+      })
+
+      handle = await startReleaseRunnerCli({
+        env,
+        argv: [],
+        stdout: { write: s => logs.push(s) },
+        now: () => mock.state.nowIso,
+      })
+
       const base = `http://127.0.0.1:${handle.port}`
       const listenEvent = JSON.parse(logs[0])
       assert.equal(listenEvent.event, 'release_runner_listening')
@@ -897,7 +898,7 @@ test('#311/#490 enabled launcher authorizes, executes full release, enforces MR0
       assert.equal(replayExec.status, 409)
       assert.equal(replayExec.json.errorCode, 'AUTH_REPLAY')
     } finally {
-      await handle.shutdown()
+      if (handle) await handle.shutdown()
       await mock.close()
     }
   })
@@ -906,27 +907,28 @@ test('#311/#490 enabled launcher authorizes, executes full release, enforces MR0
 test('#311/#490 enabled launcher automatically rolls back Worker traffic and logs audit receipt on post-switch /healthz 500', async () => {
   await withTempDir(async dir => {
     const mock = await startLauncherMockProviders({ newWorkerHealthzStatus: 500 })
-    const dbPath = path.join(dir, 'enabled-rollback.sqlite')
-    const manifest = computeTrustedCodeManifest(SCRIPTS_DIR, CODE_ROOT)
-
-    const idStore = new ReleaseIdentityStore(dbPath)
-    const approver = idStore.provisionIdentity({ actor: 'rebelventures', role: 'approver', ttlDays: 30, nowIso: mock.state.nowIso })
-    const requestor = idStore.provisionIdentity({ actor: 'geministeve', role: 'requestor', ttlDays: 30, nowIso: mock.state.nowIso })
-    idStore.close()
-
-    const handle = await startReleaseRunnerCli({
-      env: buildEnabledEnv({
-        dbPath,
-        codeRoot: CODE_ROOT,
-        manifestSha256: manifest.manifestSha256,
-        mockBaseUrl: mock.baseUrl,
-      }),
-      argv: [],
-      stdout: { write() {} },
-      now: () => mock.state.nowIso,
-    })
-
+    let handle = null
     try {
+      const dbPath = path.join(dir, 'enabled-rollback.sqlite')
+      const manifest = computeTrustedCodeManifest(SCRIPTS_DIR, CODE_ROOT)
+
+      const idStore = new ReleaseIdentityStore(dbPath)
+      const approver = idStore.provisionIdentity({ actor: 'rebelventures', role: 'approver', ttlDays: 30, nowIso: mock.state.nowIso })
+      const requestor = idStore.provisionIdentity({ actor: 'geministeve', role: 'requestor', ttlDays: 30, nowIso: mock.state.nowIso })
+      idStore.close()
+
+      handle = await startReleaseRunnerCli({
+        env: buildEnabledEnv({
+          dbPath,
+          codeRoot: CODE_ROOT,
+          manifestSha256: manifest.manifestSha256,
+          mockBaseUrl: mock.baseUrl,
+        }),
+        argv: [],
+        stdout: { write() {} },
+        now: () => mock.state.nowIso,
+      })
+
       const base = `http://127.0.0.1:${handle.port}`
       const spec = buildBaseSpec()
       const auth = await signedPost(base, '/v1/authorizations', approver.credential, spec, mock.state.nowIso)
@@ -947,7 +949,7 @@ test('#311/#490 enabled launcher automatically rolls back Worker traffic and log
       assert.match(mock.state.labAuditPosts[0].args.note, /Rollback: ok/)
       assert.match(mock.state.labAuditPosts[0].args.note, new RegExp(`rollback_worker:ok:${PREV_WORKER_VERSION}`))
     } finally {
-      await handle.shutdown()
+      if (handle) await handle.shutdown()
       await mock.close()
     }
   })
@@ -956,34 +958,35 @@ test('#311/#490 enabled launcher automatically rolls back Worker traffic and log
 test('#311/#490 isolated OS child process from staged 7-file pinned root accepts signed authorization using private key file', async () => {
   await withTempDir(async dir => {
     const mock = await startLauncherMockProviders()
-    const stagedRoot = path.join(dir, 'trusted-runner-opt')
-    const stagedScripts = path.join(stagedRoot, 'scripts')
-    fs.mkdirSync(stagedScripts, { recursive: true })
-    for (const f of [...TRUSTED_RUNNER_FILES, 'release-runner-cli.mjs']) {
-      fs.copyFileSync(path.join(SCRIPTS_DIR, f), path.join(stagedScripts, f))
-    }
-    const manifest = computeTrustedCodeManifest(stagedScripts, stagedRoot)
-    const pemPath = path.join(dir, 'gh-app.pem')
-    fs.writeFileSync(pemPath, TEST_APP_PRIVATE_KEY_PEM, { mode: 0o600 })
-
-    const dbPath = path.join(dir, 'child-enabled.sqlite')
-    const idStore = new ReleaseIdentityStore(dbPath)
-    const approver = idStore.provisionIdentity({ actor: 'rebelventures', role: 'approver', ttlDays: 30, nowIso: mock.state.nowIso })
-    idStore.close()
-
-    const childEnv = buildEnabledEnv({
-      dbPath,
-      codeRoot: stagedRoot,
-      manifestSha256: manifest.manifestSha256,
-      mockBaseUrl: mock.baseUrl,
-      overrides: {
-        RELEASE_GITHUB_PRIVATE_KEY_PEM: '',
-        RELEASE_GITHUB_PRIVATE_KEY_FILE: pemPath,
-      },
-    })
-
-    const proc = await startCliProcess(path.join(stagedScripts, 'release-runner-cli.mjs'), childEnv)
+    let proc = null
     try {
+      const stagedRoot = path.join(dir, 'trusted-runner-opt')
+      const stagedScripts = path.join(stagedRoot, 'scripts')
+      fs.mkdirSync(stagedScripts, { recursive: true })
+      for (const f of [...TRUSTED_RUNNER_FILES, 'release-runner-cli.mjs']) {
+        fs.copyFileSync(path.join(SCRIPTS_DIR, f), path.join(stagedScripts, f))
+      }
+      const manifest = computeTrustedCodeManifest(stagedScripts, stagedRoot)
+      const pemPath = path.join(dir, 'gh-app.pem')
+      fs.writeFileSync(pemPath, TEST_APP_PRIVATE_KEY_PEM, { mode: 0o600 })
+
+      const dbPath = path.join(dir, 'child-enabled.sqlite')
+      const idStore = new ReleaseIdentityStore(dbPath)
+      const approver = idStore.provisionIdentity({ actor: 'rebelventures', role: 'approver', ttlDays: 30, nowIso: mock.state.nowIso })
+      idStore.close()
+
+      const childEnv = buildEnabledEnv({
+        dbPath,
+        codeRoot: stagedRoot,
+        manifestSha256: manifest.manifestSha256,
+        mockBaseUrl: mock.baseUrl,
+        overrides: {
+          RELEASE_GITHUB_PRIVATE_KEY_PEM: '',
+          RELEASE_GITHUB_PRIVATE_KEY_FILE: pemPath,
+        },
+      })
+
+      proc = await startCliProcess(path.join(stagedScripts, 'release-runner-cli.mjs'), childEnv)
       assert.equal(proc.info.event, 'release_runner_listening')
       assert.equal(proc.info.enabled, true)
       assert.equal(proc.info.durableState, true)
@@ -1000,8 +1003,10 @@ test('#311/#490 isolated OS child process from staged 7-file pinned root accepts
       assert.equal(authRes.status, 201)
       assert.equal(authRes.json.issuer, 'rebelventures')
     } finally {
-      const exitCode = await stopCli(proc.child)
-      assert.equal(exitCode, 0)
+      if (proc) {
+        const exitCode = await stopCli(proc.child)
+        assert.equal(exitCode, 0)
+      }
       await mock.close()
     }
   })
