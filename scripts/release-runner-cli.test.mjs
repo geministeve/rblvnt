@@ -432,6 +432,9 @@ async function startLauncherMockProviders(overrides = {}) {
 
     // --- Cloudflare Mock Routes ---
     if (m === 'GET' && p === '/cf/user/tokens/verify') {
+      return send(401, { success: false, errors: [{ code: 1000, message: 'Account-owned tokens must use /accounts/{id}/tokens/verify' }] })
+    }
+    if (m === 'GET' && p === `/cf/accounts/${PINNED_CF_ACCOUNT_ID}/tokens/verify`) {
       return send(200, {
         success: true,
         result: { id: PINNED_CF_TOKEN_ID, status: 'active', expires_on: cfTokenExpiryIso },
@@ -453,10 +456,10 @@ async function startLauncherMockProviders(overrides = {}) {
               effect: 'allow',
               resources: {
                 [`com.cloudflare.api.account.${PINNED_CF_ACCOUNT_ID}`]: {
-                  [`com.cloudflare.edge.account.${PINNED_CF_ACCOUNT_ID}.worker.rblvnt-agents`]: '*',
+                  'com.cloudflare.edge.worker.script.rblvnt-agents': '*',
                 },
               },
-              permission_groups: [{ id: 'perm-1', name: 'Workers Scripts Write' }],
+              permission_groups: [{ id: '11223344556677889900aabbccddeeff', name: 'Individual Workers Editor' }],
             },
           ],
         },
@@ -557,6 +560,8 @@ function buildEnabledEnv({ dbPath, codeRoot, manifestSha256, mockBaseUrl, overri
     RELEASE_GITHUB_API_BASE: `${mockBaseUrl}/gh`,
     RELEASE_CLOUDFLARE_ACCOUNT_ID: PINNED_CF_ACCOUNT_ID,
     RELEASE_CLOUDFLARE_TOKEN_ID: PINNED_CF_TOKEN_ID,
+    RELEASE_CLOUDFLARE_WORKER_EDITOR_PERMISSION_GROUP_ID: '11223344556677889900aabbccddeeff',
+    RELEASE_CLOUDFLARE_WORKER_RESOURCE_KEY: 'com.cloudflare.edge.worker.script.rblvnt-agents',
     RELEASE_CLOUDFLARE_API_TOKEN: TEST_CF_DEPLOY_TOKEN,
     RELEASE_CLOUDFLARE_POLICY_VERIFIER_TOKEN: TEST_CF_POLICY_VERIFIER_TOKEN,
     RELEASE_CLOUDFLARE_API_BASE: `${mockBaseUrl}/cf`,

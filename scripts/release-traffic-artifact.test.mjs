@@ -41,6 +41,9 @@ const PINNED_CF_ACCOUNT_ID = 'acct-test-439'
 const TEST_CF_DEPLOY_TOKEN = 'cf-test-deploy-token-439-0123456789ab'
 const TEST_CF_POLICY_VERIFIER_TOKEN = 'cf-test-ro-policy-verifier-439-9876543210'
 
+const FIXTURE_CF_WORKER_EDITOR_GROUP_ID = '11223344556677889900aabbccddeeff'
+const FIXTURE_CF_WORKER_RESOURCE_KEY = 'com.cloudflare.edge.worker.script.rblvnt-agents'
+
 const DEFAULT_CREDENTIAL_POLICY = Object.freeze({
   repo: 'rebelventures/rblvnt',
   workerName: 'rblvnt-agents',
@@ -49,7 +52,9 @@ const DEFAULT_CREDENTIAL_POLICY = Object.freeze({
   githubInstallationId: '12345678',
   cloudflareAccountId: PINNED_CF_ACCOUNT_ID,
   cloudflareTokenId: PINNED_CF_TOKEN_ID,
-  allowedCfPermissionGroups: ['Workers Scripts Write', 'Workers Scripts Read'],
+  cloudflareWorkerEditorPermissionGroupId: FIXTURE_CF_WORKER_EDITOR_GROUP_ID,
+  cloudflareWorkerResourceKey: FIXTURE_CF_WORKER_RESOURCE_KEY,
+  allowedCfPermissionGroups: ['Individual Workers Editor'],
 })
 
 const SAMPLE_WRANGLER_SAFE = `{
@@ -271,6 +276,9 @@ async function startTrafficMock(overrides = {}) {
 
     // --- Cloudflare Mock Routes ---
     if (m === 'GET' && p === '/cf/user/tokens/verify') {
+      return send(401, { success: false, errors: [{ code: 1000, message: 'Account-owned tokens must use /accounts/{id}/tokens/verify' }] })
+    }
+    if (m === 'GET' && p === `/cf/accounts/${PINNED_CF_ACCOUNT_ID}/tokens/verify`) {
       return send(200, {
         success: true,
         result: { id: PINNED_CF_TOKEN_ID, status: 'active', not_before: '2026-12-01T00:00:00Z', expires_on: '2027-02-15T00:00:00Z' },
@@ -290,10 +298,10 @@ async function startTrafficMock(overrides = {}) {
             effect: 'allow',
             resources: {
               [`com.cloudflare.api.account.${PINNED_CF_ACCOUNT_ID}`]: {
-                [`com.cloudflare.edge.account.${PINNED_CF_ACCOUNT_ID}.worker.rblvnt-agents`]: '*',
+                [FIXTURE_CF_WORKER_RESOURCE_KEY]: '*',
               },
             },
-            permission_groups: [{ id: '1', name: 'Workers Scripts Write' }],
+            permission_groups: [{ id: FIXTURE_CF_WORKER_EDITOR_GROUP_ID, name: 'Individual Workers Editor' }],
           }],
         },
       })
