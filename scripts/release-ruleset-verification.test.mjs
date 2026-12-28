@@ -46,6 +46,10 @@ const PREV_WORKER_VERSION = 'abdf7df5-2eba-417b-8e7c-e85ae948d91a'
 const NEW_WORKER_VERSION = 'cc33dd44-ee55-44ff-88aa-112233445566'
 const PINNED_CF_ACCOUNT_ID = 'acct-549-test-001'
 const PINNED_CF_TOKEN_ID = 'cf-tok-549-deploy-001'
+const PINNED_RUNNER_APP_ID = '6434820'
+const PINNED_RUNNER_INSTALLATION_ID = '198588985'
+const PINNED_READER_APP_ID = '6434857'
+const PINNED_READER_INSTALLATION_ID = '198590164'
 const TEST_GH_READ_TOKEN = 'gh-ro-549-test-token-0123456789abcdef'
 const TEST_CF_DEPLOY_TOKEN = 'cf-549-deploy-token-0123456789abcdef'
 const TEST_CF_POLICY_VERIFIER_TOKEN = 'cf-549-ro-policy-verifier-9876543210fedcba'
@@ -78,8 +82,13 @@ const SAMPLE_ARTIFACT_DIGEST = computeWorkerBundleDigest({
   modules: SAMPLE_MODULES_SAFE,
 })
 
-// Ephemeral RSA keypair generated at test runtime — zero static key material in repo.
+// Ephemeral distinct RSA keypairs generated at test runtime — zero static key material in repo.
 const { privateKey: TEST_APP_PRIVATE_KEY_PEM } = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+})
+const { privateKey: TEST_READER_PRIVATE_KEY_PEM } = generateKeyPairSync('rsa', {
   modulusLength: 2048,
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' },
@@ -268,12 +277,20 @@ async function startRedactedRulesetMockProviders(overrides = {}) {
     revertPrReviews: [],
     revertPrChecks: [],
     ghInstallation: {
-      id: 12345678,
-      app_id: 987654,
+      id: Number(PINNED_RUNNER_INSTALLATION_ID),
+      app_id: Number(PINNED_RUNNER_APP_ID),
       account: { login: 'rebelventures' },
       suspended_at: null,
       repository_selection: 'selected',
       permissions: { contents: 'write', pull_requests: 'write', checks: 'read', metadata: 'read' },
+    },
+    ghReaderInstallation: {
+      id: Number(PINNED_READER_INSTALLATION_ID),
+      app_id: Number(PINNED_READER_APP_ID),
+      account: { login: 'rebelventures' },
+      suspended_at: null,
+      repository_selection: 'selected',
+      permissions: { actions: 'read', checks: 'read', contents: 'read', metadata: 'read', pull_requests: 'read' },
     },
     branchHeads: {
       main: BASE_SHA,
@@ -352,17 +369,23 @@ async function startRedactedRulesetMockProviders(overrides = {}) {
 
     // --- GitHub Mock Routes ---
     if (m === 'GET' && p.match(/^\/gh\/app\/installations\/[^/]+$/)) {
+      const instId = p.split('/').pop()
+      if (instId === PINNED_READER_INSTALLATION_ID) return send(200, state.ghReaderInstallation)
       return send(200, state.ghInstallation)
     }
     if (m === 'POST' && p.startsWith('/gh/app/installations/') && p.endsWith('/access_tokens')) {
-      const tok = `inst_tok_${randomUUID().replace(/-/g, '')}`
+      const instId = p.split('/')[4]
+      const isReader = instId === PINNED_READER_INSTALLATION_ID
+      const tok = `${isReader ? 'ghs_rdr_' : 'ghs_mrg_'}${randomUUID().replace(/-/g, '')}`
       state.mintedTokens.push(tok)
       return send(201, {
         token: tok,
         expires_at: ghTokenExpiryIso,
         repository_selection: 'selected',
         repositories: [{ full_name: 'rebelventures/rblvnt' }],
-        permissions: { contents: 'write', pull_requests: 'write', checks: 'read', metadata: 'read' },
+        permissions: isReader
+          ? { actions: 'read', checks: 'read', contents: 'read', metadata: 'read', pull_requests: 'read' }
+          : { contents: 'write', pull_requests: 'write', checks: 'read', metadata: 'read' },
       })
     }
     if (m === 'DELETE' && p === '/gh/installation/token') {
@@ -631,7 +654,17 @@ async function startRedactedRulesetMockProviders(overrides = {}) {
   }
 }
 
+function writeKeyFiles(dir) {
+  fs.mkdirSync(dir, { recursive: true })
+  const runnerKeyFile = path.join(dir, 'runner-549.pem')
+  const readerKeyFile = path.join(dir, 'reader-549.pem')
+  if (!fs.existsSync(runnerKeyFile)) fs.writeFileSync(runnerKeyFile, TEST_APP_PRIVATE_KEY_PEM, { mode: 0o600 })
+  if (!fs.existsSync(readerKeyFile)) fs.writeFileSync(readerKeyFile, TEST_READER_PRIVATE_KEY_PEM, { mode: 0o600 })
+  return { runnerKeyFile, readerKeyFile }
+}
+
 function buildEnabledEnv({ dbPath, codeRoot, manifestSha256, mockBaseUrl, overrides = {} }) {
+  const { runnerKeyFile, readerKeyFile } = writeKeyFiles(path.dirname(dbPath))
   return {
     PATH: process.env.PATH || '',
     RELEASE_DISPATCHER_ENABLED: 'true',
@@ -642,10 +675,12 @@ function buildEnabledEnv({ dbPath, codeRoot, manifestSha256, mockBaseUrl, overri
     RELEASE_TRUSTED_COMMIT_SHA: PINNED_RUNNER_COMMIT,
     RELEASE_TRUSTED_MANIFEST_SHA256: manifestSha256,
     RELEASE_STATE_DB_PATH: dbPath,
-    RELEASE_GITHUB_APP_ID: '987654',
-    RELEASE_GITHUB_INSTALLATION_ID: '12345678',
-    RELEASE_GITHUB_PRIVATE_KEY_PEM: TEST_APP_PRIVATE_KEY_PEM,
-    RELEASE_GITHUB_READ_TOKEN: TEST_GH_READ_TOKEN,
+    RELEASE_GITHUB_APP_ID: PINNED_RUNNER_APP_ID,
+    RELEASE_GITHUB_INSTALLATION_ID: PINNED_RUNNER_INSTALLATION_ID,
+    RELEASE_GITHUB_PRIVATE_KEY_FILE: runnerKeyFile,
+    RELEASE_GITHUB_READER_APP_ID: PINNED_READER_APP_ID,
+    RELEASE_GITHUB_READER_INSTALLATION_ID: PINNED_READER_INSTALLATION_ID,
+    RELEASE_GITHUB_READER_PRIVATE_KEY_FILE: readerKeyFile,
     RELEASE_GITHUB_API_BASE: `${mockBaseUrl}/gh`,
     RELEASE_CLOUDFLARE_ACCOUNT_ID: PINNED_CF_ACCOUNT_ID,
     RELEASE_CLOUDFLARE_TOKEN_ID: PINNED_CF_TOKEN_ID,
@@ -1495,7 +1530,8 @@ test('#549 isolated 7-file OS child process activation under redacted rulesets +
   assert.match(sec5, /Contents: R\/W.*Pull Requests: R\/W.*Checks: R.*Metadata: R/)
   assert.match(sec5, /omit `Actions`/i, 'Section 5 must explicitly omit Actions from the merge GitHub App')
   assert.doesNotMatch(sec5, /GitHub App[^.\n]*Actions:\s*R/, 'Section 5 must not grant Actions: R on the merge GitHub App')
-  assert.match(doc, /RELEASE_GITHUB_READ_TOKEN_FILE.*Actions/i, 'Section 4A must retain Actions Read on the separate read token')
+  assert.match(doc, /RELEASE_GITHUB_READER_APP_ID.*Actions/i, 'Section 4A must retain Actions Read on the separate Reader App')
+  assert.match(doc, /RELEASE_GITHUB_READER_PRIVATE_KEY_FILE/, 'Section 4A must require protected Reader key file')
   assert.match(doc, /\/v1\/ruleset-verifications/, 'Setup doc must document independent zero-bypass ruleset verification')
 
   // 2. Spawn isolated OS Node 24 child process from staged 7-file pinned root and verify redacted ruleset release end-to-end
@@ -1511,6 +1547,8 @@ test('#549 isolated 7-file OS child process activation under redacted rulesets +
       const manifest = computeTrustedCodeManifest(stagedScripts, stagedRoot)
       const pemPath = path.join(dir, 'gh-app-549.pem')
       fs.writeFileSync(pemPath, TEST_APP_PRIVATE_KEY_PEM, { mode: 0o600 })
+      const readerPemPath = path.join(dir, 'gh-reader-549.pem')
+      fs.writeFileSync(readerPemPath, TEST_READER_PRIVATE_KEY_PEM, { mode: 0o600 })
 
       const dbPath = path.join(dir, 'child-549.sqlite')
       const idStore = new ReleaseIdentityStore(dbPath)
@@ -1526,8 +1564,8 @@ test('#549 isolated 7-file OS child process activation under redacted rulesets +
           manifestSha256: manifest.manifestSha256,
           mockBaseUrl: mock.baseUrl,
           overrides: {
-            RELEASE_GITHUB_PRIVATE_KEY_PEM: '',
             RELEASE_GITHUB_PRIVATE_KEY_FILE: pemPath,
+            RELEASE_GITHUB_READER_PRIVATE_KEY_FILE: readerPemPath,
           },
         })
       )
