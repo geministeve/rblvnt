@@ -5,12 +5,23 @@ export const RELEASE_DISPATCHER_DEFAULT_ENABLED = false
 export const ALLOWED_STEP_ACTIONS = Object.freeze(['deploy_worker', 'merge_pr', 'verify_pages', 'smoke_check'])
 export const ALLOWED_ROLLBACK_ACTIONS = Object.freeze(['rollback_worker', 'revert_pr'])
 export const ALLOWED_TARGETS = Object.freeze(['rblvnt-agents', 'rblvnt-pages', 'rblvnt-full'])
+export const ALLOWED_BYPASS_VERIFICATION_PHASES = Object.freeze([
+  'preflight',
+  'deploy_worker',
+  'merge_pr',
+  'verify_pages',
+  'revert_pr'
+])
+export const MAX_BYPASS_EVIDENCE_TTL_MS = 5 * 60 * 1000
+export const MAX_BYPASS_EVIDENCE_CLOCK_SKEW_MS = 60 * 1000
 export const FORBIDDEN_SCOPES = Object.freeze([
   'billing', 'dns', 'repo_admin', 'workflow_write', 'ruleset_write', 'force_push', 'direct_branch_push', 'arbitrary_shell'
 ])
 
 const SHA40_RE = /^[0-9a-f]{40}$/
+const SHA64_RE = /^[0-9a-f]{64}$/
 const RECEIPT_ID_RE = /^[A-Za-z0-9._:-]{4,128}$/
+const EVIDENCE_NONCE_RE = /^[A-Za-z0-9._:-]{12,128}$/
 const DEFAULT_LOCK_LEASE_MS = 15 * 60 * 1000
 const REQUIRED_STATE_STORE_METHODS = Object.freeze([
   'save', 'get', 'consume', 'revoke', 'acquireLocks', 'verifyLocks', 'renewLocks', 'releaseLocks'
@@ -26,6 +37,64 @@ function check(ok, message, code = 'POLICY_VIOLATION') {
 
 export function sha256Hex(value) {
   return createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex')
+}
+
+function canonicalizeJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(item => canonicalizeJson(item)).join(',')}]`
+  const keys = Object.keys(value).sort()
+  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalizeJson(value[k])}`).join(',')}}`
+}
+
+/**
+ * Validates and canonicalizes a non-empty list of active GitHub Ruleset version
+ * records ({ id, enforcement: 'active', updatedAt, rulesDigest }) and rejects
+ * any per-ruleset non-empty bypass_actors or non-zero bypassCount fail-closed.
+ */
+export function normalizeRulesetVersions(rulesetVersions) {
+  check(
+    Array.isArray(rulesetVersions) && rulesetVersions.length > 0 && rulesetVersions.length <= 20,
+    'rulesetVersions must be a non-empty array of active ruleset version records',
+    'BYPASS_VERIFICATION_INVALID'
+  )
+  const seenIds = new Set()
+  const normalized = rulesetVersions.map((entry, idx) => {
+    check(entry && typeof entry === 'object' && !Array.isArray(entry), `rulesetVersions[${idx}] must be an object`, 'BYPASS_VERIFICATION_INVALID')
+    const id = entry.id != null ? String(entry.id).trim() : ''
+    check(id.length > 0 && id.length <= 64, `rulesetVersions[${idx}] requires valid id`, 'BYPASS_VERIFICATION_INVALID')
+    check(!seenIds.has(id), `Duplicate ruleset id in rulesetVersions: ${id}`, 'BYPASS_VERIFICATION_INVALID')
+    seenIds.add(id)
+    const enforcement = typeof entry.enforcement === 'string' ? entry.enforcement.trim() : ''
+    check(enforcement === 'active', `rulesetVersions[${idx}] must have active enforcement`, 'UNPROTECTED_BRANCH')
+    const rawUpdated = typeof entry.updatedAt === 'string'
+      ? entry.updatedAt.trim()
+      : typeof entry.updated_at === 'string'
+        ? entry.updated_at.trim()
+        : ''
+    const updatedAtMs = rawUpdated ? Date.parse(rawUpdated) : NaN
+    check(Number.isFinite(updatedAtMs), `rulesetVersions[${idx}] requires valid ISO updatedAt timestamp`, 'BYPASS_VERIFICATION_INVALID')
+    const rulesDigest = typeof entry.rulesDigest === 'string' ? entry.rulesDigest.trim().toLowerCase() : ''
+    check(SHA64_RE.test(rulesDigest), `rulesetVersions[${idx}] requires 64-char hex rulesDigest`, 'BYPASS_VERIFICATION_INVALID')
+    if (entry.bypassCount !== undefined) {
+      check(entry.bypassCount === 0, `rulesetVersions[${idx}] reported non-zero bypassCount`, 'BYPASS_DETECTED')
+    }
+    if (entry.bypassActors !== undefined) {
+      check(Array.isArray(entry.bypassActors) && entry.bypassActors.length === 0, `rulesetVersions[${idx}] reported non-empty bypassActors`, 'BYPASS_DETECTED')
+    }
+    if (entry.bypass_actors !== undefined) {
+      check(Array.isArray(entry.bypass_actors) && entry.bypass_actors.length === 0, `rulesetVersions[${idx}] reported non-empty bypass_actors`, 'BYPASS_DETECTED')
+    }
+    return {
+      id,
+      enforcement,
+      updatedAt: new Date(updatedAtMs).toISOString(),
+      rulesDigest
+    }
+  })
+  normalized.sort((a, b) => a.id.localeCompare(b.id) || a.rulesDigest.localeCompare(b.rulesDigest))
+  const digest = sha256Hex(canonicalizeJson(normalized))
+  const latestUpdatedAtMs = Math.max(...normalized.map(v => Date.parse(v.updatedAt)))
+  return { versions: normalized, digest, latestUpdatedAtMs }
 }
 
 function safeDigestEqual(a, b) {
@@ -214,6 +283,34 @@ export class SqliteReleaseStateStore {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS ruleset_bypass_verifications (
+        verification_id TEXT PRIMARY KEY,
+        evidence_nonce TEXT NOT NULL UNIQUE,
+        verifier TEXT NOT NULL,
+        verifier_digest TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        pr_number INTEGER NOT NULL,
+        head_sha TEXT NOT NULL,
+        base_sha TEXT NOT NULL,
+        integration_sha TEXT NOT NULL,
+        attempt_id TEXT NOT NULL,
+        phase TEXT NOT NULL,
+        ruleset_versions_json TEXT NOT NULL,
+        ruleset_versions_digest TEXT NOT NULL,
+        enforced INTEGER NOT NULL,
+        bypass_count INTEGER NOT NULL,
+        bypass_actors_json TEXT NOT NULL,
+        checked_at TEXT NOT NULL,
+        checked_at_ms INTEGER NOT NULL,
+        expires_at TEXT NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        recorded_at TEXT NOT NULL,
+        consumed_at TEXT,
+        consumed_by TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_ruleset_bypass_lookup
+        ON ruleset_bypass_verifications (repo, branch, attempt_id, phase, consumed_at);
     `)
   }
 
@@ -572,6 +669,278 @@ export class SqliteReleaseStateStore {
     }))
   }
 
+  /**
+   * Durably records one single-use, short-lived, phase-bound independent zero-bypass
+   * GitHub Ruleset verification submitted by an authorized reviewer outside the runner.
+   * Rejects non-empty bypass lists, non-active rulesets, excessive TTL / snapshot fallback,
+   * future-dated checks, or replayed evidenceNonce fail-closed.
+   */
+  recordRulesetVerification(evidence, nowIso = new Date().toISOString()) {
+    check(evidence && typeof evidence === 'object' && !Array.isArray(evidence), 'Ruleset verification evidence object required', 'BYPASS_VERIFICATION_INVALID')
+    const nowMs = Date.parse(nowIso)
+    check(Number.isFinite(nowMs), 'Invalid verification timestamp', 'INVALID_TIME')
+    check(evidence.repo === 'rebelventures/rblvnt', 'Repository outside allowlist (rebelventures/rblvnt only)', 'INVALID_REPO')
+    check(['main', 'rblvnt.agents'].includes(evidence.branch), 'Branch must be main or rblvnt.agents', 'INVALID_BASE')
+    check(Number.isInteger(evidence.prNumber) && evidence.prNumber > 0, 'Valid PR number required for ruleset verification', 'INVALID_PR')
+    check(SHA40_RE.test(evidence.headSha || ''), 'Full 40-character headSha required for ruleset verification', 'INVALID_SHA')
+    check(SHA40_RE.test(evidence.baseSha || ''), 'Full 40-character baseSha required for ruleset verification', 'INVALID_BASE_SHA')
+    check(SHA40_RE.test(evidence.integrationSha || ''), 'Full 40-character integrationSha required for ruleset verification', 'INVALID_INTEGRATION_SHA')
+    check(typeof evidence.attemptId === 'string' && RECEIPT_ID_RE.test(evidence.attemptId.trim()), 'Valid attemptId required for ruleset verification', 'BYPASS_VERIFICATION_INVALID')
+    check(ALLOWED_BYPASS_VERIFICATION_PHASES.includes(evidence.phase), `Disallowed verification phase: ${String(evidence.phase)}`, 'BYPASS_VERIFICATION_INVALID')
+    check(typeof evidence.evidenceNonce === 'string' && EVIDENCE_NONCE_RE.test(evidence.evidenceNonce.trim()), 'Valid unique evidenceNonce (12-128 chars) required', 'BYPASS_VERIFICATION_INVALID')
+    check(typeof evidence.verifier === 'string' && evidence.verifier.trim().length > 0, 'Verifier identity required', 'AUTH_FAILED')
+    check(typeof evidence.verifierDigest === 'string' && SHA64_RE.test(evidence.verifierDigest), 'Valid verifierDigest required', 'AUTH_FAILED')
+
+    check(evidence.enforced === true, 'Ruleset verification must attest enforced === true', 'UNPROTECTED_BRANCH')
+    check(evidence.bypassCount === 0, 'Ruleset verification must attest bypassCount === 0 (non-empty bypass rejected)', 'BYPASS_DETECTED')
+    check(
+      Array.isArray(evidence.bypassActors) && evidence.bypassActors.length === 0,
+      'Ruleset verification must attest empty bypassActors [] (non-empty bypass rejected)',
+      'BYPASS_DETECTED'
+    )
+
+    const { versions, digest, latestUpdatedAtMs } = normalizeRulesetVersions(evidence.rulesetVersions)
+
+    const checkedAtMs = Date.parse(evidence.checkedAt || '')
+    const expiresAtMs = Date.parse(evidence.expiresAt || '')
+    check(Number.isFinite(checkedAtMs), 'Valid ISO checkedAt timestamp required', 'BYPASS_VERIFICATION_INVALID')
+    check(Number.isFinite(expiresAtMs), 'Valid ISO expiresAt timestamp required', 'BYPASS_VERIFICATION_INVALID')
+    check(
+      checkedAtMs <= nowMs + MAX_BYPASS_EVIDENCE_CLOCK_SKEW_MS,
+      'Ruleset verification checkedAt cannot be in the future',
+      'BYPASS_VERIFICATION_INVALID'
+    )
+    check(
+      checkedAtMs + MAX_BYPASS_EVIDENCE_CLOCK_SKEW_MS >= latestUpdatedAtMs,
+      'Ruleset verification checkedAt predates ruleset updatedAt version timestamp',
+      'BYPASS_VERIFICATION_CHANGED'
+    )
+    check(expiresAtMs > checkedAtMs, 'Ruleset verification expiresAt must be after checkedAt', 'BYPASS_VERIFICATION_INVALID')
+    check(
+      expiresAtMs - checkedAtMs <= MAX_BYPASS_EVIDENCE_TTL_MS,
+      `Ruleset verification TTL exceeds maximum ${MAX_BYPASS_EVIDENCE_TTL_MS / 1000}s (snapshot fallback prohibited)`,
+      'BYPASS_VERIFICATION_STALE'
+    )
+    check(expiresAtMs > nowMs, 'Ruleset verification evidence has already expired', 'BYPASS_VERIFICATION_STALE')
+    check(
+      nowMs - checkedAtMs <= MAX_BYPASS_EVIDENCE_TTL_MS,
+      'Ruleset verification evidence is stale (checkedAt outside freshness window)',
+      'BYPASS_VERIFICATION_STALE'
+    )
+
+    const verificationId = 'rbv_' + randomBytes(12).toString('hex')
+    const attemptId = evidence.attemptId.trim()
+    const evidenceNonce = evidence.evidenceNonce.trim()
+    const checkedAtIso = new Date(checkedAtMs).toISOString()
+    const expiresAtIso = new Date(expiresAtMs).toISOString()
+
+    return this._tx(() => {
+      const existingNonce = this.db
+        .prepare('SELECT verification_id FROM ruleset_bypass_verifications WHERE evidence_nonce = ?')
+        .get(evidenceNonce)
+      check(!existingNonce, 'Duplicate ruleset verification evidenceNonce (replay rejected)', 'BYPASS_VERIFICATION_REPLAYED')
+
+      this.db.prepare(`
+        INSERT INTO ruleset_bypass_verifications (
+          verification_id, evidence_nonce, verifier, verifier_digest,
+          repo, branch, pr_number, head_sha, base_sha, integration_sha,
+          attempt_id, phase, ruleset_versions_json, ruleset_versions_digest,
+          enforced, bypass_count, bypass_actors_json,
+          checked_at, checked_at_ms, expires_at, expires_at_ms, recorded_at,
+          consumed_at, consumed_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+      `).run(
+        verificationId,
+        evidenceNonce,
+        evidence.verifier.trim(),
+        evidence.verifierDigest,
+        evidence.repo,
+        evidence.branch,
+        evidence.prNumber,
+        evidence.headSha,
+        evidence.baseSha,
+        evidence.integrationSha,
+        attemptId,
+        evidence.phase,
+        JSON.stringify(versions),
+        digest,
+        1,
+        0,
+        '[]',
+        checkedAtIso,
+        checkedAtMs,
+        expiresAtIso,
+        expiresAtMs,
+        nowIso
+      )
+
+      return {
+        verificationId,
+        evidenceNonce,
+        verifier: evidence.verifier.trim(),
+        repo: evidence.repo,
+        branch: evidence.branch,
+        prNumber: evidence.prNumber,
+        headSha: evidence.headSha,
+        baseSha: evidence.baseSha,
+        integrationSha: evidence.integrationSha,
+        attemptId,
+        phase: evidence.phase,
+        rulesetVersions: versions,
+        rulesetVersionsDigest: digest,
+        enforced: true,
+        bypassCount: 0,
+        checkedAt: checkedAtIso,
+        expiresAt: expiresAtIso,
+        recordedAt: nowIso,
+        consumedAt: null
+      }
+    })
+  }
+
+  /**
+   * Atomically validates and consumes ONE unused independent zero-bypass ruleset
+   * verification record inside a SQLite IMMEDIATE transaction. Rejects absent,
+   * replayed, stale, changed-ruleset, mismatched-binding, non-empty, or revoked-verifier
+   * evidence fail-closed.
+   */
+  consumeRulesetVerification({
+    repo,
+    branch,
+    prNumber,
+    headSha,
+    baseSha,
+    integrationSha,
+    attemptId,
+    phase,
+    liveRulesetVersions,
+    nowIso = new Date().toISOString(),
+    consumedBy = 'runner',
+    assertVerifierActive = null
+  }) {
+    const nowMs = Date.parse(nowIso)
+    check(Number.isFinite(nowMs), 'Invalid verification consumption timestamp', 'INVALID_TIME')
+    check(typeof attemptId === 'string' && RECEIPT_ID_RE.test(attemptId.trim()), 'Valid attemptId required to verify ruleset evidence', 'BYPASS_VERIFICATION_MISSING')
+    check(ALLOWED_BYPASS_VERIFICATION_PHASES.includes(phase), `Invalid verification phase: ${String(phase)}`, 'BYPASS_VERIFICATION_INVALID')
+
+    const liveNorm = normalizeRulesetVersions(liveRulesetVersions)
+    const cleanAttemptId = attemptId.trim()
+
+    return this._tx(() => {
+      const rows = this.db
+        .prepare(`
+          SELECT * FROM ruleset_bypass_verifications
+          WHERE repo = ? AND branch = ? AND attempt_id = ? AND phase = ?
+          ORDER BY recorded_at DESC, rowid DESC
+        `)
+        .all(repo, branch, cleanAttemptId, phase)
+
+      check(
+        rows.length > 0,
+        `Independent zero-bypass ruleset verification missing for ${repo}:${branch} attempt=${cleanAttemptId} phase=${phase}`,
+        'BYPASS_VERIFICATION_MISSING'
+      )
+
+      const unconsumed = rows.filter(r => !r.consumed_at)
+      check(
+        unconsumed.length > 0,
+        `Independent zero-bypass ruleset verification already consumed for ${repo}:${branch} attempt=${cleanAttemptId} phase=${phase} (replay rejected)`,
+        'BYPASS_VERIFICATION_REPLAYED'
+      )
+
+      const row = unconsumed[0]
+
+      check(
+        Number(row.pr_number) === prNumber &&
+        row.head_sha === headSha &&
+        row.base_sha === baseSha &&
+        row.integration_sha === integrationSha,
+        `Ruleset verification PR/SHA binding mismatch for phase ${phase} (expected PR#${prNumber} ${headSha}/${baseSha}/${integrationSha})`,
+        'BYPASS_VERIFICATION_MISMATCH'
+      )
+
+      check(Number(row.enforced) === 1, `Ruleset verification did not attest active enforcement before ${phase}`, 'UNPROTECTED_BRANCH')
+      check(
+        Number(row.bypass_count) === 0 && row.bypass_actors_json === '[]',
+        `Ruleset verification attested non-empty bypass actors before ${phase}`,
+        'BYPASS_DETECTED'
+      )
+
+      const checkedAtMs = Number(row.checked_at_ms)
+      const expiresAtMs = Number(row.expires_at_ms)
+      check(
+        checkedAtMs <= nowMs + MAX_BYPASS_EVIDENCE_CLOCK_SKEW_MS,
+        `Ruleset verification checkedAt is in the future before ${phase}`,
+        'BYPASS_VERIFICATION_INVALID'
+      )
+      check(
+        expiresAtMs > nowMs &&
+        nowMs - checkedAtMs <= MAX_BYPASS_EVIDENCE_TTL_MS &&
+        expiresAtMs - checkedAtMs <= MAX_BYPASS_EVIDENCE_TTL_MS,
+        `Ruleset verification evidence is stale or expired before ${phase}`,
+        'BYPASS_VERIFICATION_STALE'
+      )
+
+      check(
+        safeDigestEqual(row.ruleset_versions_digest, liveNorm.digest) &&
+        checkedAtMs + MAX_BYPASS_EVIDENCE_CLOCK_SKEW_MS >= liveNorm.latestUpdatedAtMs,
+        `Live GitHub Ruleset version changed since independent verification before ${phase} (expected ${row.ruleset_versions_digest.slice(0, 12)}, live ${liveNorm.digest.slice(0, 12)})`,
+        'BYPASS_VERIFICATION_CHANGED'
+      )
+
+      const attestedVersions = JSON.parse(row.ruleset_versions_json)
+      check(
+        Array.isArray(attestedVersions) &&
+        attestedVersions.length === liveNorm.versions.length &&
+        attestedVersions.every((av, i) =>
+          av.id === liveNorm.versions[i].id &&
+          av.enforcement === liveNorm.versions[i].enforcement &&
+          av.updatedAt === liveNorm.versions[i].updatedAt &&
+          av.rulesDigest === liveNorm.versions[i].rulesDigest
+        ),
+        `Live GitHub Ruleset version list drifted from attested versions before ${phase}`,
+        'BYPASS_VERIFICATION_CHANGED'
+      )
+
+      if (typeof assertVerifierActive === 'function') {
+        assertVerifierActive({
+          verifier: row.verifier,
+          verifierDigest: row.verifier_digest,
+          verificationId: row.verification_id
+        })
+      }
+
+      const upd = this.db.prepare(`
+        UPDATE ruleset_bypass_verifications
+        SET consumed_at = ?, consumed_by = ?
+        WHERE verification_id = ? AND consumed_at IS NULL
+      `).run(nowIso, String(consumedBy), row.verification_id)
+      check(
+        Number(upd.changes) === 1,
+        `Ruleset verification ${row.verification_id} was already consumed (replay rejected)`,
+        'BYPASS_VERIFICATION_REPLAYED'
+      )
+
+      return {
+        verificationId: row.verification_id,
+        evidenceNonce: row.evidence_nonce,
+        verifier: row.verifier,
+        repo: row.repo,
+        branch: row.branch,
+        prNumber: Number(row.pr_number),
+        headSha: row.head_sha,
+        baseSha: row.base_sha,
+        integrationSha: row.integration_sha,
+        attemptId: row.attempt_id,
+        phase: row.phase,
+        rulesetVersionsDigest: row.ruleset_versions_digest,
+        checkedAt: row.checked_at,
+        expiresAt: row.expires_at,
+        consumedAt: nowIso
+      }
+    })
+  }
+
   close() {
     if (!this._closed) {
       this._closed = true
@@ -745,13 +1114,164 @@ export class ReleaseDispatcher {
   }
 
   /**
+   * Independent authorized reviewer (approver role, outside runner) records
+   * live zero-bypass GitHub Ruleset verification evidence bound to exact
+   * repo, branch, ruleset versions, PR/head/base/integration SHAs, attemptId,
+   * and phase without expanding runner GitHub permissions.
+   */
+  async recordRulesetVerification({
+    approverCredential,
+    repo,
+    branch,
+    prNumber,
+    headSha,
+    baseSha,
+    integrationSha,
+    attemptId,
+    phase,
+    rulesetVersions,
+    enforced,
+    bypassCount,
+    bypassActors,
+    checkedAt,
+    expiresAt,
+    evidenceNonce
+  }) {
+    this.assertEnabled()
+    const verifier = this.authenticateActor(approverCredential, 'approver')
+    if (this.github && typeof this.github.getPullRequest === 'function' && repo === 'rebelventures/rblvnt' && Number.isInteger(prNumber) && prNumber > 0) {
+      const pr = await this.github.getPullRequest({ repo, prNumber })
+      if (pr && pr.author) {
+        check(
+          pr.author !== verifier.actor,
+          'Self-verification prohibited: PR author cannot attest zero-bypass ruleset verification for own PR',
+          'SELF_APPROVAL'
+        )
+      }
+    }
+    check(
+      typeof this.stateStore?.recordRulesetVerification === 'function',
+      'Durable state store does not support ruleset verification persistence',
+      'DURABLE_STATE_REQUIRED'
+    )
+    return this.stateStore.recordRulesetVerification({
+      verifier: verifier.actor,
+      verifierDigest: verifier.digest,
+      repo,
+      branch,
+      prNumber,
+      headSha,
+      baseSha,
+      integrationSha,
+      attemptId,
+      phase,
+      rulesetVersions,
+      enforced,
+      bypassCount,
+      bypassActors,
+      checkedAt,
+      expiresAt,
+      evidenceNonce
+    }, this.now())
+  }
+
+  /**
+   * Enforces #129 zero-bypass protection fail-closed:
+   * - Direct visible empty bypass_actors -> passes directly.
+   * - Direct visible non-empty or invalid bypass_actors -> unconditionally rejected (BYPASS_DETECTED).
+   * - Redacted bypass_actors (GitHub non-admin reader restriction per #549) -> requires
+   *   and atomically consumes one fresh, unexpired, single-use independent approver
+   *   verification bound to exact repo, branch, live ruleset versions, PR/head/base/integration,
+   *   attemptId, and phase.
+   */
+  verifyBranchProtectionZeroBypass({
+    protection,
+    repo,
+    branch,
+    prNumber,
+    headSha,
+    baseSha,
+    integrationSha,
+    attemptId,
+    phase,
+    prAuthor = null,
+    requestor = null
+  }) {
+    check(protection && protection.enforced === true, `Branch protection (#129) must be enforced before ${phase}`, 'UNPROTECTED_BRANCH')
+
+    const visibility = protection.bypassActorsVisibility
+    if (visibility === 'visible_nonempty' || (protection.visibleBypassCount ?? 0) > 0 || visibility === 'invalid') {
+      check(false, `Branch protection bypasses are prohibited (#129) before ${phase}`, 'BYPASS_DETECTED')
+    }
+
+    if (visibility === 'visible' || visibility === undefined) {
+      check((protection.bypassCount ?? 1) === 0, `Branch protection bypasses are prohibited (#129) before ${phase}`, 'BYPASS_DETECTED')
+      return { mode: 'direct_visible', verified: true, phase, branch }
+    }
+
+    if (visibility === 'redacted') {
+      check(
+        protection.rulesetVersionsComplete === true && Array.isArray(protection.rulesetVersions) && protection.rulesetVersions.length > 0,
+        `Cannot verify redacted bypass_actors before ${phase}: live GitHub Ruleset version metadata (id/updatedAt/rulesDigest) is incomplete`,
+        'RULESET_VERSION_UNVERIFIED'
+      )
+      check(
+        typeof this.stateStore?.consumeRulesetVerification === 'function',
+        `Independent zero-bypass ruleset verification required before ${phase}`,
+        'BYPASS_VERIFICATION_MISSING'
+      )
+      const consumed = this.stateStore.consumeRulesetVerification({
+        repo,
+        branch,
+        prNumber,
+        headSha,
+        baseSha,
+        integrationSha,
+        attemptId,
+        phase,
+        liveRulesetVersions: protection.rulesetVersions,
+        nowIso: this.now(),
+        consumedBy: `${requestor?.actor || 'runner'}:${phase}`,
+        assertVerifierActive: ({ verifier, verifierDigest }) => {
+          const entry = this.identities.find(id => safeDigestEqual(id.credentialDigest, verifierDigest))
+          check(entry, `Ruleset verifier identity ${verifier} is unknown or expired`, 'AUTH_FAILED')
+          check(!entry.revoked, `Ruleset verifier identity ${entry.actor} has been revoked`, 'ACTOR_REVOKED')
+          check(entry.role === 'approver', `Ruleset verifier ${entry.actor} does not hold approver role`, 'FORBIDDEN_ROLE')
+          check(entry.actor === verifier, 'Ruleset verifier identity mismatch', 'BYPASS_VERIFICATION_INVALID')
+          if (prAuthor) {
+            check(prAuthor !== entry.actor, 'Self-verification prohibited: PR author cannot verify own release rulesets', 'SELF_APPROVAL')
+          }
+          if (requestor?.actor) {
+            check(requestor.actor !== entry.actor, 'Requestor cannot self-verify zero-bypass rulesets', 'SELF_APPROVAL')
+          }
+          if (requestor?.digest) {
+            check(!safeDigestEqual(requestor.digest, verifierDigest), 'Shared credentials between requestor and ruleset verifier are prohibited', 'SHARED_CREDENTIAL')
+          }
+        }
+      })
+      return {
+        mode: 'independent_reviewer_attested',
+        verified: true,
+        verificationId: consumed.verificationId,
+        verifier: consumed.verifier,
+        phase: consumed.phase,
+        branch: consumed.branch,
+        checkedAt: consumed.checkedAt,
+        rulesetVersionsDigest: consumed.rulesetVersionsDigest
+      }
+    }
+
+    check(false, `Branch protection bypasses are prohibited (#129) before ${phase}`, 'BYPASS_DETECTED')
+  }
+
+  /**
    * Repeats FULL live revalidation of active lock lease, durable authorization state,
    * PR state/SHA/base/baseSha/integrationSha (accounting for expected post-merge transitions),
    * independent exact-head approval, #129 zero-bypass branch protections, required trusted
    * CI checks pinned to exact headSha + baseSha + integrationSha, #221 zero-cost billing
    * guard, and cryptographic request binding.
    */
-  async _verifyLivePreconditions(auth, request, requestor, lock, { phase = 'preflight', priorSteps = [] } = {}) {
+  async _verifyLivePreconditions(auth, request, requestor, lock, { phase = 'preflight', priorSteps = [], attemptId = null } = {}) {
     this.stateStore.verifyLocks({
       lockToken: lock.lockToken,
       resourceKeys: lock.resourceKeys,
@@ -847,10 +1367,21 @@ export class ReleaseDispatcher {
       'MISSING_APPROVAL'
     )
 
-    // Live #129 enforced branch protections with zero bypasses.
+    // Live #129 enforced branch protections with zero bypasses (direct or independently verified when redacted).
     const protection = await this.github.getBranchProtection({ repo: liveAuth.repo, branch: liveAuth.baseBranch })
-    check(protection && protection.enforced === true, `Branch protection (#129) must be enforced before ${phase}`, 'UNPROTECTED_BRANCH')
-    check((protection.bypassCount ?? 1) === 0, `Branch protection bypasses are prohibited (#129) before ${phase}`, 'BYPASS_DETECTED')
+    const bypassVerification = this.verifyBranchProtectionZeroBypass({
+      protection,
+      repo: liveAuth.repo,
+      branch: liveAuth.baseBranch,
+      prNumber: liveAuth.prNumber,
+      headSha: liveAuth.headSha,
+      baseSha: liveAuth.baseSha,
+      integrationSha: liveAuth.integrationSha,
+      attemptId: attemptId || liveAuth.authorizationId,
+      phase,
+      prAuthor: pr.author,
+      requestor
+    })
 
     // Live required trusted CI checks pinned to exact headSha + baseSha + integrationSha.
     const requiredChecks = new Set([liveAuth.baseBranch === 'rblvnt.agents' ? 'worker-tests' : 'main-tests'])
@@ -917,7 +1448,7 @@ export class ReleaseDispatcher {
       nowIso: this.now()
     })
 
-    return { pr, checkSummary, billing }
+    return { pr, checkSummary, billing, bypassVerification }
   }
 
   /**
@@ -938,6 +1469,15 @@ export class ReleaseDispatcher {
     check(!auth.consumedAt, 'Release authorization has already been used (replay rejected)', 'AUTH_REPLAY')
     check(Date.parse(auth.expiresAt) > Date.parse(this.now()), 'Release authorization has expired', 'AUTH_EXPIRED')
 
+    const attemptId = request.attemptId !== undefined && request.attemptId !== null
+      ? String(request.attemptId).trim()
+      : auth.authorizationId
+    check(RECEIPT_ID_RE.test(attemptId), 'Invalid attemptId format', 'BYPASS_VERIFICATION_INVALID')
+    const rollbackAttemptId = request.rollbackAttemptId !== undefined && request.rollbackAttemptId !== null
+      ? String(request.rollbackAttemptId).trim()
+      : attemptId
+    check(RECEIPT_ID_RE.test(rollbackAttemptId), 'Invalid rollbackAttemptId format', 'BYPASS_VERIFICATION_INVALID')
+
     const resourceKeys = computeLockResourceKeys({
       repo: auth.repo,
       targetEnv: auth.targetEnv,
@@ -954,6 +1494,7 @@ export class ReleaseDispatcher {
 
     const stepResults = []
     const partialReceipts = []
+    const bypassVerifications = []
     const mutatedActions = new Set()
     let workerReceipt = null
     let workerIntentId = null
@@ -1012,9 +1553,11 @@ export class ReleaseDispatcher {
     try {
       const pre = await this._verifyLivePreconditions(auth, request, requestor, lock, {
         phase: 'preflight',
-        priorSteps: stepResults
+        priorSteps: stepResults,
+        attemptId
       })
       checks = pre.checkSummary
+      if (pre.bypassVerification?.verificationId) bypassVerifications.push(pre.bypassVerification)
 
       assertLeaseAlive()
       // Durable conditional consume inside SQLite IMMEDIATE transaction before any mutation.
@@ -1026,9 +1569,11 @@ export class ReleaseDispatcher {
         if (step.action !== 'smoke_check') {
           const stepPre = await this._verifyLivePreconditions(auth, request, requestor, lock, {
             phase: step.action,
-            priorSteps: stepResults
+            priorSteps: stepResults,
+            attemptId
           })
           checks = stepPre.checkSummary
+          if (stepPre.bypassVerification?.verificationId) bypassVerifications.push(stepPre.bypassVerification)
           // Re-verify active lease immediately after the last async precondition check
           assertLeaseAlive()
         }
@@ -1217,6 +1762,9 @@ export class ReleaseDispatcher {
               failedWorkerVersionId: workerReceipt?.versionId || null,
               workerIntentId,
               mergeSha: mergeReceipt?.mergeSha || null,
+              attemptId: rollbackAttemptId,
+              requestorActor: requestor.actor,
+              requestorDigest: requestor.digest,
               fenceToken: lock.fenceToken,
               ensureLease: renewActiveLease,
               verifyLease: assertLeaseAlive
@@ -1245,6 +1793,7 @@ export class ReleaseDispatcher {
         actor: requestor.actor,
         approver: auth.issuer,
         authorizationId: auth.authorizationId,
+        attemptId,
         repo: auth.repo,
         prNumber: auth.prNumber,
         headSha: auth.headSha,
@@ -1259,6 +1808,7 @@ export class ReleaseDispatcher {
         fenceToken: lock.fenceToken,
         leaseRenewals,
         checks,
+        bypassVerifications,
         steps: stepResults,
         partialReceipts,
         smoke: smokeResult,
@@ -1298,6 +1848,9 @@ export class ReleaseDispatcher {
             failedWorkerVersionId,
             workerIntentId,
             mergeSha: mergeReceipt?.mergeSha || null,
+            attemptId: rollbackAttemptId,
+            requestorActor: requestor.actor,
+            requestorDigest: requestor.digest,
             fenceToken: lock.fenceToken,
             ensureLease: renewActiveLease,
             verifyLease: assertLeaseAlive
@@ -1350,6 +1903,7 @@ export class ReleaseDispatcher {
           actor: requestor.actor,
           approver: auth.issuer,
           authorizationId: auth.authorizationId,
+          attemptId,
           repo: auth.repo,
           prNumber: auth.prNumber,
           headSha: auth.headSha,
@@ -1364,6 +1918,7 @@ export class ReleaseDispatcher {
           fenceToken: lock.fenceToken,
           leaseRenewals,
           checks,
+          bypassVerifications,
           steps: stepResults,
           partialReceipts,
           smoke: smokeResult,
@@ -1398,6 +1953,9 @@ export class ReleaseDispatcher {
     failedWorkerVersionId = null,
     workerIntentId = null,
     mergeSha = null,
+    attemptId = null,
+    requestorActor = null,
+    requestorDigest = null,
     fenceToken = null,
     ensureLease = null,
     verifyLease = null
@@ -1473,6 +2031,10 @@ export class ReleaseDispatcher {
             baseBranch: auth.baseBranch,
             revertToSha: rb.previousVersionOrSha,
             mergeSha,
+            attemptId: attemptId || auth.authorizationId,
+            authorizationId: auth.authorizationId,
+            requestorActor,
+            requestorDigest,
             fenceToken,
             scope: 'repo_pr_merge_only'
           })
@@ -1484,6 +2046,7 @@ export class ReleaseDispatcher {
             target: rb.target,
             restored: rb.previousVersionOrSha,
             ...(res?.revertPrNumber ? { revertPrNumber: res.revertPrNumber } : {}),
+            ...(res?.bypassVerificationId ? { bypassVerificationId: res.bypassVerificationId } : {}),
             revertCommitSha: res?.revertCommitSha || null,
             ok: receiptOk,
             ...(receiptOk ? {} : { errorCode: 'ROLLBACK_RECEIPT_INVALID', error: 'PR revert receipt missing valid 40-character revertCommitSha' })
@@ -1500,6 +2063,7 @@ export class ReleaseDispatcher {
           restored: rb.previousVersionOrSha,
           ...(rbErr.revertPrNumber ? { revertPrNumber: rbErr.revertPrNumber } : {}),
           ...(rbErr.revertHeadSha ? { revertHeadSha: rbErr.revertHeadSha } : {}),
+          ...(rbErr.bypassVerificationErrorCode ? { bypassVerificationErrorCode: rbErr.bypassVerificationErrorCode } : {}),
           ok: false,
           errorCode: rbErr.code || 'ROLLBACK_ACTION_FAILED',
           error: rbErr.message

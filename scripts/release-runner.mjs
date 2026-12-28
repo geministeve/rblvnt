@@ -343,6 +343,12 @@ function statusCodeForError(code) {
     case 'CHANGES_REQUESTED':
     case 'MISSING_APPROVAL':
     case 'BYPASS_DETECTED':
+    case 'BYPASS_VERIFICATION_MISSING':
+    case 'BYPASS_VERIFICATION_STALE':
+    case 'BYPASS_VERIFICATION_REPLAYED':
+    case 'BYPASS_VERIFICATION_CHANGED':
+    case 'BYPASS_VERIFICATION_MISMATCH':
+    case 'RULESET_VERSION_UNVERIFIED':
     case 'UNPROTECTED_BRANCH':
     case 'CI_FAILED':
     case 'CI_INTEGRATION_MISMATCH':
@@ -373,7 +379,11 @@ function statusCodeForError(code) {
     case 'DISALLOWED_ACTION':
     case 'INVALID_REPO':
     case 'INVALID_BASE':
-    case 'INVALID_SHA': return 400
+    case 'INVALID_PR':
+    case 'INVALID_SHA':
+    case 'INVALID_BASE_SHA':
+    case 'INVALID_INTEGRATION_SHA':
+    case 'BYPASS_VERIFICATION_INVALID': return 400
     default: return 500
   }
 }
@@ -430,6 +440,10 @@ export function createReleaseRunnerServer({
     autoRenewLease,
     now,
   })
+
+  if (github && typeof github.setBypassEvidenceVerifier === 'function') {
+    github.setBypassEvidenceVerifier(args => dispatcher.verifyBranchProtectionZeroBypass(args))
+  }
 
   const redact = value => (credentialBroker ? credentialBroker.redact(value) : redactSecrets(value))
 
@@ -558,6 +572,23 @@ export function createReleaseRunnerServer({
           revokedAt: revoked.revokedAt,
           revokeReason: revoked.revokeReason,
         })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/ruleset-verifications') {
+        const authActor = sharedIdentityStore.verifySignedRequest({
+          headers: req.headers,
+          method,
+          path: pathname,
+          rawBody,
+          expectedRole: 'approver',
+          nowIso: now(),
+        })
+        const recorded = await dispatcher.recordRulesetVerification({
+          ...parsedBody,
+          approverCredential: authActor.credential,
+        })
+        sendJson(res, 201, recorded)
         return
       }
 
