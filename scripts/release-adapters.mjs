@@ -151,6 +151,76 @@ function sha256Text(text) {
 }
 
 /**
+ * Deterministic recursive key-sorted JSON serialization so ruleset version
+ * digests are invariant across object key ordering differences between callers.
+ */
+export function canonicalizeJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(item => canonicalizeJson(item)).join(',')}]`
+  const keys = Object.keys(value).sort()
+  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalizeJson(value[k])}`).join(',')}}`
+}
+
+/**
+ * Computes a caller-invariant version pin for a single GitHub Repository Ruleset
+ * using only fields visible to both least-privilege readers and ruleset writers.
+ * Any edit to rules, conditions, enforcement, or bypass_actors updates `updated_at`
+ * (and/or `rulesDigest`), allowing fail-closed drift detection without admin scopes.
+ */
+export function computeRulesetVersionRecord(rs) {
+  check(rs && typeof rs === 'object', 'Ruleset object required for version pin', 'INVALID_RULESET')
+  const rawId = rs.id ?? rs.rulesetId ?? null
+  const id = rawId !== null && rawId !== undefined && String(rawId).trim().length > 0
+    ? String(rawId).trim()
+    : null
+  const name = typeof rs.name === 'string' ? rs.name.trim() : ''
+  const target = typeof rs.target === 'string' && rs.target.trim().length > 0 ? rs.target.trim() : 'branch'
+  const enforcement = typeof rs.enforcement === 'string' ? rs.enforcement.trim() : ''
+  const rawUpdated = typeof rs.updated_at === 'string'
+    ? rs.updated_at.trim()
+    : typeof rs.updatedAt === 'string'
+      ? rs.updatedAt.trim()
+      : ''
+  const parsedUpdatedMs = rawUpdated ? Date.parse(rawUpdated) : NaN
+  const updatedAt = Number.isFinite(parsedUpdatedMs) ? new Date(parsedUpdatedMs).toISOString() : null
+  const rulesDigest = sha256Text(canonicalizeJson({
+    id,
+    name,
+    target,
+    enforcement,
+    conditions: rs.conditions ?? null,
+    rules: Array.isArray(rs.rules) ? rs.rules : [],
+  }))
+  return {
+    id,
+    name,
+    target,
+    enforcement,
+    updatedAt,
+    rulesDigest,
+  }
+}
+
+export function canonicalizeRulesetVersions(versions = []) {
+  return [...versions]
+    .map(v => ({
+      id: v?.id != null ? String(v.id).trim() : null,
+      name: typeof v?.name === 'string' ? v.name.trim() : '',
+      target: typeof v?.target === 'string' && v.target.trim().length > 0 ? v.target.trim() : 'branch',
+      enforcement: typeof v?.enforcement === 'string' ? v.enforcement.trim() : '',
+      updatedAt: typeof v?.updatedAt === 'string' && Number.isFinite(Date.parse(v.updatedAt))
+        ? new Date(Date.parse(v.updatedAt)).toISOString()
+        : null,
+      rulesDigest: typeof v?.rulesDigest === 'string' ? v.rulesDigest.trim().toLowerCase() : '',
+    }))
+    .sort((a, b) =>
+      String(a.id || '').localeCompare(String(b.id || '')) ||
+      a.name.localeCompare(b.name) ||
+      a.rulesDigest.localeCompare(b.rulesDigest)
+    )
+}
+
+/**
  * Proves byte-for-byte SHA-256 digest parity for wrangler.jsonc AND every module
  * file between a candidate bundle and the exact tested integrationSha bundle.
  * Rejects any differing byte or module-list mismatch with UNTESTED_ARTIFACT_MISMATCH.
@@ -250,6 +320,7 @@ export class GitHubReleaseAdapter {
     readToken = null,
     credentialBroker = null,
     leaseGuard = null,
+    bypassEvidenceVerifier = null,
     requireLeaseGuard = true,
     allowedOrigins = null,
     fetchImpl = globalThis.fetch,
@@ -261,6 +332,7 @@ export class GitHubReleaseAdapter {
     this.readToken = readToken
     this.credentialBroker = credentialBroker
     this.leaseGuard = leaseGuard
+    this.bypassEvidenceVerifier = bypassEvidenceVerifier
     this.requireLeaseGuard = Boolean(requireLeaseGuard)
     this.fetchImpl = fetchImpl
     this.timeoutMs = timeoutMs
@@ -275,6 +347,10 @@ export class GitHubReleaseAdapter {
 
   setLeaseGuard(fn) {
     this.leaseGuard = fn
+  }
+
+  setBypassEvidenceVerifier(fn) {
+    this.bypassEvidenceVerifier = fn
   }
 
   _assertFence({ fenceToken, resourceKeys }) {
@@ -382,12 +458,27 @@ export class GitHubReleaseAdapter {
       timeoutMs: this.timeoutMs,
     })
     if (!res.ok || !Array.isArray(res.json)) {
-      return { enforced: false, bypassCount: 1, reason: `HTTP ${res.status}` }
+      return {
+        enforced: false,
+        bypassCount: 1,
+        visibleBypassCount: 0,
+        bypassActorsVisibility: 'invalid',
+        redactedRulesetIds: [],
+        rulesetVersions: [],
+        rulesetVersionsComplete: false,
+        rulesetVersionsDigest: null,
+        matchedRulesets: 0,
+        reason: `HTTP ${res.status}`,
+      }
     }
 
     const refName = `refs/heads/${branch}`
     let matchedRulesets = 0
-    let bypassCount = 0
+    let visibleBypassCount = 0
+    let hasRedactedBypass = false
+    let hasInvalidBypass = false
+    const redactedRulesetIds = []
+    const matchedVersions = []
     let hasPullRequestRule = false
     let hasRequiredCheck = false
     let hasNoForcePush = false
@@ -404,7 +495,20 @@ export class GitHubReleaseAdapter {
             fetchImpl: this.fetchImpl,
             timeoutMs: this.timeoutMs,
           })
-      if (!detailRes.ok || !detailRes.json) continue
+      if (!detailRes.ok || !detailRes.json) {
+        return {
+          enforced: false,
+          bypassCount: 1,
+          visibleBypassCount,
+          bypassActorsVisibility: 'invalid',
+          redactedRulesetIds,
+          rulesetVersions: [],
+          rulesetVersionsComplete: false,
+          rulesetVersionsDigest: null,
+          matchedRulesets: 0,
+          reason: `Ruleset detail fetch failed for ${String(summary.id)} (HTTP ${detailRes.status})`,
+        }
+      }
       const rs = detailRes.json
       const includes = rs.conditions?.ref_name?.include || []
       const excludes = rs.conditions?.ref_name?.exclude || []
@@ -414,8 +518,17 @@ export class GitHubReleaseAdapter {
       if (!matchesBranch) continue
 
       matchedRulesets++
-      if (Array.isArray(rs.bypass_actors)) bypassCount += rs.bypass_actors.length
-      else bypassCount += 1 // Fail closed if bypass_actors is absent or non-array
+      const versionRecord = computeRulesetVersionRecord(rs)
+      matchedVersions.push(versionRecord)
+
+      if (Array.isArray(rs.bypass_actors)) {
+        visibleBypassCount += rs.bypass_actors.length
+      } else if (rs.bypass_actors === undefined) {
+        hasRedactedBypass = true
+        redactedRulesetIds.push(versionRecord.id || versionRecord.name || 'unknown')
+      } else {
+        hasInvalidBypass = true
+      }
 
       for (const rule of rs.rules || []) {
         if (rule.type === 'pull_request') {
@@ -443,8 +556,55 @@ export class GitHubReleaseAdapter {
       }
     }
 
+    const rulesetVersions = canonicalizeRulesetVersions(matchedVersions)
+    const rulesetVersionsComplete =
+      rulesetVersions.length > 0 &&
+      rulesetVersions.every(
+        v => Boolean(v.id) && v.enforcement === 'active' && Boolean(v.updatedAt) && /^[0-9a-f]{64}$/.test(v.rulesDigest)
+      )
+    const rulesetVersionsDigest = rulesetVersions.length > 0
+      ? sha256Text(canonicalizeJson(rulesetVersions.map(v => ({
+          id: v.id,
+          enforcement: v.enforcement,
+          updatedAt: v.updatedAt,
+          rulesDigest: v.rulesDigest,
+        }))))
+      : null
+
+    let bypassActorsVisibility = 'none'
+    let bypassCount = 1
+    if (matchedRulesets === 0) {
+      bypassActorsVisibility = 'none'
+      bypassCount = 1
+    } else if (hasInvalidBypass) {
+      bypassActorsVisibility = 'invalid'
+      bypassCount = Math.max(1, visibleBypassCount)
+    } else if (visibleBypassCount > 0) {
+      bypassActorsVisibility = 'visible_nonempty'
+      bypassCount = visibleBypassCount
+    } else if (hasRedactedBypass) {
+      // Preserve fail-closed bypassCount: 1 when bypass_actors is redacted by GitHub for
+      // non-admin readers; callers must independently verify zero bypass actors via an
+      // external authorized reviewer attestation bound to exact rulesetVersions.
+      bypassActorsVisibility = 'redacted'
+      bypassCount = 1
+    } else {
+      bypassActorsVisibility = 'visible'
+      bypassCount = 0
+    }
+
     const enforced = matchedRulesets > 0 && hasPullRequestRule && hasRequiredCheck && hasNoForcePush && hasNoDeletion
-    return { enforced, bypassCount, matchedRulesets }
+    return {
+      enforced,
+      bypassCount,
+      visibleBypassCount,
+      bypassActorsVisibility,
+      redactedRulesetIds,
+      rulesetVersions,
+      rulesetVersionsComplete,
+      rulesetVersionsDigest,
+      matchedRulesets,
+    }
   }
 
   /**
@@ -847,7 +1007,18 @@ export class GitHubReleaseAdapter {
    *   trusted required CI check (main-tests / worker-tests), AND zero intervening
    *   changes immediately before merging.
    */
-  async revertCommit({ repo, baseBranch, revertToSha, mergeSha = null, fenceToken, scope }) {
+  async revertCommit({
+    repo,
+    baseBranch,
+    revertToSha,
+    mergeSha = null,
+    attemptId = null,
+    authorizationId = null,
+    requestorActor = null,
+    requestorDigest = null,
+    fenceToken,
+    scope,
+  }) {
     const [owner, name] = this._assertRepo(repo)
     check(scope === 'repo_pr_merge_only', `Disallowed revert scope: ${String(scope)}`, 'EXCESSIVE_PRIVILEGE')
     check(['main', 'rblvnt.agents'].includes(baseBranch), `Disallowed rollback baseBranch: ${String(baseBranch)}`, 'INVALID_BASE')
@@ -992,9 +1163,59 @@ export class GitHubReleaseAdapter {
       )
     }
 
-    if (!protection?.enforced || (protection.bypassCount ?? 1) !== 0 || hasChangeRequests || !independentApproval || !trustedCheckPassed || !prDetails?.mergeable) {
+    const prereqsReadyForBypassCheck = Boolean(
+      protection?.enforced &&
+      !hasChangeRequests &&
+      independentApproval &&
+      trustedCheckPassed &&
+      prDetails?.mergeable
+    )
+
+    let bypassVerified = false
+    let bypassVerificationReceipt = null
+    let bypassVerificationError = null
+
+    if (protection?.enforced) {
+      if (protection.bypassActorsVisibility === 'visible' && protection.bypassCount === 0) {
+        bypassVerified = true
+      } else if (
+        protection.bypassActorsVisibility === 'redacted' &&
+        prereqsReadyForBypassCheck &&
+        typeof this.bypassEvidenceVerifier === 'function'
+      ) {
+        try {
+          bypassVerificationReceipt = await this.bypassEvidenceVerifier({
+            protection,
+            repo,
+            branch: baseBranch,
+            prNumber: revertPr.number,
+            headSha: revertHeadSha,
+            baseSha: revertBaseSha,
+            integrationSha: revertIntegrationSha,
+            attemptId: attemptId || authorizationId,
+            phase: 'revert_pr',
+            prAuthor: prDetails?.author || null,
+            requestor: requestorActor ? { actor: requestorActor, digest: requestorDigest } : null,
+          })
+          bypassVerified = Boolean(bypassVerificationReceipt?.verified === true)
+        } catch (err) {
+          bypassVerificationError = err
+          bypassVerified = false
+        }
+      }
+    }
+
+    if (!protection?.enforced || !bypassVerified || hasChangeRequests || !independentApproval || !trustedCheckPassed || !prDetails?.mergeable) {
       const missing = []
-      if (!protection?.enforced || (protection.bypassCount ?? 1) !== 0) missing.push('#129 zero-bypass protection')
+      if (!protection?.enforced) {
+        missing.push('#129 active branch protection')
+      } else if (!bypassVerified) {
+        missing.push(
+          bypassVerificationError
+            ? `#129 zero-bypass verification (${bypassVerificationError.code || 'BYPASS_VERIFICATION_INVALID'})`
+            : '#129 zero-bypass protection'
+        )
+      }
       if (hasChangeRequests) missing.push('outstanding CHANGES_REQUESTED')
       if (!independentApproval) missing.push('independent exact-head approval')
       if (!trustedCheckPassed) missing.push(`passing trusted ${requiredCheck}`)
@@ -1006,15 +1227,34 @@ export class GitHubReleaseAdapter {
       err.pendingReviewAndCi = true
       err.revertPrNumber = revertPr.number
       err.revertHeadSha = revertHeadSha
+      if (bypassVerificationError?.code) err.bypassVerificationErrorCode = bypassVerificationError.code
       throw err
     }
 
-    // Independent approval + trusted required CI verified -> re-verify zero intervening changes,
-    // THEN check active lease after the last async check immediately before PUT /merge.
+    // Independent approval + trusted required CI + zero-bypass verified -> re-verify zero
+    // intervening changes and unchanged live ruleset versions, THEN check active lease
+    // after the last async check immediately before PUT /merge.
     const mergeLease = await this.credentialBroker.mintGitHubMergeToken({ repo, scope })
     try {
       const finalBaseHead = await this._assertNoInterveningChanges({ repo, baseBranch, revertToSha, mergeSha })
       check(finalBaseHead === revertBaseSha, 'Intervening commit landed before rollback PR merge', 'ROLLBACK_INTERVENING_CHANGES')
+      const finalProtection = await this.getBranchProtection({ repo, branch: baseBranch })
+      check(finalProtection?.enforced === true, 'Branch protection became unenforced before rollback PR merge', 'UNPROTECTED_BRANCH')
+      check((finalProtection.visibleBypassCount ?? 0) === 0 && finalProtection.bypassActorsVisibility !== 'invalid', 'Branch protection bypass detected before rollback PR merge', 'BYPASS_DETECTED')
+      if (protection.bypassActorsVisibility === 'redacted') {
+        check(
+          finalProtection.rulesetVersionsDigest === protection.rulesetVersionsDigest &&
+          finalProtection.rulesetVersionsComplete === true,
+          'Live GitHub Ruleset version changed before rollback PR merge',
+          'BYPASS_VERIFICATION_CHANGED'
+        )
+      } else {
+        check(
+          finalProtection.bypassActorsVisibility === 'visible' && finalProtection.bypassCount === 0,
+          'Branch protection bypass visibility or count changed before rollback PR merge',
+          'BYPASS_DETECTED'
+        )
+      }
       this._assertFence({ fenceToken, resourceKeys: lockKeys })
       const mergeRes = await fetchJsonStrict({
         url: `${this.apiBase}/repos/${owner}/${name}/pulls/${revertPr.number}/merge`,
@@ -1036,6 +1276,7 @@ export class GitHubReleaseAdapter {
         ok: true,
         revertPrNumber: revertPr.number,
         revertCommitSha: mergeRes.json.sha,
+        ...(bypassVerificationReceipt?.verificationId ? { bypassVerificationId: bypassVerificationReceipt.verificationId } : {}),
       }
     } finally {
       await mergeLease.revoke()
@@ -1976,12 +2217,16 @@ export class LabAuditAdapter {
     const partialSummary = (clean.partialReceipts || [])
       .map(p => `${p.action}(v=${p.versionId || 'none'},sha=${p.deployedSha || 'none'},switched=${Boolean(p.trafficSwitched)}${p.intentId ? `,intent=${p.intentId}` : ''}${p.observedActiveVersionId ? `,active=${p.observedActiveVersionId}` : ''})`)
       .join(', ')
+    const bypassVerificationsSummary = (clean.bypassVerifications || [])
+      .map(v => `${v.phase}:${v.verificationId || v.mode}${v.verifier ? `:${v.verifier}` : ''}${v.rulesetVersionsDigest ? `@${v.rulesetVersionsDigest.slice(0, 12)}` : ''}`)
+      .join(', ')
 
     const summaryLines = [
       `Release audit [${clean.status}] auth=${clean.authorizationId} PR=#${clean.prNumber} target=${clean.targetEnv}`,
       `Actor=${clean.actor} Approver=${clean.approver} head=${clean.headSha} base=${clean.baseSha} integration=${clean.integrationSha}`,
       `Receipts: deployedSha=${clean.deployedSha || 'none'} workerVersionId=${clean.workerVersionId || 'none'} mergeSha=${clean.mergeSha || 'none'}`,
       `Checks: ${(clean.checks || []).map(c => `${c.name}:${c.conclusion}#${c.runId}`).join(', ') || 'none'}`,
+      ...(bypassVerificationsSummary ? [`BypassVerifications: ${bypassVerificationsSummary}`] : []),
       `Rollback: ${clean.rollback ? `${clean.rollback.ok ? 'ok' : 'failed'} (${clean.rollback.abortedReason || clean.rollback.reason || 'n/a'})` : 'not-triggered'}`,
       ...(rollbackActionsSummary ? [`RollbackActions: ${rollbackActionsSummary}`] : []),
       ...(partialSummary ? [`PartialReceipts: ${partialSummary}`] : []),
