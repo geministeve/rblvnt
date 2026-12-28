@@ -1,7 +1,7 @@
-# #311 Windows Release Runner Setup, Provider Wiring & Activation Runbook (`#469`, `#490`, `#549`)
+# #311 Windows Release Runner Setup, Provider Wiring & Activation Runbook (`#469`, `#490`, `#549`, `#561`)
 
-> **Status:** Staged $0 preparation, `#490` enabled CLI provider wiring fix, and `#549` independent zero-bypass Ruleset verification correction. `#420` production hold remains active and `RELEASE_DISPATCHER_ENABLED` defaults to `false`. Zero live provider grants, credentials, or production activation.
-> **Code Pin:** After Sirena approves and merges this `#549` correction, refresh the staged 7 files (`6 TRUSTED_RUNNER_FILES` + `scripts/release-runner-cli.mjs`) on NUKie and record the updated 6-file `RELEASE_TRUSTED_MANIFEST_SHA256` from `--print-manifest` (superseding the prior `#52`/`#60` hash `7c5165d3dbb012a561e8dad7069dd672238efdfb865cc1b27b30016909a7f430`).
+> **Status:** Staged $0 preparation, `#490` enabled CLI provider wiring fix, `#549` independent zero-bypass Ruleset verification, and `#561` separate GitHub Reader App short-lived token renewal integration. `#420` production hold remains active and `RELEASE_DISPATCHER_ENABLED` defaults to `false`. Zero live production activation.
+> **Code Pin:** After Sirena approves and merges this `#561` integration, refresh the staged 7 files (`6 TRUSTED_RUNNER_FILES` + `scripts/release-runner-cli.mjs`) on NUKie and record the updated 6-file `RELEASE_TRUSTED_MANIFEST_SHA256` from `--print-manifest` (superseding the prior `#63` hash `543cf44dc2f0e92f063f24268bd2138eaaf2dd9bc6a4820995dc010d57437606`).
 
 ---
 
@@ -67,10 +67,12 @@ Prefer ACL-protected files under `C:\ProgramData\rblvnt-release-runner\secrets\`
 
 | Variable (or `*_FILE` path) | Purpose & Separation Rule |
 |---|---|
-| `RELEASE_GITHUB_APP_ID` | Dedicated single-repo GitHub App ID (`rebelventures/rblvnt` only; `Contents: R/W`, `Pull Requests: R/W`, `Checks: R`, `Metadata: R`; **omit `Actions`**, `Workflows`, `Administration`, `Secrets`) |
-| `RELEASE_GITHUB_INSTALLATION_ID` | Exact pinned installation ID (`repository_selection: selected`) |
-| `RELEASE_GITHUB_PRIVATE_KEY_FILE` (or `_PEM`) | GitHub App RSA private key PEM (validated via `createPrivateKey` at startup) |
-| `RELEASE_GITHUB_READ_TOKEN_FILE` (or `_TOKEN`) | Separate read-only GitHub token (`Contents`, `Pull Requests`, `Checks`, **`Actions`**, `Metadata: Read`; zero `Administration` / ruleset write). `Actions: Read` belongs **only** on this separate read token, never on the merge App (`#549`). |
+| `RELEASE_GITHUB_APP_ID` | Dedicated single-repo Merge/Runner GitHub App ID (`6434820` on `rebelventures/rblvnt` only; `Contents: R/W`, `Pull Requests: R/W`, `Checks: R`, `Metadata: R`; **omit `Actions`**, `Workflows`, `Administration`, `Secrets`) |
+| `RELEASE_GITHUB_INSTALLATION_ID` | Exact pinned Merge/Runner installation ID (`198588985`, `repository_selection: selected`) |
+| `RELEASE_GITHUB_PRIVATE_KEY_FILE` | Protected Merge/Runner GitHub App RSA private key PEM file path (**key file input only**; inline `RELEASE_GITHUB_PRIVATE_KEY_PEM` is prohibited; validated via `createPrivateKey` at startup) |
+| `RELEASE_GITHUB_READER_APP_ID` | Strictly separate single-repo **RBLVNT Release Reader** App ID (`6434857` on `rebelventures/rblvnt` only; exact `#555` read-only permissions: **`Actions`**, `Checks`, `Contents`, `Metadata`, `Pull Requests: Read`; zero write or `Administration` grants). `Actions: Read` belongs **only** on this separate Reader App, never on the Merge/Runner App (`#549`/`#561`). |
+| `RELEASE_GITHUB_READER_INSTALLATION_ID` | Exact pinned Reader installation ID (`198590164`, strictly distinct from Runner installation `198588985`, `repository_selection: selected`) |
+| `RELEASE_GITHUB_READER_PRIVATE_KEY_FILE` | Protected Reader App RSA private key PEM file path (**key file input only**; strictly distinct keypair from Runner key; inline `*_PEM` and static `RELEASE_GITHUB_READ_TOKEN(_FILE)` are prohibited). In-memory `GitHubReaderTokenProvider` verifies live installation, exact `#555` permissions, single-repo scope, and expiry; refreshes before reads at `T-5 min` with single-flight coalescing; fails closed without stale or merge-token fallback; and revokes superseded & shutdown tokens. |
 | `RELEASE_CLOUDFLARE_ACCOUNT_ID` | Single pinned Cloudflare account ID |
 | `RELEASE_CLOUDFLARE_TOKEN_ID` | Exact pinned Cloudflare deploy token ID |
 | `RELEASE_CLOUDFLARE_API_TOKEN_FILE` (or `_TOKEN`) | Scoped `<=90d` deploy token (`Workers Scripts: Edit/Read` on `rblvnt-agents` only; 7 negative probes must return `403`) |
@@ -106,13 +108,14 @@ Provision three distinct revocable identities in `state.sqlite` with zero shared
 1. **Completed Prerequisites (`#545`, `#548`):**
    - Fork branches (`geministeve/rblvnt:main` and `rblvnt.agents`) are synced cleanly via SteveSync 2 with zero force pushes.
    - NUC11PAHi7 disabled Windows staging passed 2/2 restarts under dedicated `rblvnt-runner` (`SeBatchLogonRight`, loopback only, durable SQLite, writes rejected `503`); task remains stopped and disabled.
-2. **Owner (`sergio-owner`) — Provider Grants (Only After Sirena Approves `#549` Fix):**
-   - Create dedicated single-repo GitHub App with **strictly** `Contents: R/W`, `Pull Requests: R/W`, `Checks: R`, `Metadata: R` (**omit `Actions`**, zero `Workflows`/`Administration`/`Secrets`, zero Ruleset bypasses) — matching `REQUIRED_GH_MERGE_PERMISSIONS` in `scripts/release-credentials.mjs`.
-   - Create separate read-only GitHub token (`RELEASE_GITHUB_READ_TOKEN` in Section 4A) with `Contents`, `Pull Requests`, `Checks`, **`Actions`**, `Metadata: Read` (zero write or `Administration` permissions).
+2. **Owner (`sergio-owner`) — Provider Grants (Only After Sirena Approves `#561` & `#562` Fixes):**
+   - **GitHub Apps (Already Registered & Imported on NUKie per `#554`/`#555`/`#559`/`#561`):**
+     - Dedicated single-repo Merge/Runner GitHub App (`6434820` / installation `198588985`) with **strictly** `Contents: R/W`, `Pull Requests: R/W`, `Checks: R`, `Metadata: R` (**omit `Actions`**, zero `Workflows`/`Administration`/`Secrets`, zero Ruleset bypasses) — matching `REQUIRED_GH_MERGE_PERMISSIONS` in `scripts/release-credentials.mjs`.
+     - Strictly separate single-repo Read-Only Reader GitHub App (`6434857` / installation `198590164`) with **strictly** `Actions`, `Checks`, `Contents`, `Metadata`, `Pull Requests: Read` (zero write or `Administration` permissions) — matching `REQUIRED_GH_READER_PERMISSIONS` (`#555`/`#561`), supplied via protected key file `RELEASE_GITHUB_READER_PRIVATE_KEY_FILE` only (no static startup read token).
    - Create `<=90d` Cloudflare Workers Scripts Edit token scoped strictly to `rblvnt-agents` + strictly separate read-only Policy Verifier token (`Account API Tokens: Read`, `Workers Scripts: Read`).
    - Provision private transport (`cloudflared` + Cloudflare Access Service Tokens, $0) to `127.0.0.1:8788` and Lab audit token.
    - Provision the 3 SQLite identities (`rebelventures`, `geministeve`, `sergio-owner`) and grant explicit Owner activation authority lifting `#420`.
-3. **Maintainer (`rebelventures` / Sirena):** Review and merge approved `#549` fix PR, refresh the 7 staged files + updated 6-file `RELEASE_TRUSTED_MANIFEST_SHA256` (`--print-manifest`) + CLI SHA-256 on `C:\opt\rblvnt-release-runner`, run `--check-config` with enabled config, verify live `/healthz`, and execute the first supervised release using live independent zero-bypass ruleset verification (`POST /v1/ruleset-verifications`).
+3. **Maintainer (`rebelventures` / Sirena):** Review and merge approved `#561` (and `#562`) PRs, refresh the 7 staged files + updated 6-file `RELEASE_TRUSTED_MANIFEST_SHA256` (`--print-manifest`) + CLI SHA-256 on `C:\opt\rblvnt-release-runner`, run `--check-config` with enabled config, verify live `/healthz`, and execute the first supervised release using live independent zero-bypass ruleset verification (`POST /v1/ruleset-verifications`).
 
 ### Activation Sequence
 1. Keep `RELEASE_DISPATCHER_ENABLED=false` while staging files, ACLs, secret files, and SQLite identities.

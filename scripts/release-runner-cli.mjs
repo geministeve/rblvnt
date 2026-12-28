@@ -9,8 +9,9 @@
  * - If RELEASE_DISPATCHER_ENABLED=true, fails closed BEFORE binding or reporting ready
  *   unless RELEASE_TRUSTED_RUNNER=true, pinned RELEASE_TRUSTED_CODE_ROOT,
  *   RELEASE_TRUSTED_COMMIT_SHA, RELEASE_TRUSTED_MANIFEST_SHA256, AND complete separated
- *   trusted runtime provider/broker configuration (GitHub App + read token, Cloudflare
- *   deploy token + separate policy verifier token, Lab audit token) all pass validation.
+ *   trusted runtime provider/broker configuration (Runner GitHub App + separate Reader
+ *   GitHub App via protected key files only, Cloudflare deploy token + separate policy
+ *   verifier token, Lab audit token) all pass validation.
  * - Zero npm dependencies; OS Node 24 built-in http + node:crypto + node:sqlite only.
  */
 import fs from 'node:fs'
@@ -20,10 +21,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDurableSqlitePath } from './release-dispatcher.mjs'
 import {
   ScopedCredentialBroker,
+  GitHubReaderTokenProvider,
+  assertDistinctRsaKeyPairs,
   ALLOWED_RELEASE_REPO,
   ALLOWED_RELEASE_OWNER,
   ALLOWED_WORKER_NAME,
   ALLOWED_CF_PERMISSION_GROUPS,
+  DEFAULT_READER_REFRESH_LEAD_MS,
   redactSecrets,
 } from './release-credentials.mjs'
 import {
@@ -106,17 +110,74 @@ export function parseRunnerCliConfig(env = process.env) {
   return { bindHost, port, dbPath, codeRoot, enabled }
 }
 
+function readProtectedKeyFile(env, fileKey, forbiddenInlineKey) {
+  const inlineVal = String(env[forbiddenInlineKey] || '').trim()
+  if (inlineVal) {
+    throw cliError(
+      `Inline PEM env var ${forbiddenInlineKey} is prohibited; supply a protected key file path via ${fileKey}`,
+      'INVALID_PROVIDER_CONFIG'
+    )
+  }
+  const filePath = String(env[fileKey] || '').trim()
+  if (!filePath) return ''
+  if (!fs.existsSync(filePath)) {
+    throw cliError(`${fileKey} points to missing file`, 'INVALID_PROVIDER_CONFIG')
+  }
+  const stat = fs.statSync(filePath)
+  if (!stat.isFile()) {
+    throw cliError(`${fileKey} must point to a regular file`, 'INVALID_PROVIDER_CONFIG')
+  }
+  return fs.readFileSync(filePath, 'utf8').trim()
+}
+
+function assertValidRsaPem(rawPem, keyName) {
+  const pem = rawPem.includes('\\n') && !rawPem.includes('\n')
+    ? rawPem.replace(/\\n/g, '\n')
+    : rawPem
+  try {
+    const parsedKey = createPrivateKey(pem)
+    if (parsedKey.asymmetricKeyType !== 'rsa') {
+      throw new Error('non-RSA private key')
+    }
+  } catch {
+    throw cliError(
+      `${keyName} must contain a valid RSA private key in PEM format`,
+      'INVALID_PROVIDER_CONFIG'
+    )
+  }
+  return pem
+}
+
 /**
  * Validates and extracts all required trusted runtime provider & credential
  * broker configuration for RELEASE_DISPATCHER_ENABLED=true. Fails closed
  * before server bind/readiness if any dependency is missing, malformed,
- * unsafe, or violates token separation.
+ * unsafe, uses static Reader tokens / inline PEM env vars, or violates
+ * Runner-vs-Reader or Cloudflare token separation.
  */
 export function parseEnabledProviderConfig(env = process.env) {
+  if (String(env.RELEASE_GITHUB_READ_TOKEN || '').trim() || String(env.RELEASE_GITHUB_READ_TOKEN_FILE || '').trim()) {
+    throw cliError(
+      'Static startup-only RELEASE_GITHUB_READ_TOKEN(_FILE) is prohibited; configure dedicated Reader App via RELEASE_GITHUB_READER_APP_ID, RELEASE_GITHUB_READER_INSTALLATION_ID, and RELEASE_GITHUB_READER_PRIVATE_KEY_FILE',
+      'INVALID_PROVIDER_CONFIG'
+    )
+  }
+
   const githubAppId = String(env.RELEASE_GITHUB_APP_ID || '').trim()
   const githubInstallationId = String(env.RELEASE_GITHUB_INSTALLATION_ID || '').trim()
-  const rawPrivateKey = readSecretSetting(env, 'RELEASE_GITHUB_PRIVATE_KEY_PEM', 'RELEASE_GITHUB_PRIVATE_KEY_FILE')
-  const githubReadToken = readSecretSetting(env, 'RELEASE_GITHUB_READ_TOKEN', 'RELEASE_GITHUB_READ_TOKEN_FILE')
+  const rawRunnerPrivateKey = readProtectedKeyFile(
+    env,
+    'RELEASE_GITHUB_PRIVATE_KEY_FILE',
+    'RELEASE_GITHUB_PRIVATE_KEY_PEM'
+  )
+
+  const githubReaderAppId = String(env.RELEASE_GITHUB_READER_APP_ID || '').trim()
+  const githubReaderInstallationId = String(env.RELEASE_GITHUB_READER_INSTALLATION_ID || '').trim()
+  const rawReaderPrivateKey = readProtectedKeyFile(
+    env,
+    'RELEASE_GITHUB_READER_PRIVATE_KEY_FILE',
+    'RELEASE_GITHUB_READER_PRIVATE_KEY_PEM'
+  )
 
   const cloudflareAccountId = String(env.RELEASE_CLOUDFLARE_ACCOUNT_ID || '').trim()
   const cloudflareTokenId = String(env.RELEASE_CLOUDFLARE_TOKEN_ID || '').trim()
@@ -134,8 +195,10 @@ export function parseEnabledProviderConfig(env = process.env) {
   const missing = []
   if (!githubAppId) missing.push('RELEASE_GITHUB_APP_ID')
   if (!githubInstallationId) missing.push('RELEASE_GITHUB_INSTALLATION_ID')
-  if (!rawPrivateKey) missing.push('RELEASE_GITHUB_PRIVATE_KEY_PEM|RELEASE_GITHUB_PRIVATE_KEY_FILE')
-  if (!githubReadToken) missing.push('RELEASE_GITHUB_READ_TOKEN|RELEASE_GITHUB_READ_TOKEN_FILE')
+  if (!rawRunnerPrivateKey) missing.push('RELEASE_GITHUB_PRIVATE_KEY_FILE')
+  if (!githubReaderAppId) missing.push('RELEASE_GITHUB_READER_APP_ID')
+  if (!githubReaderInstallationId) missing.push('RELEASE_GITHUB_READER_INSTALLATION_ID')
+  if (!rawReaderPrivateKey) missing.push('RELEASE_GITHUB_READER_PRIVATE_KEY_FILE')
   if (!cloudflareAccountId) missing.push('RELEASE_CLOUDFLARE_ACCOUNT_ID')
   if (!cloudflareTokenId) missing.push('RELEASE_CLOUDFLARE_TOKEN_ID')
   if (!cloudflareApiToken) missing.push('RELEASE_CLOUDFLARE_API_TOKEN|RELEASE_CLOUDFLARE_API_TOKEN_FILE')
@@ -152,6 +215,30 @@ export function parseEnabledProviderConfig(env = process.env) {
     )
   }
 
+  for (const [key, val] of [
+    ['RELEASE_GITHUB_APP_ID', githubAppId],
+    ['RELEASE_GITHUB_INSTALLATION_ID', githubInstallationId],
+    ['RELEASE_GITHUB_READER_APP_ID', githubReaderAppId],
+    ['RELEASE_GITHUB_READER_INSTALLATION_ID', githubReaderInstallationId],
+  ]) {
+    if (!/^[0-9]{1,20}$/.test(val)) {
+      throw cliError(`${key} must be numeric`, 'INVALID_PROVIDER_CONFIG')
+    }
+  }
+
+  if (githubAppId === githubReaderAppId) {
+    throw cliError(
+      'RELEASE_GITHUB_READER_APP_ID must be strictly separate from RELEASE_GITHUB_APP_ID',
+      'SHARED_CREDENTIAL'
+    )
+  }
+  if (githubInstallationId === githubReaderInstallationId) {
+    throw cliError(
+      'RELEASE_GITHUB_READER_INSTALLATION_ID must be strictly separate from RELEASE_GITHUB_INSTALLATION_ID',
+      'SHARED_CREDENTIAL'
+    )
+  }
+
   if (cloudflareApiToken === cloudflarePolicyVerifierToken) {
     throw cliError(
       'RELEASE_CLOUDFLARE_POLICY_VERIFIER_TOKEN must be strictly separate from RELEASE_CLOUDFLARE_API_TOKEN',
@@ -165,19 +252,20 @@ export function parseEnabledProviderConfig(env = process.env) {
     )
   }
 
-  const githubPrivateKeyPem = rawPrivateKey.includes('\\n') && !rawPrivateKey.includes('\n')
-    ? rawPrivateKey.replace(/\\n/g, '\n')
-    : rawPrivateKey
-  try {
-    const parsedKey = createPrivateKey(githubPrivateKeyPem)
-    if (parsedKey.asymmetricKeyType !== 'rsa') {
-      throw new Error('non-RSA private key')
-    }
-  } catch {
-    throw cliError(
-      'RELEASE_GITHUB_PRIVATE_KEY_PEM must be a valid RSA private key in PEM format',
-      'INVALID_PROVIDER_CONFIG'
-    )
+  const githubPrivateKeyPem = assertValidRsaPem(rawRunnerPrivateKey, 'RELEASE_GITHUB_PRIVATE_KEY_FILE')
+  const githubReaderPrivateKeyPem = assertValidRsaPem(rawReaderPrivateKey, 'RELEASE_GITHUB_READER_PRIVATE_KEY_FILE')
+  assertDistinctRsaKeyPairs(
+    githubPrivateKeyPem,
+    githubReaderPrivateKeyPem,
+    'RELEASE_GITHUB_READER_PRIVATE_KEY_FILE must be strictly separate from RELEASE_GITHUB_PRIVATE_KEY_FILE'
+  )
+
+  const rawLead = env.RELEASE_GITHUB_READER_REFRESH_LEAD_MS === undefined || env.RELEASE_GITHUB_READER_REFRESH_LEAD_MS === ''
+    ? String(DEFAULT_READER_REFRESH_LEAD_MS)
+    : String(env.RELEASE_GITHUB_READER_REFRESH_LEAD_MS).trim()
+  const githubReaderRefreshLeadMs = Number(rawLead)
+  if (!Number.isInteger(githubReaderRefreshLeadMs) || githubReaderRefreshLeadMs < 1000 || githubReaderRefreshLeadMs > 30 * 60 * 1000) {
+    throw cliError(`Invalid RELEASE_GITHUB_READER_REFRESH_LEAD_MS: ${rawLead}`, 'INVALID_PROVIDER_CONFIG')
   }
 
   const githubApiBase = validateServiceUrl(env.RELEASE_GITHUB_API_BASE, 'https://api.github.com', 'RELEASE_GITHUB_API_BASE')
@@ -204,6 +292,8 @@ export function parseEnabledProviderConfig(env = process.env) {
     githubOwner: ALLOWED_RELEASE_OWNER,
     githubAppId,
     githubInstallationId,
+    githubReaderAppId,
+    githubReaderInstallationId,
     cloudflareAccountId,
     cloudflareTokenId,
     allowedCfPermissionGroups: [...ALLOWED_CF_PERMISSION_GROUPS],
@@ -213,7 +303,10 @@ export function parseEnabledProviderConfig(env = process.env) {
     githubAppId,
     githubInstallationId,
     githubPrivateKeyPem,
-    githubReadToken,
+    githubReaderAppId,
+    githubReaderInstallationId,
+    githubReaderPrivateKeyPem,
+    githubReaderRefreshLeadMs,
     githubApiBase,
     cloudflareAccountId,
     cloudflareTokenId,
@@ -232,7 +325,8 @@ export function parseEnabledProviderConfig(env = process.env) {
 
 function assertProviderWiring(providers) {
   const checks = [
-    ['credentialBroker', ['mintGitHubMergeToken', 'mintGitHubReadToken', 'acquireCloudflareDeployToken', 'redact']],
+    ['credentialBroker', ['mintGitHubMergeToken', 'mintGitHubReadToken', 'acquireCloudflareDeployToken', 'registerSecret', 'redact']],
+    ['githubReaderProvider', ['getToken', 'invalidateToken', 'close', 'redact']],
     ['github', ['getPullRequest', 'getBranchHead', 'getBranchProtection', 'getReviews', 'getChecks', 'mergePullRequest']],
     ['cloudflare', ['deployWorker', 'rollbackWorker']],
     ['billingGuard', ['verify']],
@@ -257,8 +351,9 @@ function assertProviderWiring(providers) {
 }
 
 /**
- * Instantiates and wires the real ScopedCredentialBroker and all five release
- * adapters from validated trusted runtime configuration.
+ * Instantiates and wires the real ScopedCredentialBroker, separate
+ * GitHubReaderTokenProvider, and all five release adapters from validated
+ * trusted runtime configuration.
  */
 export function buildRuntimeProviders(providerCfg, { now = () => new Date().toISOString() } = {}) {
   const ghOrigin = new URL(providerCfg.githubApiBase).origin
@@ -281,10 +376,26 @@ export function buildRuntimeProviders(providerCfg, { now = () => new Date().toIS
     now,
   })
 
+  credentialBroker.registerSecret(providerCfg.githubReaderPrivateKeyPem)
+
+  const githubReaderProvider = new GitHubReaderTokenProvider({
+    appId: providerCfg.githubReaderAppId,
+    installationId: providerCfg.githubReaderInstallationId,
+    privateKeyPem: providerCfg.githubReaderPrivateKeyPem,
+    apiBase: providerCfg.githubApiBase,
+    allowedOrigins: [ghOrigin],
+    refreshLeadMs: providerCfg.githubReaderRefreshLeadMs,
+    now,
+    onSecretIssued: tok => credentialBroker.registerSecret(tok),
+    mergeAppId: providerCfg.githubAppId,
+    mergeInstallationId: providerCfg.githubInstallationId,
+    mergePrivateKeyPem: providerCfg.githubPrivateKeyPem,
+  })
+
   const github = new GitHubReleaseAdapter({
     apiBase: providerCfg.githubApiBase,
     pagesSiteBase: providerCfg.pagesOrigin,
-    readToken: providerCfg.githubReadToken,
+    readTokenProvider: githubReaderProvider,
     credentialBroker,
     allowedOrigins: [ghOrigin, pagesOrigin],
   })
@@ -322,6 +433,7 @@ export function buildRuntimeProviders(providerCfg, { now = () => new Date().toIS
 
   return assertProviderWiring({
     credentialBroker,
+    githubReaderProvider,
     github,
     cloudflare,
     billingGuard,
@@ -409,15 +521,28 @@ export async function startReleaseRunnerCli({
   const shutdown = async () => {
     if (shuttingDown) return
     shuttingDown = true
-    await runner.closeAll()
+    try {
+      await runner.closeAll()
+    } finally {
+      if (providers?.githubReaderProvider && typeof providers.githubReaderProvider.close === 'function') {
+        await providers.githubReaderProvider.close()
+      }
+    }
   }
 
-  return { runner, port: actualPort, host: cfg.bindHost, shutdown }
+  return {
+    runner,
+    port: actualPort,
+    host: cfg.bindHost,
+    githubReaderProvider: providers?.githubReaderProvider || null,
+    shutdown,
+  }
 }
 
 function collectEnvSecrets(env = process.env) {
   return [
     env.RELEASE_GITHUB_PRIVATE_KEY_PEM,
+    env.RELEASE_GITHUB_READER_PRIVATE_KEY_PEM,
     env.RELEASE_GITHUB_READ_TOKEN,
     env.RELEASE_CLOUDFLARE_API_TOKEN,
     env.RELEASE_CLOUDFLARE_POLICY_VERIFIER_TOKEN,

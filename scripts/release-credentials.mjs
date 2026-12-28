@@ -1,10 +1,11 @@
-import { createSign, timingSafeEqual } from 'node:crypto'
+import { createPublicKey, createSign, timingSafeEqual } from 'node:crypto'
 
 export const ALLOWED_RELEASE_REPO = 'rebelventures/rblvnt'
 export const ALLOWED_RELEASE_OWNER = 'rebelventures'
 export const ALLOWED_WORKER_NAME = 'rblvnt-agents'
 export const MAX_GITHUB_APP_JWT_SECONDS = 60
 export const MAX_GITHUB_INSTALL_TOKEN_TTL_MS = 65 * 60 * 1000 // GitHub App installation tokens are strictly 1h (5m clock slack)
+export const DEFAULT_READER_REFRESH_LEAD_MS = 5 * 60 * 1000 // T-5 min proactive renewal before reads
 export const MAX_CLOUDFLARE_TOKEN_TTL_DAYS = 90
 
 export const REQUIRED_GH_MERGE_PERMISSIONS = Object.freeze({
@@ -19,6 +20,19 @@ export const REQUIRED_GH_READ_PERMISSIONS = Object.freeze({
   pull_requests: 'read',
   checks: 'read',
   metadata: 'read',
+})
+
+/**
+ * Exact read-only permission set for the separate RBLVNT Release Reader App
+ * (#555/#561: App 6434857 / Installation 198590164 on rebelventures/rblvnt only).
+ * Includes Actions: read (intentionally excluded from the Merge/Runner App).
+ */
+export const REQUIRED_GH_READER_PERMISSIONS = Object.freeze({
+  actions: 'read',
+  checks: 'read',
+  contents: 'read',
+  metadata: 'read',
+  pull_requests: 'read',
 })
 
 export const ALLOWED_CF_PERMISSION_GROUPS = Object.freeze([
@@ -59,6 +73,18 @@ function check(ok, message, code = 'CREDENTIAL_POLICY_VIOLATION') {
 function safeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false
   return timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'))
+}
+
+/**
+ * Verifies two RSA private key PEMs belong to strictly distinct keypairs by
+ * comparing their canonical SPKI public key DER encodings.
+ */
+export function assertDistinctRsaKeyPairs(pemA, pemB, message = 'Runner and Reader GitHub Apps must not share the same RSA private key') {
+  const derA = createPublicKey(pemA).export({ type: 'spki', format: 'der' })
+  const derB = createPublicKey(pemB).export({ type: 'spki', format: 'der' })
+  const identical = derA.length === derB.length && timingSafeEqual(derA, derB)
+  check(!identical, message, 'SHARED_CREDENTIAL')
+  return true
 }
 
 function base64UrlEncode(input) {
@@ -191,6 +217,8 @@ export function redactSecrets(value, secrets = []) {
     out = out.replace(/\b(Bearer|token)\s+[A-Za-z0-9._-]{12,}/gi, '$1 [REDACTED]')
     out = out.replace(/\brblvnt_(?:apr|req|own)_[A-Za-z0-9]{16,}\b/g, '[REDACTED_IDENTITY_TOKEN]')
     out = out.replace(/\b(?:ghs|ghp|gho|ghu|github_pat)_[A-Za-z0-9_]{16,}\b/g, '[REDACTED_GH_TOKEN]')
+    const pemBlockRe = new RegExp('-----BEGIN [A-Z0-9 ]+PRIVATE ' + 'KEY-----[\\s\\S]*?-----END [A-Z0-9 ]+PRIVATE ' + 'KEY-----', 'g')
+    out = out.replace(pemBlockRe, '[REDACTED_PRIVATE_KEY]')
     return out
   }
 
@@ -622,7 +650,339 @@ export class ScopedCredentialBroker {
     }
   }
 
+  registerSecret(secret) {
+    if (typeof secret === 'string' && secret.trim().length >= 8) {
+      this._activeSecrets.add(secret.trim())
+    }
+  }
+
   redact(value) {
     return redactSecrets(value, [...this._activeSecrets, this.cloudflareAccountId].filter(Boolean))
+  }
+}
+
+/**
+ * In-memory short-lived GitHub installation token provider for the dedicated
+ * read-only RBLVNT Release Reader App (#555/#561: separate App ID, installation
+ * ID, and protected RSA private key file from the Merge/Runner App).
+ *
+ * - Verifies live installation metadata, non-suspended status, selected-only
+ *   repository selection, exact #555 reader permission set (actions/checks/
+ *   contents/metadata/pull_requests: read), single-repo scope, and bounded <=65m
+ *   expiry on every mint/renewal.
+ * - Refreshes proactively before reads at T - 5 min (refreshLeadMs).
+ * - Coalesces concurrent refreshes into a single in-flight mint (single-flight).
+ * - Fails closed without stale-token or merge-token fallback on any error.
+ * - Revokes superseded tokens immediately on renewal and active tokens on close().
+ */
+export class GitHubReaderTokenProvider {
+  constructor({
+    appId,
+    installationId,
+    privateKeyPem,
+    apiBase = 'https://api.github.com',
+    repo = ALLOWED_RELEASE_REPO,
+    owner = ALLOWED_RELEASE_OWNER,
+    refreshLeadMs = DEFAULT_READER_REFRESH_LEAD_MS,
+    allowedOrigins = null,
+    fetchImpl = globalThis.fetch,
+    timeoutMs = 15000,
+    now = () => new Date().toISOString(),
+    onSecretIssued = null,
+    mergeAppId = null,
+    mergeInstallationId = null,
+    mergePrivateKeyPem = null,
+  } = {}) {
+    check(repo === ALLOWED_RELEASE_REPO, `Disallowed repository for Reader provider: ${String(repo)}`, 'INVALID_REPO')
+    check(owner === ALLOWED_RELEASE_OWNER, `Disallowed owner for Reader provider: ${String(owner)}`, 'CREDENTIAL_POLICY_MISMATCH')
+    check(appId !== null && appId !== undefined && /^[0-9]{1,20}$/.test(String(appId).trim()), 'Numeric Reader GitHub App ID required', 'INVALID_APP_CONFIG')
+    check(installationId !== null && installationId !== undefined && /^[0-9]{1,20}$/.test(String(installationId).trim()), 'Numeric Reader GitHub Installation ID required', 'INVALID_APP_CONFIG')
+    check(typeof privateKeyPem === 'string' && privateKeyPem.includes('PRIVATE KEY'), 'Valid Reader RSA private key PEM required', 'INVALID_APP_CONFIG')
+    check(Number.isFinite(refreshLeadMs) && refreshLeadMs >= 1000 && refreshLeadMs <= 30 * 60 * 1000, 'Valid refreshLeadMs (1s-30m) required', 'INVALID_TTL')
+
+    this.appId = String(appId).trim()
+    this.installationId = String(installationId).trim()
+    this.privateKeyPem = privateKeyPem
+    this.apiBase = apiBase.replace(/\/+$/, '')
+    this.repo = repo
+    this.owner = owner
+    this.refreshLeadMs = refreshLeadMs
+    this.allowedOrigins = new Set(allowedOrigins || [new URL(this.apiBase).origin])
+    this.fetchImpl = fetchImpl
+    this.timeoutMs = timeoutMs
+    this.now = now
+    this.onSecretIssued = typeof onSecretIssued === 'function' ? onSecretIssued : null
+
+    if (mergeAppId != null) {
+      check(String(mergeAppId).trim() !== this.appId, 'Reader App ID must be strictly separate from Merge/Runner App ID', 'SHARED_CREDENTIAL')
+    }
+    if (mergeInstallationId != null) {
+      check(String(mergeInstallationId).trim() !== this.installationId, 'Reader Installation ID must be strictly separate from Merge/Runner Installation ID', 'SHARED_CREDENTIAL')
+    }
+    if (mergePrivateKeyPem) {
+      assertDistinctRsaKeyPairs(this.privateKeyPem, mergePrivateKeyPem)
+    }
+
+    this._activeSecrets = new Set([this.privateKeyPem])
+    this._current = null
+    this._refreshPromise = null
+    this._closed = false
+    this._stats = { mints: 0, revocations: 0, coalescedWaits: 0 }
+  }
+
+  _assertAllowedUrl(urlStr) {
+    const u = new URL(urlStr)
+    const isLocalhost = u.hostname === '127.0.0.1' || u.hostname === 'localhost'
+    check(u.protocol === 'https:' || (u.protocol === 'http:' && isLocalhost), `Disallowed protocol for Reader credential call: ${u.protocol}`, 'UNSAFE_URL')
+    check(this.allowedOrigins.has(u.origin), `Origin outside Reader provider allowlist: ${u.origin}`, 'UNSAFE_URL')
+    return u.toString()
+  }
+
+  _assertExactReaderPermissions(perms, contextLabel) {
+    check(perms && typeof perms === 'object' && !Array.isArray(perms), `${contextLabel} missing permissions object`, 'CREDENTIAL_POLICY_MISMATCH')
+    const expectedKeys = Object.keys(REQUIRED_GH_READER_PERMISSIONS).sort()
+    const actualKeys = Object.keys(perms).sort()
+    for (const k of actualKeys) {
+      check(
+        Object.hasOwn(REQUIRED_GH_READER_PERMISSIONS, k),
+        `${contextLabel} holds unallowlisted extra permission: ${k}`,
+        'EXCESSIVE_PRIVILEGE'
+      )
+      check(
+        perms[k] === REQUIRED_GH_READER_PERMISSIONS[k],
+        `${contextLabel} permission level violation for ${k}: expected ${REQUIRED_GH_READER_PERMISSIONS[k]}, got ${String(perms[k])}`,
+        'EXCESSIVE_PRIVILEGE'
+      )
+    }
+    for (const k of expectedKeys) {
+      check(
+        Object.hasOwn(perms, k) && perms[k] === REQUIRED_GH_READER_PERMISSIONS[k],
+        `${contextLabel} missing required reader permission: ${k}`,
+        'CREDENTIAL_SCOPE_MISMATCH'
+      )
+    }
+  }
+
+  async _revokeLease(lease, { suppressError = false } = {}) {
+    if (!lease || lease.revoked || typeof lease.token !== 'string' || lease.token.length < 20) return false
+    lease.revoked = true
+    try {
+      const revokeUrl = this._assertAllowedUrl(`${this.apiBase}/installation/token`)
+      const revRes = await this.fetchImpl(revokeUrl, {
+        method: 'DELETE',
+        redirect: 'error',
+        signal: AbortSignal.timeout(this.timeoutMs),
+        headers: {
+          Authorization: `Bearer ${lease.token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'rblvnt-trusted-release-dispatcher/1.0',
+        },
+      })
+      await readResponseText(revRes)
+      const ok = revRes.status === 204 || revRes.ok || revRes.status === 401
+      if (ok) this._stats.revocations += 1
+      if (!ok && !suppressError) {
+        check(false, `GitHub Reader token revocation failed with HTTP ${revRes.status}`, 'CREDENTIAL_REVOKE_FAILED')
+      }
+      return ok
+    } catch (err) {
+      if (suppressError) return false
+      throw err
+    }
+  }
+
+  async _mintAndVerifyLease(repo) {
+    check(!this._closed, 'GitHub Reader token provider is closed', 'CREDENTIAL_PROVIDER_CLOSED')
+    const repoName = repo.split('/')[1]
+    const nowMs = Date.parse(this.now())
+    check(Number.isFinite(nowMs), 'Invalid clock timestamp in Reader token provider', 'INVALID_TIME')
+    const nowSec = Math.floor(nowMs / 1000)
+
+    const jwt = createGitHubAppJwt({
+      appId: this.appId,
+      privateKeyPem: this.privateKeyPem,
+      nowSec,
+    })
+
+    // 1. Live Reader installation inspection BEFORE minting
+    const installUrl = this._assertAllowedUrl(
+      `${this.apiBase}/app/installations/${encodeURIComponent(this.installationId)}`
+    )
+    const instRes = await this.fetchImpl(installUrl, {
+      method: 'GET',
+      redirect: 'error',
+      signal: AbortSignal.timeout(this.timeoutMs),
+      headers: {
+        Authorization: `Bearer ${jwt}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'rblvnt-trusted-release-dispatcher/1.0',
+      },
+    })
+    const instText = await readResponseText(instRes)
+    check(instRes.ok, `GitHub Reader installation policy check failed (HTTP ${instRes.status})`, 'UNVERIFIED_CREDENTIAL_POLICY')
+    const inst = parseJsonSafe(instText)
+    check(inst && typeof inst === 'object', 'GitHub Reader installation payload missing', 'UNVERIFIED_CREDENTIAL_POLICY')
+    check(String(inst.id) === this.installationId, 'GitHub Reader installation ID mismatch', 'CREDENTIAL_POLICY_MISMATCH')
+    check(String(inst.app_id) === this.appId, 'GitHub Reader App ID mismatch', 'CREDENTIAL_POLICY_MISMATCH')
+    check(inst.account?.login === this.owner, `GitHub Reader installation bound to wrong owner: ${String(inst.account?.login)}`, 'CREDENTIAL_POLICY_MISMATCH')
+    check(inst.suspended_at == null, 'GitHub Reader installation is suspended', 'CREDENTIAL_INACTIVE')
+    check(
+      inst.repository_selection === 'selected',
+      `GitHub Reader installation must use selected repositories only (got ${String(inst.repository_selection)})`,
+      'EXCESSIVE_PRIVILEGE'
+    )
+    this._assertExactReaderPermissions(inst.permissions, 'GitHub Reader installation')
+
+    // 2. Mint single-repo short-lived Reader installation token
+    const mintUrl = this._assertAllowedUrl(
+      `${this.apiBase}/app/installations/${encodeURIComponent(this.installationId)}/access_tokens`
+    )
+    const res = await this.fetchImpl(mintUrl, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(this.timeoutMs),
+      headers: {
+        Authorization: `Bearer ${jwt}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'Content-Type': 'application/json',
+        'User-Agent': 'rblvnt-trusted-release-dispatcher/1.0',
+      },
+      body: JSON.stringify({
+        repositories: [repoName],
+        permissions: REQUIRED_GH_READER_PERMISSIONS,
+      }),
+    })
+    const mintText = await readResponseText(res)
+    check(res.ok, `GitHub Reader installation token mint failed with HTTP ${res.status}`, 'CREDENTIAL_MINT_FAILED')
+    const data = parseJsonSafe(mintText)
+    check(typeof data?.token === 'string' && data.token.length >= 20, 'GitHub Reader installation token missing from response', 'CREDENTIAL_MINT_FAILED')
+
+    const token = data.token
+    this._activeSecrets.add(token)
+    if (this.onSecretIssued) this.onSecretIssued(token)
+    const candidateLease = { token, revoked: false }
+
+    try {
+      check(typeof data.expires_at === 'string' && Number.isFinite(Date.parse(data.expires_at)), 'GitHub Reader token missing expires_at', 'CREDENTIAL_MINT_FAILED')
+      const expiresAtMs = Date.parse(data.expires_at)
+      check(expiresAtMs > nowMs, 'Minted GitHub Reader token is already expired', 'CREDENTIAL_EXPIRED')
+      check(
+        expiresAtMs - nowMs <= MAX_GITHUB_INSTALL_TOKEN_TTL_MS,
+        `Minted GitHub Reader token TTL exceeds short-lived limit (${Math.round((expiresAtMs - nowMs) / 60000)}m > 65m)`,
+        'CREDENTIAL_TTL_EXCEEDED'
+      )
+      check(data.repository_selection === 'selected', 'GitHub Reader token must be restricted to selected repository only', 'EXCESSIVE_PRIVILEGE')
+      check(
+        Array.isArray(data.repositories) &&
+        data.repositories.length === 1 &&
+        data.repositories[0]?.full_name === ALLOWED_RELEASE_REPO,
+        'GitHub Reader token must explicitly enumerate single allowed repository rebelventures/rblvnt',
+        'EXCESSIVE_PRIVILEGE'
+      )
+      this._assertExactReaderPermissions(data.permissions, 'GitHub Reader installation token')
+
+      return {
+        token,
+        expiresAt: data.expires_at,
+        expiresAtMs,
+        permissions: { ...data.permissions },
+        revoked: false,
+      }
+    } catch (err) {
+      await this._revokeLease(candidateLease, { suppressError: true })
+      throw err
+    }
+  }
+
+  async _refresh(repo) {
+    const previous = this._current
+    try {
+      const next = await this._mintAndVerifyLease(repo)
+      if (this._closed) {
+        this._current = null
+        await this._revokeLease(next, { suppressError: true })
+        if (previous && !previous.revoked) {
+          await this._revokeLease(previous, { suppressError: true })
+        }
+        check(false, 'GitHub Reader token provider closed during refresh', 'CREDENTIAL_PROVIDER_CLOSED')
+      }
+      this._current = next
+      this._stats.mints += 1
+      if (previous && !previous.revoked && previous.token !== next.token) {
+        await this._revokeLease(previous, { suppressError: true })
+      }
+      return next.token
+    } catch (err) {
+      // Fail closed: NEVER fall back to stale, expiring, or unverified cached token
+      if (this._current === previous) this._current = null
+      if (previous && !previous.revoked) {
+        await this._revokeLease(previous, { suppressError: true })
+      }
+      throw err
+    }
+  }
+
+  async getToken({ repo = ALLOWED_RELEASE_REPO } = {}) {
+    check(!this._closed, 'GitHub Reader token provider is closed', 'CREDENTIAL_PROVIDER_CLOSED')
+    check(repo === ALLOWED_RELEASE_REPO, `Disallowed repository for GitHub Reader token: ${String(repo)}`, 'INVALID_REPO')
+
+    const nowMs = Date.parse(this.now())
+    check(Number.isFinite(nowMs), 'Invalid clock timestamp in Reader token provider', 'INVALID_TIME')
+
+    if (this._current && !this._current.revoked && (this._current.expiresAtMs - nowMs) > this.refreshLeadMs) {
+      return this._current.token
+    }
+
+    if (this._refreshPromise) {
+      this._stats.coalescedWaits += 1
+      return await this._refreshPromise
+    }
+
+    this._refreshPromise = this._refresh(repo).finally(() => {
+      this._refreshPromise = null
+    })
+    return await this._refreshPromise
+  }
+
+  async invalidateToken(token = null) {
+    const current = this._current
+    if (!current) return false
+    if (token && !safeEqual(current.token, token)) return false
+    this._current = null
+    return await this._revokeLease(current, { suppressError: true })
+  }
+
+  async close() {
+    this._closed = true
+    if (this._refreshPromise) {
+      try { await this._refreshPromise } catch {}
+    }
+    const active = this._current
+    this._current = null
+    if (active && !active.revoked) {
+      await this._revokeLease(active, { suppressError: true })
+    }
+    return {
+      closed: true,
+      mints: this._stats.mints,
+      revocations: this._stats.revocations,
+      coalescedWaits: this._stats.coalescedWaits,
+    }
+  }
+
+  getStats() {
+    return {
+      ...this._stats,
+      closed: this._closed,
+      hasActiveToken: Boolean(this._current && !this._current.revoked),
+      activeExpiresAt: this._current?.expiresAt || null,
+    }
+  }
+
+  redact(value) {
+    return redactSecrets(value, [...this._activeSecrets])
   }
 }
