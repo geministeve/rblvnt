@@ -1,7 +1,7 @@
-# #311 Windows Release Runner Setup, Provider Wiring & Activation Runbook (`#469`, `#490`)
+# #311 Windows Release Runner Setup, Provider Wiring & Activation Runbook (`#469`, `#490`, `#549`)
 
-> **Status:** Staged $0 preparation & `#490` enabled CLI provider wiring fix. `#420` production hold remains active and `RELEASE_DISPATCHER_ENABLED` defaults to `false`. Zero live installs, grants, credentials, or production activation.
-> **Base:** Stacked cleanly on PR `#56` (`2bc26f2b2bedc491de7a57174c777ff07d9bd867`). Zero edits to `TRUSTED_RUNNER_FILES` — verified `#52` six-file manifest SHA-256 `7c5165d3dbb012a561e8dad7069dd672238efdfb865cc1b27b30016909a7f430` is preserved unchanged.
+> **Status:** Staged $0 preparation, `#490` enabled CLI provider wiring fix, and `#549` independent zero-bypass Ruleset verification correction. `#420` production hold remains active and `RELEASE_DISPATCHER_ENABLED` defaults to `false`. Zero live provider grants, credentials, or production activation.
+> **Code Pin:** After Sirena approves and merges this `#549` correction, refresh the staged 7 files (`6 TRUSTED_RUNNER_FILES` + `scripts/release-runner-cli.mjs`) on NUKie and record the updated 6-file `RELEASE_TRUSTED_MANIFEST_SHA256` from `--print-manifest` (superseding the prior `#52`/`#60` hash `7c5165d3dbb012a561e8dad7069dd672238efdfb865cc1b27b30016909a7f430`).
 
 ---
 
@@ -24,7 +24,7 @@
      ```powershell
      icacls "C:\opt\rblvnt-release-runner" /inheritance:r /grant:r "Administrators:(OI)(CI)(F)" "SYSTEM:(OI)(CI)(F)" "rblvnt-runner:(OI)(CI)(RX)"
      ```
-   - Verify the 6-file cryptographic manifest pin (`7c5165d3dbb012a561e8dad7069dd672238efdfb865cc1b27b30016909a7f430`) and record the exact `scripts/release-runner-cli.mjs` SHA-256:
+   - Compute and pin the 6-file cryptographic manifest SHA-256 for the Sirena-approved commit SHA and record the exact `scripts/release-runner-cli.mjs` SHA-256:
      ```powershell
      & "C:\Program Files\nodejs\node.exe" "C:\opt\rblvnt-release-runner\scripts\release-runner-cli.mjs" --print-manifest
      Get-FileHash "C:\opt\rblvnt-release-runner\scripts\release-runner-cli.mjs" -Algorithm SHA256
@@ -48,7 +48,7 @@ RELEASE_RUNNER_HOST=127.0.0.1
 RELEASE_RUNNER_PORT=8788
 RELEASE_TRUSTED_CODE_ROOT=C:\opt\rblvnt-release-runner
 RELEASE_TRUSTED_COMMIT_SHA=<approved-40-char-sha>
-RELEASE_TRUSTED_MANIFEST_SHA256=7c5165d3dbb012a561e8dad7069dd672238efdfb865cc1b27b30016909a7f430
+RELEASE_TRUSTED_MANIFEST_SHA256=<64-char-sha256-from---print-manifest>
 RELEASE_STATE_DB_PATH=C:\ProgramData\rblvnt-release-runner\state.sqlite
 ```
 
@@ -67,10 +67,10 @@ Prefer ACL-protected files under `C:\ProgramData\rblvnt-release-runner\secrets\`
 
 | Variable (or `*_FILE` path) | Purpose & Separation Rule |
 |---|---|
-| `RELEASE_GITHUB_APP_ID` | Dedicated single-repo GitHub App ID (`rebelventures/rblvnt` only) |
+| `RELEASE_GITHUB_APP_ID` | Dedicated single-repo GitHub App ID (`rebelventures/rblvnt` only; `Contents: R/W`, `Pull Requests: R/W`, `Checks: R`, `Metadata: R`; **omit `Actions`**, `Workflows`, `Administration`, `Secrets`) |
 | `RELEASE_GITHUB_INSTALLATION_ID` | Exact pinned installation ID (`repository_selection: selected`) |
 | `RELEASE_GITHUB_PRIVATE_KEY_FILE` (or `_PEM`) | GitHub App RSA private key PEM (validated via `createPrivateKey` at startup) |
-| `RELEASE_GITHUB_READ_TOKEN_FILE` (or `_TOKEN`) | Read-only GitHub token (`Contents`, `Pull Requests`, `Checks`, `Actions`, `Metadata: Read`) |
+| `RELEASE_GITHUB_READ_TOKEN_FILE` (or `_TOKEN`) | Separate read-only GitHub token (`Contents`, `Pull Requests`, `Checks`, **`Actions`**, `Metadata: Read`; zero `Administration` / ruleset write). `Actions: Read` belongs **only** on this separate read token, never on the merge App (`#549`). |
 | `RELEASE_CLOUDFLARE_ACCOUNT_ID` | Single pinned Cloudflare account ID |
 | `RELEASE_CLOUDFLARE_TOKEN_ID` | Exact pinned Cloudflare deploy token ID |
 | `RELEASE_CLOUDFLARE_API_TOKEN_FILE` (or `_TOKEN`) | Scoped `<=90d` deploy token (`Workers Scripts: Edit/Read` on `rblvnt-agents` only; 7 negative probes must return `403`) |
@@ -87,8 +87,15 @@ Provision three distinct revocable identities in `state.sqlite` with zero shared
 - **Requestor:** `geministeve` (matches PR author / Steve execution identity; cannot self-approve)
 - **Owner:** `sergio-owner` (emergency identity/authorization revocation authority)
 
-### 4C. Post-MR01 Live Protection & Data-Branch Baseline
-- **Active GitHub Rulesets (`#501`):** `main` (`30636137`, requires `main-tests`, `bypass_actors: []`) and `rblvnt.agents` (`30636166`, requires `worker-tests`, `bypass_actors: []`). The runner verifies both live before any mutation and fails closed on any bypass actor (`BYPASS_DETECTED`).
+### 4C. Post-MR01 Live Protection, `#549` Independent Bypass Verification & Data-Branch Baseline
+- **Active GitHub Rulesets (`#501`, `#549`):** `main` (`30636137`, requires `main-tests`, strict, integration `15368`, `bypass_actors: []`) and `rblvnt.agents` (`30636166`, requires `worker-tests`, strict, integration `15368`, `bypass_actors: []`).
+- **Restricted `bypass_actors` Visibility (`#549`):** GitHub restricts `bypass_actors` visibility on `GET /repos/{owner}/{repo}/rulesets/{id}` to ruleset writers, so the least-privilege runner read token cannot observe `bypass_actors` directly (and MUST NOT be granted GitHub `Administration` / ruleset-write permissions). The runner preserves fail-closed defaults (`bypassCount: 1` whenever `bypass_actors` is omitted or non-empty). When `bypass_actors` is redacted on live active rulesets, the independent authorized reviewer outside the runner (Sirena, using her existing `approver` identity and external GitHub connector) submits short-lived (`<= 5 min`, no snapshot fallback), single-use zero-bypass verification evidence via signed `POST /v1/ruleset-verifications` bound to:
+  - exact `repo` and `branch`,
+  - exact live `rulesetVersions` (`id`, `enforcement: "active"`, `updatedAt`, `rulesDigest`),
+  - exact `prNumber`, `headSha`, `baseSha`, and `integrationSha`,
+  - exact `attemptId` and `phase` (`preflight`, `deploy_worker`, `merge_pr`, `verify_pages`, and `revert_pr` for rollback PR merges),
+  - unique `evidenceNonce`, `enforced: true`, `bypassCount: 0`, and `bypassActors: []`.
+  Any absent, stale/expired, replayed, changed-ruleset-version, mismatched, self-verified, revoked-verifier, or non-empty evidence is rejected fail-closed before any mutation.
 - **Dedicated `data` Branch (`#500`/`#501`):** All four scheduled publishers write exclusively to `refs/heads/data`, eliminating routine bot `BASE_DRIFT` on `main` and `rblvnt.agents`. The runner rejects `baseBranch: "data"` (`INVALID_BASE`).
 
 ---
@@ -96,14 +103,16 @@ Provision three distinct revocable identities in `state.sqlite` with zero shared
 ## 5. Outstanding Owner-Only & Maintainer-Only Actions, Activation & Rollback
 
 ### Outstanding Provisioning Before Activation (All $0)
-1. **Fork Owner (`geministeve`) — Fork Sync:** Fast-forward `geministeve/rblvnt:main` to `rebelventures/rblvnt:main` (`2f07e1ed`) and `geministeve/rblvnt:rblvnt.agents` to `rebelventures/rblvnt:rblvnt.agents` (`7d922cd0`) with zero force pushes.
-2. **Windows Admin / Owner (NUC11PAHi7):** Run prepared `Stage-Disabled.ps1` (`#492`) as Administrator to install OS Node 24 LTS, create `rblvnt-runner`, apply ACLs, and register the disabled startup task.
-3. **Owner (`sergio-owner`) — Provider Grants (Only After Sirena Approves `#50` + `#52` + `#56` + `#490` Fix):**
-   - Create dedicated single-repo GitHub App (`Contents: R/W`, `Pull Requests: R/W`, `Checks: R`, `Actions: R`, `Metadata: R`, zero `Workflows`/`Administration`/`Secrets`, zero Ruleset bypasses) + separate read-only token.
+1. **Completed Prerequisites (`#545`, `#548`):**
+   - Fork branches (`geministeve/rblvnt:main` and `rblvnt.agents`) are synced cleanly via SteveSync 2 with zero force pushes.
+   - NUC11PAHi7 disabled Windows staging passed 2/2 restarts under dedicated `rblvnt-runner` (`SeBatchLogonRight`, loopback only, durable SQLite, writes rejected `503`); task remains stopped and disabled.
+2. **Owner (`sergio-owner`) — Provider Grants (Only After Sirena Approves `#549` Fix):**
+   - Create dedicated single-repo GitHub App with **strictly** `Contents: R/W`, `Pull Requests: R/W`, `Checks: R`, `Metadata: R` (**omit `Actions`**, zero `Workflows`/`Administration`/`Secrets`, zero Ruleset bypasses) — matching `REQUIRED_GH_MERGE_PERMISSIONS` in `scripts/release-credentials.mjs`.
+   - Create separate read-only GitHub token (`RELEASE_GITHUB_READ_TOKEN` in Section 4A) with `Contents`, `Pull Requests`, `Checks`, **`Actions`**, `Metadata: Read` (zero write or `Administration` permissions).
    - Create `<=90d` Cloudflare Workers Scripts Edit token scoped strictly to `rblvnt-agents` + strictly separate read-only Policy Verifier token (`Account API Tokens: Read`, `Workers Scripts: Read`).
    - Provision private transport (`cloudflared` + Cloudflare Access Service Tokens, $0) to `127.0.0.1:8788` and Lab audit token.
    - Provision the 3 SQLite identities (`rebelventures`, `geministeve`, `sergio-owner`) and grant explicit Owner activation authority lifting `#420`.
-4. **Maintainer (`rebelventures` / Sirena):** Review and merge approved PRs (`#50`, `#52`, `#56`, and `#490` fix), refresh pinned SHA + CLI SHA-256 on `C:\opt\rblvnt-release-runner`, run `--check-config` with enabled config, and verify live `/healthz` + supervised first release.
+3. **Maintainer (`rebelventures` / Sirena):** Review and merge approved `#549` fix PR, refresh the 7 staged files + updated 6-file `RELEASE_TRUSTED_MANIFEST_SHA256` (`--print-manifest`) + CLI SHA-256 on `C:\opt\rblvnt-release-runner`, run `--check-config` with enabled config, verify live `/healthz`, and execute the first supervised release using live independent zero-bypass ruleset verification (`POST /v1/ruleset-verifications`).
 
 ### Activation Sequence
 1. Keep `RELEASE_DISPATCHER_ENABLED=false` while staging files, ACLs, secret files, and SQLite identities.
