@@ -885,8 +885,19 @@ test('#311/#490 enabled launcher authorizes, executes full release, enforces MR0
       assert.ok(mock.state.cfPolicyChecks >= 1)
       assert.equal(mock.state.cfProbeCalls.length, 7)
       assert.equal(mock.state.mintedTokens.length, mock.state.revokedTokens.length)
-      assert.equal(mock.state.labAuditPosts.length, 1)
-      assert.match(mock.state.labAuditPosts[0].args.note, /Release audit \[succeeded\]/)
+      assert.ok(mock.state.labAuditPosts.length >= 3, 'Expected Lab audit receipts for rejected and succeeded attempts')
+      assert.ok(
+        mock.state.labAuditPosts.some(p => /Release audit \[succeeded\]/.test(p.args.note)),
+        'Expected succeeded Lab audit receipt'
+      )
+      assert.ok(
+        mock.state.labAuditPosts.some(p => /BYPASS_DETECTED/.test(p.args.note)),
+        'Expected BYPASS_DETECTED Lab audit receipt'
+      )
+      assert.ok(
+        mock.state.labAuditPosts.some(p => /CI_FAILED/.test(p.args.note)),
+        'Expected CI_FAILED Lab audit receipt'
+      )
       assert.ok(!JSON.stringify(mock.state.labAuditPosts).includes(TEST_CF_DEPLOY_TOKEN))
       assert.ok(!JSON.stringify(mock.state.labAuditPosts).includes(TEST_LAB_AUDIT_TOKEN))
 
