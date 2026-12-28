@@ -54,7 +54,6 @@ async function startIsolatedGitHubFixture() {
       { filename: 'scripts/github-branch-sync.mjs', sha: '11'.repeat(20), status: 'added' },
       { filename: 'scripts/rblvnt-fork-sync-mcp.mjs', sha: '22'.repeat(20), status: 'added' },
     ],
-    // Simulate GitHub REST API redaction of bypass_actors for non-admin public_repo token (#534)
     rulesetDetails: {
       '30636137': omitBypassActors(RULESET_MAIN_SPEC, 30636137),
       '30636166': omitBypassActors(RULESET_WORKER_SPEC, 30636166),
@@ -66,10 +65,9 @@ async function startIsolatedGitHubFixture() {
     ],
     reviews: [
       { user: { login: 'rebelventures' }, state: 'APPROVED', commit_id: PR_OLD_HEAD_SHA },
-      // Self-approval on new head MUST be ignored!
       { user: { login: 'geministeve' }, state: 'APPROVED', commit_id: PR_NEW_MERGE_SHA },
     ],
-    mergeUpstreamCalls: [],
+    patchRefCalls: [],
     updateBranchCalls: [],
     checkRunCalls: 0,
   }
@@ -101,6 +99,14 @@ async function startIsolatedGitHubFixture() {
       const br = decodeURIComponent(p.slice('/repos/geministeve/rblvnt/git/ref/heads/'.length))
       return state.forkHeads[br] ? send(200, { object: { sha: state.forkHeads[br] } }) : send(404, {})
     }
+    if (m === 'PATCH' && p.startsWith('/repos/geministeve/rblvnt/git/refs/heads/')) {
+      const br = decodeURIComponent(p.slice('/repos/geministeve/rblvnt/git/refs/heads/'.length))
+      const body = JSON.parse(raw || '{}')
+      state.patchRefCalls.push({ branch: br, ...body })
+      if (body.force !== false) return send(400, { message: 'force:false required' })
+      state.forkHeads[br] = body.sha
+      return send(200, { ref: `refs/heads/${br}`, object: { sha: body.sha } })
+    }
     if (m === 'GET' && p.startsWith('/repos/rebelventures/rblvnt/compare/')) {
       if (p.includes(PR_OLD_HEAD_SHA)) return send(200, { ahead_by: 1, behind_by: 3, status: 'diverged' })
       if (p.includes(PR_NEW_MERGE_SHA)) return send(200, { ahead_by: 1, behind_by: 0, status: 'ahead' })
@@ -111,12 +117,6 @@ async function startIsolatedGitHubFixture() {
         behind_by: state.forkBehindBy,
         status: state.forkAheadBy > 0 ? 'diverged' : 'behind',
       })
-    }
-    if (m === 'POST' && p === '/repos/geministeve/rblvnt/merge-upstream') {
-      const body = JSON.parse(raw || '{}')
-      state.mergeUpstreamCalls.push(body)
-      state.forkHeads[body.branch] = state.upstreamHeads[body.branch]
-      return send(200, { merge_type: 'fast-forward' })
     }
     if (m === 'GET' && p === '/repos/rebelventures/rblvnt/rulesets') {
       return send(200, Object.values(state.rulesetDetails).map(r => ({ id: r.id, name: r.name, enforcement: r.enforcement })))
@@ -263,7 +263,7 @@ test('#524 local stdio MCP server fails closed with missing_credential before an
     const preview = await client.callTool('sync_fork_branch', { branch: 'main' })
     assert.equal(preview.isError, true)
     assert.deepEqual(preview.payload, { error: 'missing_credential' })
-    assert.equal(mock.state.githubCalls, 0, 'Must make zero GitHub calls when GITHUB_PAT is missing')
+    assert.equal(mock.state.githubCalls, 0)
 
     const exit = await client.close()
     client = null
@@ -275,23 +275,21 @@ test('#524 local stdio MCP server fails closed with missing_credential before an
   }
 })
 
-test('#524/#534 local stdio MCP server demonstrates isolated fast-forward fork sync, stale PR update with redacted bypass_actors, resumable CI verification, and independent reapproval', async () => {
+test('#524/#534/#539 local stdio MCP server demonstrates pinned force:false fork sync, stale PR update with redacted bypass_actors, resumable CI verification, and independent reapproval', async () => {
   const mock = await startIsolatedGitHubFixture()
   let client = null
   try {
     client = startMcpClient({ GITHUB_PAT: TEST_PAT, GITHUB_API_BASE: mock.baseUrl })
     await client.request('initialize', {})
 
-    // 1. Fork fast-forward preview + exact-SHA fast-forward sync (main & rblvnt.agents)
     const mainPreview = await client.callTool('sync_fork_branch', { branch: 'main' })
     assert.equal(mainPreview.isError, false)
     assert.equal(mainPreview.payload.status, 'preview')
     assert.equal(mainPreview.payload.updated, false)
     assert.equal(mainPreview.payload.forkSha, STALE_FORK_MAIN_SHA)
     assert.equal(mainPreview.payload.upstreamSha, UPSTREAM_MAIN_SHA)
-    assert.equal(mock.state.mergeUpstreamCalls.length, 0)
+    assert.equal(mock.state.patchRefCalls.length, 0)
 
-    // Partial SHA args rejected fail-closed
     const badArgs = await client.callTool('sync_fork_branch', { branch: 'main', expectedForkSha: STALE_FORK_MAIN_SHA })
     assert.equal(badArgs.isError, true)
     assert.equal(badArgs.payload.error, 'INVALID_ARGS')
@@ -305,6 +303,7 @@ test('#524/#534 local stdio MCP server demonstrates isolated fast-forward fork s
     assert.equal(mainSync.payload.status, 'fast_forwarded')
     assert.equal(mainSync.payload.updated, true)
     assert.equal(mainSync.payload.headSha, UPSTREAM_MAIN_SHA)
+    assert.deepEqual(mock.state.patchRefCalls[0], { branch: 'main', sha: UPSTREAM_MAIN_SHA, force: false })
 
     const workerPreview = await client.callTool('sync_fork_branch', { branch: 'rblvnt.agents' })
     const workerSync = await client.callTool('sync_fork_branch', {
@@ -315,9 +314,9 @@ test('#524/#534 local stdio MCP server demonstrates isolated fast-forward fork s
     assert.equal(workerSync.isError, false)
     assert.equal(workerSync.payload.status, 'fast_forwarded')
     assert.equal(workerSync.payload.headSha, UPSTREAM_WORKER_SHA)
-    assert.equal(mock.state.mergeUpstreamCalls.length, 2)
+    assert.equal(mock.state.patchRefCalls.length, 2)
+    assert.deepEqual(mock.state.patchRefCalls[1], { branch: 'rblvnt.agents', sha: UPSTREAM_WORKER_SHA, force: false })
 
-    // 2. Stale PR preview with redacted bypass_actors (#534) -> 0 PUTs
     const prPreview = await client.callTool('update_pr_branch', { prNumber: 61 })
     assert.equal(prPreview.isError, false)
     assert.equal(prPreview.payload.status, 'preview')
@@ -329,7 +328,6 @@ test('#524/#534 local stdio MCP server demonstrates isolated fast-forward fork s
     assert.equal(prPreview.payload.requiresMaintainerProtectionCheck, true)
     assert.equal(mock.state.updateBranchCalls.length, 0)
 
-    // 3. Stale PR update -> delayed 202 returns update_pending (1 PUT total)
     const firstUpdate = await client.callTool('update_pr_branch', {
       prNumber: 61,
       expectedHeadSha: prPreview.payload.headSha,
@@ -344,7 +342,6 @@ test('#524/#534 local stdio MCP server demonstrates isolated fast-forward fork s
     assert.equal(firstUpdate.payload.writeAccepted, true)
     assert.equal(mock.state.updateBranchCalls.length, 1)
 
-    // 4. Read-only resume -> head settles, CI queued -> ci_pending (still 1 PUT total!)
     mock.advanceHeadNow()
     const secondCheck = await client.callTool('verify_pr_branch_update', {
       ...firstUpdate.payload.resumeContext,
@@ -362,7 +359,6 @@ test('#524/#534 local stdio MCP server demonstrates isolated fast-forward fork s
     assert.equal(secondCheck.payload.requiresIndependentReapproval, true)
     assert.equal(mock.state.updateBranchCalls.length, 1)
 
-    // 5. Read-only resume -> CI passes green -> ok: true, still requires independent reapproval & maintainer bypass check
     const thirdCheck = await client.callTool('verify_pr_branch_update', {
       ...secondCheck.payload.resumeContext,
       maxHeadPolls: 1,
@@ -381,7 +377,6 @@ test('#524/#534 local stdio MCP server demonstrates isolated fast-forward fork s
     assert.equal(thirdCheck.payload.independentApprovalVerified, false)
     assert.equal(thirdCheck.payload.requiresIndependentReapproval, true)
 
-    // 6. Independent reviewer approves new head -> independentApprovalVerified flips true (still 1 PUT total!)
     mock.state.reviews.push({ user: { login: 'rebelventures' }, state: 'APPROVED', commit_id: PR_NEW_MERGE_SHA })
     const approvedCheck = await client.callTool('verify_pr_branch_update', {
       ...secondCheck.payload.resumeContext,
@@ -394,7 +389,6 @@ test('#524/#534 local stdio MCP server demonstrates isolated fast-forward fork s
     assert.deepEqual(approvedCheck.payload.independentApprovers, ['rebelventures'])
     assert.equal(mock.state.updateBranchCalls.length, 1)
 
-    // Zero token leakage across all MCP responses
     assert.ok(!JSON.stringify([mainPreview, mainSync, prPreview, firstUpdate, secondCheck, thirdCheck, approvedCheck]).includes(TEST_PAT))
 
     const exit = await client.close()

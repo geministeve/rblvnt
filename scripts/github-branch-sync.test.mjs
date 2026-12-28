@@ -17,6 +17,8 @@ const UPSTREAM_MAIN_SHA = '369dfab9ac543e804d5883ff1116e9a517677960'
 const UPSTREAM_WORKER_SHA = '7d922cd08fb26c2607ad1537294119e276f555fd'
 const STALE_FORK_MAIN_SHA = '1f10df9e593cf74119efa447b1e84e0061690515'
 const STALE_FORK_WORKER_SHA = '7c2cdc906f81fad60e7b8dd3638e3e5ee056f8c1'
+const CONCURRENT_UPSTREAM_SHA = 'b'.repeat(40)
+const CONCURRENT_FORK_SHA = 'd'.repeat(40)
 const PR_OLD_HEAD_SHA = 'f2f49ae1480c0bca90dfba8f1a1c790a1976028e'
 const PR_NEW_MERGE_SHA = '02d519be8cd4b1148c894d2da8a87c695acb2ee0'
 const TEST_STEVE_TOKEN = 'test-steve-fork-scoped-token-0123456789'
@@ -51,6 +53,10 @@ async function startMockGitHub(overrides = {}) {
     forkAheadBy: 0,
     forkBehindBy: 5,
     forkCompareStatus: 'behind',
+    onBeforeUpstreamRefRead: null,
+    onBeforeForkRefRead: null,
+    onBeforePatchRef: null,
+    rejectNonFastForwardPatch: false,
     pr: {
       number: 60,
       state: 'open',
@@ -77,8 +83,10 @@ async function startMockGitHub(overrides = {}) {
     reviews: [
       { user: { login: 'rebelventures' }, state: 'APPROVED', commit_id: PR_OLD_HEAD_SHA },
     ],
-    mergeUpstreamCalls: [],
+    patchRefCalls: [],
     updateBranchCalls: [],
+    upstreamRefReads: 0,
+    forkRefReads: 0,
     checkRunCalls: 0,
     ...overrides,
   }
@@ -102,11 +110,36 @@ async function startMockGitHub(overrides = {}) {
     }
     if (m === 'GET' && p.startsWith('/repos/rebelventures/rblvnt/git/ref/heads/')) {
       const br = decodeURIComponent(p.slice('/repos/rebelventures/rblvnt/git/ref/heads/'.length))
+      state.upstreamRefReads += 1
+      if (typeof state.onBeforeUpstreamRefRead === 'function') {
+        state.onBeforeUpstreamRefRead(state, br, state.upstreamRefReads)
+      }
       return state.upstreamHeads[br] ? send(200, { object: { sha: state.upstreamHeads[br] } }) : send(404, { message: 'Not Found' })
     }
     if (m === 'GET' && p.startsWith('/repos/geministeve/rblvnt/git/ref/heads/')) {
       const br = decodeURIComponent(p.slice('/repos/geministeve/rblvnt/git/ref/heads/'.length))
+      state.forkRefReads += 1
+      if (typeof state.onBeforeForkRefRead === 'function') {
+        state.onBeforeForkRefRead(state, br, state.forkRefReads)
+      }
       return state.forkHeads[br] ? send(200, { object: { sha: state.forkHeads[br] } }) : send(404, { message: 'Not Found' })
+    }
+    if (m === 'PATCH' && p.startsWith('/repos/geministeve/rblvnt/git/refs/heads/')) {
+      const br = decodeURIComponent(p.slice('/repos/geministeve/rblvnt/git/refs/heads/'.length))
+      const body = JSON.parse(raw || '{}')
+      if (typeof state.onBeforePatchRef === 'function') {
+        state.onBeforePatchRef(state, br, body)
+      }
+      state.patchRefCalls.push({ branch: br, ...body })
+      if (body.force !== false) {
+        return send(400, { message: 'force:false required' })
+      }
+      if (state.rejectNonFastForwardPatch) {
+        return send(422, { message: 'Update is not a fast forward' })
+      }
+      // Pinned ref update moves fork STRICTLY to body.sha (never floating upstreamHeads[br]!)
+      state.forkHeads[br] = body.sha
+      return send(200, { ref: `refs/heads/${br}`, object: { sha: body.sha } })
     }
     if (m === 'GET' && p.startsWith('/repos/rebelventures/rblvnt/compare/')) {
       if (p.includes(PR_NEW_MERGE_SHA)) {
@@ -120,12 +153,6 @@ async function startMockGitHub(overrides = {}) {
         return send(200, { ahead_by: 0, behind_by: 0, status: 'identical' })
       }
       return send(200, { ahead_by: state.forkAheadBy, behind_by: state.forkBehindBy, status: state.forkCompareStatus })
-    }
-    if (m === 'POST' && p === '/repos/geministeve/rblvnt/merge-upstream') {
-      const body = JSON.parse(raw || '{}')
-      state.mergeUpstreamCalls.push(body)
-      state.forkHeads[body.branch] = state.upstreamHeads[body.branch]
-      return send(200, { merge_type: 'fast-forward', base_branch: `rebelventures:${body.branch}` })
     }
     if (m === 'GET' && p === '/repos/rebelventures/rblvnt/rulesets') {
       return send(200, Object.values(state.rulesetDetails).map(r => ({ id: r.id, name: r.name, enforcement: r.enforcement })))
@@ -211,7 +238,7 @@ async function startMockGitHub(overrides = {}) {
   }
 }
 
-test('#524 fast-forward fork preview and sync succeed cleanly for main and rblvnt.agents and no-op when already synced', async () => {
+test('#524 fast-forward fork preview and pinned force:false sync succeed cleanly for main and rblvnt.agents and no-op when already synced', async () => {
   const mock = await startMockGitHub()
   try {
     const preview = await previewForkBranchSync({
@@ -224,7 +251,7 @@ test('#524 fast-forward fork preview and sync succeed cleanly for main and rblvn
     assert.equal(preview.forkSha, STALE_FORK_MAIN_SHA)
     assert.equal(preview.upstreamSha, UPSTREAM_MAIN_SHA)
     assert.equal(preview.fastForwardEligible, true)
-    assert.equal(mock.state.mergeUpstreamCalls.length, 0)
+    assert.equal(mock.state.patchRefCalls.length, 0)
 
     const mainRes = await syncForkBranchFastForward({
       branch: 'main',
@@ -238,7 +265,10 @@ test('#524 fast-forward fork preview and sync succeed cleanly for main and rblvn
     assert.equal(mainRes.updated, true)
     assert.equal(mainRes.actor, 'geministeve')
     assert.equal(mainRes.headSha, UPSTREAM_MAIN_SHA)
+    assert.equal(mainRes.targetUpstreamSha, UPSTREAM_MAIN_SHA)
+    assert.equal(mainRes.upstreamMovedDuringSync, false)
     assert.equal(mainRes.synced, true)
+    assert.deepEqual(mock.state.patchRefCalls[0], { branch: 'main', sha: UPSTREAM_MAIN_SHA, force: false })
 
     const workerRes = await syncForkBranchFastForward({
       branch: 'rblvnt.agents',
@@ -250,7 +280,8 @@ test('#524 fast-forward fork preview and sync succeed cleanly for main and rblvn
     assert.equal(workerRes.ok, true)
     assert.equal(workerRes.status, 'fast_forwarded')
     assert.equal(workerRes.headSha, UPSTREAM_WORKER_SHA)
-    assert.equal(mock.state.mergeUpstreamCalls.length, 2)
+    assert.equal(mock.state.patchRefCalls.length, 2)
+    assert.deepEqual(mock.state.patchRefCalls[1], { branch: 'rblvnt.agents', sha: UPSTREAM_WORKER_SHA, force: false })
 
     const noopRes = await syncForkBranchFastForward({
       branch: 'main',
@@ -259,9 +290,104 @@ test('#524 fast-forward fork preview and sync succeed cleanly for main and rblvn
     })
     assert.equal(noopRes.status, 'already_synced')
     assert.equal(noopRes.synced, false)
-    assert.equal(mock.state.mergeUpstreamCalls.length, 2)
+    assert.equal(mock.state.patchRefCalls.length, 2)
   } finally {
     await mock.close()
+  }
+})
+
+test('#524/#539 concurrent upstream movement and concurrent fork divergence cannot advance fork to unreviewed SHA or overwrite divergence', async () => {
+  // 1. Upstream moves to bbbb... BEFORE pre-mutation recheck -> fails closed UPSTREAM_HEAD_DRIFT with 0 writes
+  const mockPreDrift = await startMockGitHub({
+    onBeforeUpstreamRefRead: (st, br, readCount) => {
+      if (br === 'main' && readCount === 2) {
+        st.upstreamHeads.main = CONCURRENT_UPSTREAM_SHA
+      }
+    },
+  })
+  try {
+    await assert.rejects(
+      () => syncForkBranchFastForward({
+        branch: 'main',
+        token: TEST_STEVE_TOKEN,
+        expectedUpstreamSha: UPSTREAM_MAIN_SHA,
+        expectedForkSha: STALE_FORK_MAIN_SHA,
+        apiBase: mockPreDrift.baseUrl,
+      }),
+      err => err.code === 'UPSTREAM_HEAD_DRIFT' && err.liveUpstreamSha === CONCURRENT_UPSTREAM_SHA
+    )
+    assert.equal(mockPreDrift.state.patchRefCalls.length, 0, 'Pre-mutation recheck must abort before any PATCH')
+    assert.equal(mockPreDrift.state.forkHeads.main, STALE_FORK_MAIN_SHA)
+  } finally {
+    await mockPreDrift.close()
+  }
+
+  // 2. Sirena #539 exact race: upstream moves to bbbb... AT THE MOMENT OF PATCH -> pinned force:false lands STRICTLY on reviewed 369dfab9 (never bbbb!)
+  const mockRaceAtPatch = await startMockGitHub({
+    onBeforePatchRef: (st, br) => {
+      if (br === 'main') st.upstreamHeads.main = CONCURRENT_UPSTREAM_SHA
+    },
+  })
+  try {
+    const res = await syncForkBranchFastForward({
+      branch: 'main',
+      token: TEST_STEVE_TOKEN,
+      expectedUpstreamSha: UPSTREAM_MAIN_SHA,
+      expectedForkSha: STALE_FORK_MAIN_SHA,
+      apiBase: mockRaceAtPatch.baseUrl,
+    })
+    assert.equal(res.ok, true)
+    assert.equal(res.status, 'fast_forwarded')
+    assert.equal(res.headSha, UPSTREAM_MAIN_SHA, 'Fork MUST land on exact reviewed SHA, never unreviewed bbbb')
+    assert.equal(mockRaceAtPatch.state.forkHeads.main, UPSTREAM_MAIN_SHA)
+    assert.equal(res.targetUpstreamSha, UPSTREAM_MAIN_SHA)
+    assert.equal(res.upstreamSha, CONCURRENT_UPSTREAM_SHA)
+    assert.equal(res.upstreamMovedDuringSync, true)
+    assert.deepEqual(mockRaceAtPatch.state.patchRefCalls[0], { branch: 'main', sha: UPSTREAM_MAIN_SHA, force: false })
+  } finally {
+    await mockRaceAtPatch.close()
+  }
+
+  // 3. Concurrent fork divergence BEFORE pre-mutation recheck -> fails closed FORK_HEAD_DRIFT with 0 writes
+  const mockForkDrift = await startMockGitHub({
+    onBeforeForkRefRead: (st, br, readCount) => {
+      if (br === 'main' && readCount === 2) st.forkHeads.main = CONCURRENT_FORK_SHA
+    },
+  })
+  try {
+    await assert.rejects(
+      () => syncForkBranchFastForward({
+        branch: 'main',
+        token: TEST_STEVE_TOKEN,
+        expectedUpstreamSha: UPSTREAM_MAIN_SHA,
+        expectedForkSha: STALE_FORK_MAIN_SHA,
+        apiBase: mockForkDrift.baseUrl,
+      }),
+      err => err.code === 'FORK_HEAD_DRIFT' && err.liveForkSha === CONCURRENT_FORK_SHA
+    )
+    assert.equal(mockForkDrift.state.patchRefCalls.length, 0)
+    assert.equal(mockForkDrift.state.forkHeads.main, CONCURRENT_FORK_SHA)
+  } finally {
+    await mockForkDrift.close()
+  }
+
+  // 4. Concurrent fork divergence AT THE MOMENT OF PATCH -> GitHub rejects force:false with HTTP 422 -> FORK_DIVERGED
+  const mockForkRaceAtPatch = await startMockGitHub({ rejectNonFastForwardPatch: true })
+  try {
+    await assert.rejects(
+      () => syncForkBranchFastForward({
+        branch: 'main',
+        token: TEST_STEVE_TOKEN,
+        expectedUpstreamSha: UPSTREAM_MAIN_SHA,
+        expectedForkSha: STALE_FORK_MAIN_SHA,
+        apiBase: mockForkRaceAtPatch.baseUrl,
+      }),
+      err => err.code === 'FORK_DIVERGED'
+    )
+    assert.equal(mockForkRaceAtPatch.state.patchRefCalls[0].force, false)
+    assert.equal(mockForkRaceAtPatch.state.forkHeads.main, STALE_FORK_MAIN_SHA)
+  } finally {
+    await mockForkRaceAtPatch.close()
   }
 })
 
@@ -272,7 +398,7 @@ test('#524 fork sync refuses diverged forks, shared identities, disallowed branc
       () => syncForkBranchFastForward({ branch: 'main', token: TEST_STEVE_TOKEN, apiBase: mock.baseUrl }),
       err => err.code === 'FORK_DIVERGED' && !err.message.includes(TEST_STEVE_TOKEN)
     )
-    assert.equal(mock.state.mergeUpstreamCalls.length, 0)
+    assert.equal(mock.state.patchRefCalls.length, 0)
 
     mock.state.forkAheadBy = 0
     mock.state.forkCompareStatus = 'behind'
@@ -302,7 +428,7 @@ test('#524 fork sync refuses diverged forks, shared identities, disallowed branc
       () => syncForkBranchFastForward({ branch: 'main', token: TEST_STEVE_TOKEN, apiBase: 'http://api.github.com' }),
       err => err.code === 'UNSAFE_URL'
     )
-    assert.equal(mock.state.mergeUpstreamCalls.length, 0)
+    assert.equal(mock.state.patchRefCalls.length, 0)
   } finally {
     await mock.close()
   }
@@ -316,7 +442,6 @@ test('#524/#534 redacted bypass_actors allows scoped fork PR refresh while keepi
     },
   })
   try {
-    // 1. Read-only PR preview reports redacted_unverified honestly (never assumes zero!)
     const prev = await previewStalePullRequestBranch({
       prNumber: 60,
       token: TEST_STEVE_TOKEN,
@@ -332,7 +457,6 @@ test('#524/#534 redacted bypass_actors allows scoped fork PR refresh while keepi
     assert.equal(prev.requiresMaintainerProtectionCheck, true)
     assert.equal(mock.state.updateBranchCalls.length, 0)
 
-    // 2. Strict release verification (requireBypassVisibility: true) fails closed — never assumes zero!
     await assert.rejects(
       () => updateStalePullRequestBranch({
         prNumber: 60,
@@ -345,9 +469,8 @@ test('#524/#534 redacted bypass_actors allows scoped fork PR refresh while keepi
       }),
       err => err.code === 'RULESET_BYPASS_UNVERIFIED' && err.releaseProtectionVerified === false && err.bypassCount === null
     )
-    assert.equal(mock.state.updateBranchCalls.length, 0, 'Strict mode must refuse before any PUT')
+    assert.equal(mock.state.updateBranchCalls.length, 0)
 
-    // 3. Scoped fork PR refresh succeeds cleanly with redacted bypass_actors while flagging maintainer check required
     const updated = await updateStalePullRequestBranch({
       prNumber: 60,
       expectedHeadSha: PR_OLD_HEAD_SHA,

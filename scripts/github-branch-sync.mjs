@@ -1,15 +1,17 @@
 /**
  * $0 fail-closed GitHub REST helper for Steve (#524):
- * 1. Fast-forward-only fork base synchronization (POST /repos/geministeve/rblvnt/merge-upstream)
+ * 1. Pinned fast-forward-only fork base synchronization (PATCH /repos/geministeve/rblvnt/git/refs/heads/{branch} with force:false)
  * 2. Stale PR branch updates via 2-parent merge commit (PUT /repos/rebelventures/rblvnt/pulls/{n}/update-branch)
  * 3. Bounded, resumable read-only post-update verification (verifyUpdatedPullRequestBranch)
  * 4. Read-only preview helpers for fork sync and stale PR branch updates
  *
  * Strictly scoped to rebelventures/rblvnt (upstream) and geministeve/rblvnt (fork).
- * Enforces Steve-only identity (no shared/maintainer sessions), strict mergeable===true
- * before any write, at most one PUT per update attempt, zero force pushes, zero rebases,
- * zero Ruleset bypasses, reviewed-file blob parity, pending vs failed CI distinction,
- * full verification on already-current retries, and independent exact-head approval tracking.
+ * Enforces Steve-only identity (no shared/maintainer sessions), pinned exact-SHA
+ * non-force ref updates with immediate pre-mutation recheck and post-sync verification
+ * (#539 TOCTOU drift fix), strict mergeable===true before any PR write, at most one PUT
+ * per update attempt, zero force pushes, zero rebases, zero Ruleset bypasses, reviewed-file
+ * blob parity, pending vs failed CI distinction, full verification on already-current
+ * retries, and independent exact-head approval tracking.
  *
  * #534 Redacted bypass_actors separation:
  * GitHub REST API omits `bypass_actors` unless the caller has ruleset write access.
@@ -157,19 +159,6 @@ async function getBranchHeadSha({ ctx, repo, branch, fetchImpl, timeoutMs }) {
   return sha
 }
 
-/**
- * Inspects #129 GitHub Repository Rulesets on `branch`.
- *
- * - Visible non-empty or malformed `bypass_actors` ALWAYS throws `RULESET_BYPASS_DETECTED`.
- * - Missing `bypass_actors` (GitHub REST API documented redaction for non-admin /
- *   public_repo callers per #534) is NEVER treated as zero:
- *   - When `requireBypassVisibility === true` (privileged/release verification): fails closed
- *     with `RULESET_BYPASS_UNVERIFIED` so release stays blocked.
- *   - When `requireBypassVisibility === false` (scoped fork maintenance): returns
- *     `bypassActorsVisibility: 'redacted_unverified'`, `bypassCount: null`,
- *     `bypassVerified: false`, `releaseProtectionVerified: false`,
- *     `requiresMaintainerProtectionCheck: true`.
- */
 async function verifyBranchRulesetProtection({
   ctx,
   branch,
@@ -354,8 +343,8 @@ async function inspectExactHeadReviews({ ctx, prNumber, headSha, fetchImpl, time
   const latestByReviewer = new Map()
   for (const r of reviewsRes.json) {
     const login = r.user?.login
-    if (!login || login === FORK_OWNER) continue // Strictly exclude self-approval
-    if (r.commit_id !== headSha) continue // Exact-head approval only (dismiss_stale / require_last_push_approval)
+    if (!login || login === FORK_OWNER) continue
+    if (r.commit_id !== headSha) continue
     if (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED' || r.state === 'DISMISSED') {
       latestByReviewer.set(login, r.state)
     }
@@ -370,12 +359,6 @@ async function inspectExactHeadReviews({ ctx, prNumber, headSha, fetchImpl, time
   }
 }
 
-/**
- * Bounded read-only CI check inspection distinguishing:
- * - passed: completed + success
- * - pending: check run missing or status in queued/in_progress/waiting/pending/requested
- * - failed: completed with non-success conclusion -> throws CI_FAILED immediately
- */
 async function pollRequiredCheckReadOnly({
   ctx,
   headSha,
@@ -516,8 +499,16 @@ export async function previewForkBranchSync({
 }
 
 /**
- * Fast-forwards geministeve/rblvnt:{branch} to match rebelventures/rblvnt:{branch}
- * strictly without force pushing or overwriting divergent commits.
+ * Fast-forwards geministeve/rblvnt:{branch} strictly to the exact pinned
+ * reviewed upstream SHA using PATCH /repos/geministeve/rblvnt/git/refs/heads/{branch}
+ * with { sha: targetUpstreamSha, force: false } (preserving installed SteveSync
+ * pinned non-force ref update semantics per #539):
+ * - Rechecks BOTH upstream and fork heads immediately before mutation (aborts
+ *   with UPSTREAM_HEAD_DRIFT / FORK_HEAD_DRIFT and 0 writes on concurrent movement).
+ * - Targets exact `targetUpstreamSha` with `force: false`, so even a concurrent
+ *   upstream move during PATCH can NEVER advance the fork to an unreviewed SHA,
+ *   and concurrent fork divergence is atomically rejected by GitHub (HTTP 422 -> FORK_DIVERGED).
+ * - Verifies post-sync fork ref === targetUpstreamSha.
  */
 export async function syncForkBranchFastForward({
   branch,
@@ -548,9 +539,11 @@ export async function syncForkBranchFastForward({
     check(forkSha === expectedForkSha, `Fork ${branch} SHA mismatch (expected ${expectedForkSha}, live ${forkSha})`, 'EXPECTED_SHA_MISMATCH')
   }
 
+  const targetUpstreamSha = expectedUpstreamSha || upstreamSha
+
   const cmpRes = await ghRequest({
     ctx,
-    path: `/repos/${UPSTREAM_REPO}/compare/${upstreamSha}...${FORK_OWNER}:${forkSha}`,
+    path: `/repos/${UPSTREAM_REPO}/compare/${targetUpstreamSha}...${FORK_OWNER}:${forkSha}`,
     fetchImpl,
     timeoutMs,
   })
@@ -561,41 +554,74 @@ export async function syncForkBranchFastForward({
     aheadBy === 0 && cmpStatus !== 'diverged' && cmpStatus !== 'ahead',
     `Refusing fork sync on ${branch}: fork has ${aheadBy} divergent/unique commit(s) (status=${cmpStatus}); zero force pushes allowed`,
     'FORK_DIVERGED',
-    { aheadBy, behindBy, upstreamSha, forkSha }
+    { aheadBy, behindBy, upstreamSha: targetUpstreamSha, forkSha }
   )
 
-  if (behindBy === 0 && upstreamSha === forkSha) {
+  if (behindBy === 0 && targetUpstreamSha === forkSha) {
     return {
       ok: true,
       status: 'already_synced',
       updated: false,
       actor,
       branch,
-      upstreamSha,
+      targetUpstreamSha,
+      upstreamSha: targetUpstreamSha,
       forkSha,
       headSha: forkSha,
       behindBy: 0,
+      upstreamMovedDuringSync: false,
       synced: false,
     }
   }
 
   check(behindBy > 0, `Unexpected compare state on ${branch} (aheadBy=${aheadBy}, behindBy=${behindBy})`, 'UNEXPECTED_COMPARE_STATE')
 
-  const mergeRes = await ghRequest({
+  // Immediate pre-mutation recheck of BOTH live heads to reject concurrent drift before writing
+  const [recheckUpstreamSha, recheckForkSha] = await Promise.all([
+    getBranchHeadSha({ ctx, repo: UPSTREAM_REPO, branch, fetchImpl, timeoutMs }),
+    getBranchHeadSha({ ctx, repo: FORK_REPO, branch, fetchImpl, timeoutMs }),
+  ])
+  check(
+    recheckUpstreamSha === targetUpstreamSha,
+    `Upstream ${branch} moved concurrently before sync (expected ${targetUpstreamSha}, live ${recheckUpstreamSha}); refusing unreviewed advance`,
+    'UPSTREAM_HEAD_DRIFT',
+    { expectedUpstreamSha: targetUpstreamSha, liveUpstreamSha: recheckUpstreamSha }
+  )
+  check(
+    recheckForkSha === forkSha,
+    `Fork ${branch} moved concurrently before sync (expected ${forkSha}, live ${recheckForkSha}); recheck preview before retrying`,
+    'FORK_HEAD_DRIFT',
+    { expectedForkSha: forkSha, liveForkSha: recheckForkSha }
+  )
+
+  // Pinned non-force ref update targeting exact reviewed targetUpstreamSha (never floating branch)
+  const patchRes = await ghRequest({
     ctx,
-    method: 'POST',
-    path: `/repos/${FORK_REPO}/merge-upstream`,
-    body: { branch },
+    method: 'PATCH',
+    path: `/repos/${FORK_REPO}/git/refs/heads/${encodeURIComponent(branch)}`,
+    body: { sha: targetUpstreamSha, force: false },
     fetchImpl,
     timeoutMs,
   })
-  check(mergeRes.ok, `GitHub merge-upstream failed on ${branch} (HTTP ${mergeRes.status})`, 'MERGE_UPSTREAM_FAILED')
+  if (patchRes.status === 422) {
+    throw syncError(
+      `GitHub rejected non-force ref update on ${FORK_REPO}:${branch} (HTTP 422 — concurrent divergence or non-fast-forward)`,
+      'FORK_DIVERGED',
+      { targetUpstreamSha, previousForkSha: forkSha }
+    )
+  }
+  check(patchRes.ok, `Pinned non-force ref update failed on ${FORK_REPO}:${branch} (HTTP ${patchRes.status})`, 'REF_UPDATE_FAILED')
 
-  const postForkSha = await getBranchHeadSha({ ctx, repo: FORK_REPO, branch, fetchImpl, timeoutMs })
+  // Post-mutation verification: fork MUST equal exact pinned targetUpstreamSha (never an unreviewed upstream tip)
+  const [postForkSha, postUpstreamSha] = await Promise.all([
+    getBranchHeadSha({ ctx, repo: FORK_REPO, branch, fetchImpl, timeoutMs }),
+    getBranchHeadSha({ ctx, repo: UPSTREAM_REPO, branch, fetchImpl, timeoutMs }),
+  ])
   check(
-    postForkSha === upstreamSha,
-    `Post-sync verification failed on ${branch}: expected ${upstreamSha}, live ${postForkSha}`,
-    'POST_SYNC_VERIFICATION_FAILED'
+    postForkSha === targetUpstreamSha,
+    `Post-sync verification failed on ${branch}: expected exact pinned SHA ${targetUpstreamSha}, live fork ${postForkSha}`,
+    'POST_SYNC_VERIFICATION_FAILED',
+    { targetUpstreamSha, postForkSha, postUpstreamSha }
   )
 
   return {
@@ -605,18 +631,18 @@ export async function syncForkBranchFastForward({
     actor,
     branch,
     previousForkSha: forkSha,
+    targetUpstreamSha,
     forkSha: postForkSha,
-    upstreamSha,
+    upstreamSha: postUpstreamSha,
     headSha: postForkSha,
     behindBy,
+    upstreamMovedDuringSync: postUpstreamSha !== targetUpstreamSha,
     synced: true,
   }
 }
 
 /**
  * Strictly READ-ONLY preview of Steve's open PR before calling update-branch.
- * Performs zero writes and returns exact headSha, baseSha, mergeable state,
- * behindBy, preFiles snapshot, and honest ruleset/redaction visibility.
  */
 export async function previewStalePullRequestBranch({
   prNumber,
@@ -680,14 +706,6 @@ export async function previewStalePullRequestBranch({
 
 /**
  * Strictly READ-ONLY bounded resumable verifier after one accepted PUT /update-branch.
- * Never performs any GitHub write. Distinguishes:
- * - update_pending (HEAD_UPDATE_PENDING): 202 accepted but PR head still on previousHeadSha
- * - ci_pending (CI_PENDING): new 2-parent merge head & file parity verified, CI queued/in_progress
- * - updated (ok: true): 2-parent merge, file parity, ruleset checks, green CI, and exact-head approval verified
- *
- * Fails closed (throws) on INVALID_MERGE_COMMIT, REVIEWED_FILES_CHANGED,
- * RULESET_BYPASS_DETECTED, RULESET_BYPASS_UNVERIFIED (when requireBypassVisibility=true),
- * UNPROTECTED_BRANCH, or CI_FAILED.
  */
 export async function verifyUpdatedPullRequestBranch({
   prNumber,
@@ -726,7 +744,6 @@ export async function verifyUpdatedPullRequestBranch({
     preFiles: expectedFiles,
   }
 
-  // 1. Bounded read-only poll for delayed PR head update after HTTP 202
   let newHeadSha = previousHeadSha
   let headPollsUsed = 0
   for (let attempt = 1; attempt <= boundedHeadPolls; attempt++) {
@@ -778,7 +795,6 @@ export async function verifyUpdatedPullRequestBranch({
     }
   }
 
-  // 2. Verify genuine 2-parent merge commit [previousHeadSha, expectedBaseSha] (no rebase or force push)
   const commitRes = await ghRequest({
     ctx,
     path: `/repos/${FORK_REPO}/git/commits/${newHeadSha}`,
@@ -793,11 +809,9 @@ export async function verifyUpdatedPullRequestBranch({
     'INVALID_MERGE_COMMIT'
   )
 
-  // 3. Verify 100% reviewed-file blob SHA parity (fail closed on any unexpected file mutation)
   const postFiles = await listAllPullRequestFiles({ ctx, prNumber, fetchImpl, timeoutMs })
   assertFileParity(expectedFiles, postFiles)
 
-  // 4. Re-verify #129 Rulesets on baseBranch (honestly tracking redacted bypass_actors)
   const postRuleset = await verifyBranchRulesetProtection({
     ctx,
     branch: baseBranch,
@@ -806,10 +820,8 @@ export async function verifyUpdatedPullRequestBranch({
     timeoutMs,
   })
 
-  // 5. Inspect independent exact-head approval state on newHeadSha
   const reviewState = await inspectExactHeadReviews({ ctx, prNumber, headSha: newHeadSha, fetchImpl, timeoutMs })
 
-  // 6. Bounded read-only poll for fresh required CI on newHeadSha (pending vs failed vs passed)
   const ci = await pollRequiredCheckReadOnly({
     ctx,
     headSha: newHeadSha,
@@ -882,11 +894,6 @@ export async function verifyUpdatedPullRequestBranch({
  * Updates Steve's own stale PR branch by sending AT MOST ONE non-force
  * PUT /pulls/{n}/update-branch with exact expected_head_sha (strictly requiring
  * mergeable === true before any write), then runs bounded read-only verification.
- *
- * When behind_by === 0 (already-current retry), performs ZERO writes and STILL
- * verifies file parity (when expectedFiles supplied), 2-parent merge (when
- * previousHeadSha supplied), rulesets, fresh CI (pending vs failed), and
- * independent exact-head approval state.
  */
 export async function updateStalePullRequestBranch({
   prNumber,
@@ -956,7 +963,6 @@ export async function updateStalePullRequestBranch({
   })
   check(cmpRes.ok && cmpRes.json && typeof cmpRes.json.behind_by === 'number', `Failed to compare PR #${prNumber} against ${baseBranch} (HTTP ${cmpRes.status})`, 'COMPARE_FAILED')
 
-  // Already-current retry (behind_by === 0): perform ZERO writes, NEVER skip parity/CI/Ruleset/approval verification!
   if (cmpRes.json.behind_by === 0) {
     if (previousHeadSha !== null && normalizedExpectedFiles !== null) {
       const resumed = await verifyUpdatedPullRequestBranch({
@@ -1050,7 +1056,6 @@ export async function updateStalePullRequestBranch({
     }
   }
 
-  // Strict mergeability gate BEFORE any write (rejects false AND null/unknown!)
   check(pr.mergeable !== false, `PR #${prNumber} has merge conflicts with ${baseBranch}; refusing update`, 'PR_MERGE_CONFLICT')
   check(
     pr.mergeable === true,
@@ -1064,7 +1069,6 @@ export async function updateStalePullRequestBranch({
     assertFileParity(normalizedExpectedFiles, preFiles)
   }
 
-  // Single non-force PUT with exact expected_head_sha
   const updateRes = await ghRequest({
     ctx,
     method: 'PUT',
@@ -1075,7 +1079,6 @@ export async function updateStalePullRequestBranch({
   })
   check(updateRes.ok, `GitHub update-branch rejected PR #${prNumber} (HTTP ${updateRes.status})`, 'UPDATE_BRANCH_FAILED')
 
-  // Bounded read-only verification after the single accepted write
   return verifyUpdatedPullRequestBranch({
     prNumber,
     baseBranch,
