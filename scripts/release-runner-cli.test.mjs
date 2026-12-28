@@ -7,6 +7,7 @@ import path from 'node:path'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { spawn, execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { SqliteReleaseStateStore } from './release-dispatcher.mjs'
 import {
   TRUSTED_RUNNER_FILES,
   computeTrustedCodeManifest,
@@ -25,6 +26,7 @@ import { startReleaseRunnerCli } from './release-runner-cli.mjs'
 const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const CLI_PATH = path.join(SCRIPTS_DIR, 'release-runner-cli.mjs')
 const CODE_ROOT = path.resolve(SCRIPTS_DIR, '..')
+const IS_WINDOWS = process.platform === 'win32'
 
 const HEAD_SHA = 'a1'.repeat(20)
 const BASE_SHA = 'c3'.repeat(20)
@@ -158,16 +160,36 @@ function startDisabledCli(dbPath, extraEnv = {}) {
 
 function stopCli(child) {
   return new Promise((resolve, reject) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resolve({ code: child.exitCode, signal: child.signalCode })
+      return
+    }
     const timer = setTimeout(() => {
       child.kill('SIGKILL')
       reject(new Error('CLI shutdown timeout'))
     }, 5000)
-    child.once('exit', code => {
+    child.once('exit', (code, signal) => {
       clearTimeout(timer)
-      resolve(code)
+      resolve({ code, signal })
     })
     child.kill('SIGTERM')
   })
+}
+
+/**
+ * Verifies child exit after SIGTERM:
+ * - POSIX delivers SIGTERM to user-space handler -> graceful handle.shutdown() -> code 0, signal null.
+ * - Windows TerminateProcess does not invoke SIGTERM handlers -> forced termination -> code null, signal SIGTERM.
+ *   Graceful shutdown on Windows is separately proved via handle.shutdown() in the dedicated graceful-shutdown test.
+ */
+function assertChildSigtermExit(stopResult, label) {
+  if (IS_WINDOWS) {
+    assert.equal(stopResult.code, null, `${label}: Windows SIGTERM forced termination reports code null`)
+    assert.equal(stopResult.signal, 'SIGTERM', `${label}: Windows SIGTERM forced termination reports signal SIGTERM`)
+  } else {
+    assert.equal(stopResult.code, 0, `${label}: POSIX CLI must exit cleanly with code 0 on SIGTERM`)
+    assert.equal(stopResult.signal, null, `${label}: POSIX CLI must handle SIGTERM cleanly (signal null)`)
+  }
 }
 
 async function signedPost(runnerBaseUrl, pathname, credential, payload, nowIso, nonce = `nonce-${randomUUID()}`) {
@@ -628,12 +650,13 @@ test('#311/#469 CLI fails closed on ephemeral :memory: SQLite or unpinned RELEAS
   )
 })
 
-test('#311/#469 disabled CLI survives two sequential restarts on the same durable WAL SQLite file and rejects mutating requests with HTTP 503', async () => {
+test('#311/#469/#518 disabled CLI child survives two restarts on the same durable WAL SQLite file (POSIX graceful SIGTERM / Windows forced restart)', async () => {
   await withTempDir(async dir => {
     const dbPath = path.join(dir, 'runner-restart.sqlite')
 
     for (let cycle = 1; cycle <= 2; cycle++) {
       const proc = await startDisabledCli(dbPath)
+      let stopResult
       try {
         assert.equal(proc.info.event, 'release_runner_listening')
         assert.equal(proc.info.host, '127.0.0.1')
@@ -663,10 +686,65 @@ test('#311/#469 disabled CLI survives two sequential restarts on the same durabl
           assert.equal(mutJson.errorCode, 'DISPATCHER_DISABLED')
         }
       } finally {
-        const exitCode = await stopCli(proc.child)
-        assert.equal(exitCode, 0, `Cycle ${cycle} CLI must exit cleanly on SIGTERM`)
+        stopResult = await stopCli(proc.child)
       }
+      assertChildSigtermExit(stopResult, `Cycle ${cycle} disabled CLI`)
       assert.ok(fs.existsSync(dbPath), `Cycle ${cycle} durable SQLite file must persist on disk`)
+    }
+  })
+})
+
+test('#311/#469/#518 graceful shutdown via handle.shutdown() closes server and WAL SQLite cleanly across two restarts on Windows and POSIX', async () => {
+  await withTempDir(async dir => {
+    const dbPath = path.join(dir, 'graceful-shutdown.sqlite')
+    const disabledEnv = {
+      PATH: process.env.PATH || '',
+      RELEASE_DISPATCHER_ENABLED: 'false',
+      RELEASE_RUNNER_HOST: '127.0.0.1',
+      RELEASE_RUNNER_PORT: '0',
+      RELEASE_TRUSTED_CODE_ROOT: CODE_ROOT,
+      RELEASE_STATE_DB_PATH: dbPath,
+    }
+
+    for (let cycle = 1; cycle <= 2; cycle++) {
+      const logs = []
+      const handle = await startReleaseRunnerCli({
+        env: disabledEnv,
+        argv: [],
+        stdout: { write: s => logs.push(s) },
+      })
+      const base = `http://127.0.0.1:${handle.port}`
+      try {
+        const listenEvent = JSON.parse(logs[0])
+        assert.equal(listenEvent.event, 'release_runner_listening')
+        assert.equal(listenEvent.enabled, false)
+        assert.equal(listenEvent.durableState, true)
+        assert.equal(handle.runner.server.listening, true)
+
+        const healthRes = await fetch(`${base}/healthz`)
+        assert.equal(healthRes.status, 200)
+        const health = await healthRes.json()
+        assert.equal(health.status, 'DISPATCHER_DISABLED')
+        assert.equal(health.durableState, true)
+
+        const mutRes = await fetch(`${base}/v1/releases`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        })
+        assert.equal(mutRes.status, 503)
+      } finally {
+        await handle.shutdown()
+        // Idempotent second call must resolve cleanly without error
+        await handle.shutdown()
+      }
+
+      assert.equal(handle.runner.server.listening, false, `Cycle ${cycle} server must stop listening after handle.shutdown()`)
+      await assert.rejects(
+        () => fetch(`${base}/healthz`),
+        `Cycle ${cycle} closed port must refuse connections after graceful shutdown`
+      )
+      assert.ok(fs.existsSync(dbPath), `Cycle ${cycle} durable SQLite file must persist after graceful shutdown`)
     }
   })
 })
@@ -909,8 +987,11 @@ test('#311/#490 enabled launcher authorizes, executes full release, enforces MR0
       assert.equal(replayExec.status, 409)
       assert.equal(replayExec.json.errorCode, 'AUTH_REPLAY')
     } finally {
-      if (handle) await handle.shutdown()
-      await mock.close()
+      try {
+        if (handle) await handle.shutdown()
+      } finally {
+        await mock.close()
+      }
     }
   })
 })
@@ -960,16 +1041,18 @@ test('#311/#490 enabled launcher automatically rolls back Worker traffic and log
       assert.match(mock.state.labAuditPosts[0].args.note, /Rollback: ok/)
       assert.match(mock.state.labAuditPosts[0].args.note, new RegExp(`rollback_worker:ok:${PREV_WORKER_VERSION}`))
     } finally {
-      if (handle) await handle.shutdown()
-      await mock.close()
+      try {
+        if (handle) await handle.shutdown()
+      } finally {
+        await mock.close()
+      }
     }
   })
 })
 
-test('#311/#490 isolated OS child process from staged 7-file pinned root accepts signed authorization using private key file', async () => {
+test('#311/#490/#518 isolated OS child process from staged 7-file pinned root accepts signed authorization using private key file', async () => {
   await withTempDir(async dir => {
     const mock = await startLauncherMockProviders()
-    let proc = null
     try {
       const stagedRoot = path.join(dir, 'trusted-runner-opt')
       const stagedScripts = path.join(stagedRoot, 'scripts')
@@ -997,27 +1080,42 @@ test('#311/#490 isolated OS child process from staged 7-file pinned root accepts
         },
       })
 
-      proc = await startCliProcess(path.join(stagedScripts, 'release-runner-cli.mjs'), childEnv)
-      assert.equal(proc.info.event, 'release_runner_listening')
-      assert.equal(proc.info.enabled, true)
-      assert.equal(proc.info.durableState, true)
-      assert.equal(proc.info.providersConfigured, true)
+      const proc = await startCliProcess(path.join(stagedScripts, 'release-runner-cli.mjs'), childEnv)
+      let stopResult
+      let authId
+      try {
+        assert.equal(proc.info.event, 'release_runner_listening')
+        assert.equal(proc.info.enabled, true)
+        assert.equal(proc.info.durableState, true)
+        assert.equal(proc.info.providersConfigured, true)
 
-      const base = `http://127.0.0.1:${proc.info.port}`
-      const healthRes = await fetch(`${base}/healthz`)
-      assert.equal(healthRes.status, 200)
-      const health = await healthRes.json()
-      assert.equal(health.enabled, true)
-      assert.equal(health.status, 'ready')
+        const base = `http://127.0.0.1:${proc.info.port}`
+        const healthRes = await fetch(`${base}/healthz`)
+        assert.equal(healthRes.status, 200)
+        const health = await healthRes.json()
+        assert.equal(health.enabled, true)
+        assert.equal(health.status, 'ready')
 
-      const authRes = await signedPost(base, '/v1/authorizations', approver.credential, buildBaseSpec(), new Date().toISOString())
-      assert.equal(authRes.status, 201)
-      assert.equal(authRes.json.issuer, 'rebelventures')
-    } finally {
-      if (proc) {
-        const exitCode = await stopCli(proc.child)
-        assert.equal(exitCode, 0)
+        const authRes = await signedPost(base, '/v1/authorizations', approver.credential, buildBaseSpec(), new Date().toISOString())
+        assert.equal(authRes.status, 201)
+        assert.equal(authRes.json.issuer, 'rebelventures')
+        authId = authRes.json.authorizationId
+      } finally {
+        stopResult = await stopCli(proc.child)
       }
+
+      assertChildSigtermExit(stopResult, 'Staged enabled CLI child')
+
+      // Verify WAL-persisted authorization remains readable after child termination
+      const verifyStore = new SqliteReleaseStateStore(dbPath)
+      try {
+        const saved = verifyStore.get(authId)
+        assert.ok(saved, 'Authorization must persist cleanly in durable SQLite after child exit')
+        assert.equal(saved.issuer, 'rebelventures')
+      } finally {
+        verifyStore.close()
+      }
+    } finally {
       await mock.close()
     }
   })
