@@ -6,7 +6,9 @@ import {
   RULESET_WORKER_SPEC,
 } from './release-bootstrap-specs.mjs'
 import {
+  previewForkBranchSync,
   syncForkBranchFastForward,
+  previewStalePullRequestBranch,
   updateStalePullRequestBranch,
   verifyUpdatedPullRequestBranch,
 } from './github-branch-sync.mjs'
@@ -20,6 +22,11 @@ const PR_NEW_MERGE_SHA = '02d519be8cd4b1148c894d2da8a87c695acb2ee0'
 const TEST_STEVE_TOKEN = 'test-steve-fork-scoped-token-0123456789'
 
 const noSleep = () => Promise.resolve()
+
+function omitBypassActors(spec, id) {
+  const { bypass_actors: _omitted, ...rest } = spec
+  return { ...rest, id }
+}
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -53,24 +60,21 @@ async function startMockGitHub(overrides = {}) {
       base: { ref: 'main', sha: STALE_FORK_MAIN_SHA },
     },
     prBehindBy: 3,
-    // Number of post-202 PR GET polls where the old head SHA remains visible before advancing
     delayedHeadReadsAfterPut: 0,
     prFilesPre: [
       { filename: 'scripts/release-runner-cli.mjs', sha: 'bdfa7540895120cd0a8834c934366b29756728b1', status: 'added' },
       { filename: 'scripts/release-runner-cli.test.mjs', sha: 'b31c451d409652441ddad6b987d3b393b8c1559d', status: 'added' },
     ],
-    prFilesPost: null, // defaults to identical prFilesPre unless overridden
+    prFilesPost: null,
     mergeParentsPost: [PR_OLD_HEAD_SHA, UPSTREAM_MAIN_SHA],
     rulesetDetails: {
       '30636137': { ...RULESET_MAIN_SPEC, id: 30636137 },
       '30636166': { ...RULESET_WORKER_SPEC, id: 30636166 },
     },
-    // Sequence of check-run responses per poll (last entry repeats once exhausted)
     checkRunTimeline: [
       { status: 'completed', conclusion: 'success' },
     ],
     reviews: [
-      // Prior approval on old head (stale after update-branch!)
       { user: { login: 'rebelventures' }, state: 'APPROVED', commit_id: PR_OLD_HEAD_SHA },
     ],
     mergeUpstreamCalls: [],
@@ -207,18 +211,31 @@ async function startMockGitHub(overrides = {}) {
   }
 }
 
-test('#524 fast-forward fork sync succeeds cleanly for main and rblvnt.agents and is a no-op when already synced', async () => {
+test('#524 fast-forward fork preview and sync succeed cleanly for main and rblvnt.agents and no-op when already synced', async () => {
   const mock = await startMockGitHub()
   try {
+    const preview = await previewForkBranchSync({
+      branch: 'main',
+      token: TEST_STEVE_TOKEN,
+      apiBase: mock.baseUrl,
+    })
+    assert.equal(preview.status, 'preview')
+    assert.equal(preview.updated, false)
+    assert.equal(preview.forkSha, STALE_FORK_MAIN_SHA)
+    assert.equal(preview.upstreamSha, UPSTREAM_MAIN_SHA)
+    assert.equal(preview.fastForwardEligible, true)
+    assert.equal(mock.state.mergeUpstreamCalls.length, 0)
+
     const mainRes = await syncForkBranchFastForward({
       branch: 'main',
       token: TEST_STEVE_TOKEN,
-      expectedUpstreamSha: UPSTREAM_MAIN_SHA,
-      expectedForkSha: STALE_FORK_MAIN_SHA,
+      expectedUpstreamSha: preview.upstreamSha,
+      expectedForkSha: preview.forkSha,
       apiBase: mock.baseUrl,
     })
     assert.equal(mainRes.ok, true)
     assert.equal(mainRes.status, 'fast_forwarded')
+    assert.equal(mainRes.updated, true)
     assert.equal(mainRes.actor, 'geministeve')
     assert.equal(mainRes.headSha, UPSTREAM_MAIN_SHA)
     assert.equal(mainRes.synced, true)
@@ -291,6 +308,73 @@ test('#524 fork sync refuses diverged forks, shared identities, disallowed branc
   }
 })
 
+test('#524/#534 redacted bypass_actors allows scoped fork PR refresh while keeping releaseProtectionVerified=false and failing closed under strict mode', async () => {
+  const mock = await startMockGitHub({
+    rulesetDetails: {
+      '30636137': omitBypassActors(RULESET_MAIN_SPEC, 30636137),
+      '30636166': omitBypassActors(RULESET_WORKER_SPEC, 30636166),
+    },
+  })
+  try {
+    // 1. Read-only PR preview reports redacted_unverified honestly (never assumes zero!)
+    const prev = await previewStalePullRequestBranch({
+      prNumber: 60,
+      token: TEST_STEVE_TOKEN,
+      apiBase: mock.baseUrl,
+    })
+    assert.equal(prev.status, 'preview')
+    assert.equal(prev.updated, false)
+    assert.equal(prev.updateEligible, true)
+    assert.equal(prev.bypassActorsVisibility, 'redacted_unverified')
+    assert.equal(prev.bypassCount, null)
+    assert.equal(prev.bypassVerified, false)
+    assert.equal(prev.releaseProtectionVerified, false)
+    assert.equal(prev.requiresMaintainerProtectionCheck, true)
+    assert.equal(mock.state.updateBranchCalls.length, 0)
+
+    // 2. Strict release verification (requireBypassVisibility: true) fails closed — never assumes zero!
+    await assert.rejects(
+      () => updateStalePullRequestBranch({
+        prNumber: 60,
+        expectedHeadSha: PR_OLD_HEAD_SHA,
+        token: TEST_STEVE_TOKEN,
+        requireBypassVisibility: true,
+        pollIntervalMs: 0,
+        sleepImpl: noSleep,
+        apiBase: mock.baseUrl,
+      }),
+      err => err.code === 'RULESET_BYPASS_UNVERIFIED' && err.releaseProtectionVerified === false && err.bypassCount === null
+    )
+    assert.equal(mock.state.updateBranchCalls.length, 0, 'Strict mode must refuse before any PUT')
+
+    // 3. Scoped fork PR refresh succeeds cleanly with redacted bypass_actors while flagging maintainer check required
+    const updated = await updateStalePullRequestBranch({
+      prNumber: 60,
+      expectedHeadSha: PR_OLD_HEAD_SHA,
+      expectedBaseSha: UPSTREAM_MAIN_SHA,
+      token: TEST_STEVE_TOKEN,
+      pollIntervalMs: 0,
+      sleepImpl: noSleep,
+      apiBase: mock.baseUrl,
+    })
+    assert.equal(updated.ok, true)
+    assert.equal(updated.status, 'updated')
+    assert.equal(updated.headSha, PR_NEW_MERGE_SHA)
+    assert.equal(updated.reviewedFilesPreserved, true)
+    assert.equal(updated.ciState, 'passed')
+    assert.equal(updated.rulesetEnforced, true)
+    assert.equal(updated.bypassActorsVisibility, 'redacted_unverified')
+    assert.equal(updated.bypassCount, null)
+    assert.equal(updated.bypassVerified, false)
+    assert.equal(updated.releaseProtectionVerified, false)
+    assert.equal(updated.requiresMaintainerProtectionCheck, true)
+    assert.equal(updated.requiresIndependentReapproval, true)
+    assert.equal(mock.state.updateBranchCalls.length, 1)
+  } finally {
+    await mock.close()
+  }
+})
+
 test('#524 stale PR update merges upstream cleanly, preserves reviewed files, verifies fresh CI, and enforces independent reapproval gate', async () => {
   const mock = await startMockGitHub()
   try {
@@ -319,7 +403,11 @@ test('#524 stale PR update merges upstream cleanly, preserves reviewed files, ve
     assert.equal(res.ciState, 'passed')
     assert.equal(res.checkConclusion, 'success')
     assert.equal(res.rulesetEnforced, true)
+    assert.equal(res.bypassActorsVisibility, 'visible')
     assert.equal(res.bypassCount, 0)
+    assert.equal(res.bypassVerified, true)
+    assert.equal(res.releaseProtectionVerified, true)
+    assert.equal(res.requiresMaintainerProtectionCheck, false)
     assert.equal(res.independentApprovalVerified, false)
     assert.equal(res.requiresIndependentReapproval, true)
     assert.equal(mock.state.updateBranchCalls.length, 1)
@@ -354,9 +442,8 @@ test('#524 stale PR update merges upstream cleanly, preserves reviewed files, ve
 })
 
 test('#524/#527 delayed head after 202 and queued CI return resumable pending states and complete via read-only resume after exactly one PUT', async () => {
-  // 1. Delayed head after 202 (remains on old head beyond initial bounded polls) -> update_pending, then read-only resume hits ci_pending, then passed!
   const mock = await startMockGitHub({
-    delayedHeadReadsAfterPut: 5, // stays on old head during initial 2-poll window
+    delayedHeadReadsAfterPut: 5,
     checkRunTimeline: [
       { status: 'queued', conclusion: null },
       { status: 'in_progress', conclusion: null },
@@ -382,9 +469,8 @@ test('#524/#527 delayed head after 202 and queued CI return resumable pending st
     assert.equal(first.writeAccepted, true)
     assert.equal(first.headUpdated, false)
     assert.equal(first.headPollsUsed, 2)
-    assert.equal(mock.state.updateBranchCalls.length, 1, 'Exactly one PUT allowed')
+    assert.equal(mock.state.updateBranchCalls.length, 1)
 
-    // Now head finishes advancing asynchronously; read-only resume sees queued -> in_progress CI -> returns ci_pending (NOT failure!)
     mock.advanceHeadNow()
     const second = await verifyUpdatedPullRequestBranch({
       ...first.resumeContext,
@@ -404,9 +490,8 @@ test('#524/#527 delayed head after 202 and queued CI return resumable pending st
     assert.equal(second.reviewedFilesPreserved, true)
     assert.equal(second.rulesetEnforced, true)
     assert.equal(second.requiresIndependentReapproval, true)
-    assert.equal(mock.state.updateBranchCalls.length, 1, 'Read-only resume must perform zero additional PUTs')
+    assert.equal(mock.state.updateBranchCalls.length, 1)
 
-    // Third read-only resume sees completed success CI -> returns ok: true!
     const third = await verifyUpdatedPullRequestBranch({
       ...second.resumeContext,
       token: TEST_STEVE_TOKEN,
@@ -424,12 +509,11 @@ test('#524/#527 delayed head after 202 and queued CI return resumable pending st
     assert.equal(third.ciState, 'passed')
     assert.equal(third.checkConclusion, 'success')
     assert.equal(third.requiresIndependentReapproval, true)
-    assert.equal(mock.state.updateBranchCalls.length, 1, 'Total PUTs across entire async lifecycle must remain 1')
+    assert.equal(mock.state.updateBranchCalls.length, 1)
   } finally {
     await mock.close()
   }
 
-  // 2. Delayed head that settles within bounded poll window resolves automatically in one call with 1 PUT
   const mockSettling = await startMockGitHub({
     delayedHeadReadsAfterPut: 1,
     checkRunTimeline: [
@@ -465,7 +549,6 @@ test('#524/#527 already-current retry (behind_by=0) still enforces parity, CI (p
     { filename: 'scripts/release-runner-cli.test.mjs', sha: 'b31c451d409652441ddad6b987d3b393b8c1559d', status: 'added' },
   ]
 
-  // 1. Retry on new SHA (behind_by=0) while CI is queued -> MUST return ci_pending (NOT ok: true already_up_to_date!)
   const mockQueued = await startMockGitHub({
     pr: {
       number: 60,
@@ -496,7 +579,6 @@ test('#524/#527 already-current retry (behind_by=0) still enforces parity, CI (p
     assert.equal(pendingRetry.requiresIndependentReapproval, true)
     assert.equal(mockQueued.state.updateBranchCalls.length, 0)
 
-    // 2. Retry on new SHA (behind_by=0) when CI completed green -> returns already_up_to_date WITH verified parity, CI, and approval state
     mockQueued.state.checkRunTimeline = [{ status: 'completed', conclusion: 'success' }]
     mockQueued.state.checkRunCalls = 0
     const greenRetry = await updateStalePullRequestBranch({
@@ -519,7 +601,6 @@ test('#524/#527 already-current retry (behind_by=0) still enforces parity, CI (p
     assert.equal(greenRetry.requiresIndependentReapproval, true)
     assert.equal(mockQueued.state.updateBranchCalls.length, 0)
 
-    // 3. Retry on new SHA (behind_by=0) with mutated file MUST fail closed REVIEWED_FILES_CHANGED
     mockQueued.state.prFilesPost = [
       { filename: 'scripts/release-runner-cli.mjs', sha: '0000000000000000000000000000000000000000', status: 'added' },
       { filename: 'scripts/release-runner-cli.test.mjs', sha: 'b31c451d409652441ddad6b987d3b393b8c1559d', status: 'added' },
@@ -545,10 +626,8 @@ test('#524/#527 already-current retry (behind_by=0) still enforces parity, CI (p
 })
 
 test('#524/#527 stale PR update fails closed on mergeable:null, expected-head drift, conflicts, wrong PR owner, file mutation, rebase, Ruleset bypass, or failed CI', async () => {
-  // 1. Pre-write rejections (strictly zero PUTs!)
   const mockPre = await startMockGitHub()
   try {
-    // mergeable: null MUST refuse BEFORE sending PUT!
     mockPre.state.pr.mergeable = null
     await assert.rejects(
       () => updateStalePullRequestBranch({
@@ -561,7 +640,7 @@ test('#524/#527 stale PR update fails closed on mergeable:null, expected-head dr
       }),
       err => err.code === 'PR_MERGEABILITY_PENDING'
     )
-    assert.equal(mockPre.state.updateBranchCalls.length, 0, 'mergeable:null must never send PUT')
+    assert.equal(mockPre.state.updateBranchCalls.length, 0)
     mockPre.state.pr.mergeable = true
 
     await assert.rejects(
@@ -593,7 +672,6 @@ test('#524/#527 stale PR update fails closed on mergeable:null, expected-head dr
     await mockPre.close()
   }
 
-  // 2. Post-update rejection: unexpected reviewed-file blob mutation
   const mockMutated = await startMockGitHub({
     prFilesPost: [
       { filename: 'scripts/release-runner-cli.mjs', sha: '0000000000000000000000000000000000000000', status: 'added' },
@@ -616,7 +694,6 @@ test('#524/#527 stale PR update fails closed on mergeable:null, expected-head dr
     await mockMutated.close()
   }
 
-  // 3. Post-update rejection: rebased / single-parent commit instead of 2-parent merge
   const mockRebased = await startMockGitHub({ mergeParentsPost: [UPSTREAM_MAIN_SHA] })
   try {
     await assert.rejects(
@@ -634,7 +711,6 @@ test('#524/#527 stale PR update fails closed on mergeable:null, expected-head dr
     await mockRebased.close()
   }
 
-  // 4. Post-update rejection: completed failed CI check throws CI_FAILED (distinct from ci_pending!)
   const mockBadCi = await startMockGitHub({
     checkRunTimeline: [{ status: 'completed', conclusion: 'failure' }],
   })

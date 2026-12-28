@@ -1,44 +1,64 @@
-# #524 Steve Independent Stale PR Update & Fast-Forward Fork Sync
+# #524 SteveSync: Independent Fork Sync & Stale PR Branch Maintenance
 
-> **Status:** $0 implementation & isolated test verification updated per `#527`/`#528` (handoffs `#64` & `#65`). `#420` activation hold intact. Zero live grants, permission expansions, force pushes, or production changes.
-
----
-
-## 1. Supported $0 Mechanism (`scripts/github-branch-sync.mjs`)
-
-Uses official, non-force GitHub REST API operations strictly under Steve's own `geministeve` identity (no shared maintainer sessions, no force pushes, no rebases, no Ruleset bypasses):
-
-1. **Fast-Forward-Only Fork Base Sync (`syncForkBranchFastForward`):**
-   - Strictly limited to `geministeve/rblvnt` branches `main` and `rblvnt.agents` against `rebelventures/rblvnt`.
-   - Verifies `GET /user === geministeve`, checks optional expected upstream/fork SHAs, compares `upstream...geministeve:fork`, and **fails closed (`FORK_DIVERGED`)** if `ahead_by > 0` or `diverged`.
-   - Calls `POST /repos/geministeve/rblvnt/merge-upstream` (`{ branch }`) only when strictly fast-forwardable (`ahead_by === 0 && behind_by > 0`), then re-reads fork ref to verify exact SHA equality with upstream.
-2. **Stale PR Branch Update (`updateStalePullRequestBranch`) + Resumable Read-Only Verifier (`verifyUpdatedPullRequestBranch`):**
-   - Strictly limited to open `geministeve`-authored PRs on `geministeve/rblvnt` targeting `rebelventures/rblvnt:main` or `rblvnt.agents`.
-   - Verifies `GET /user === geministeve`, exact `expectedHeadSha` (`EXPECTED_HEAD_MISMATCH`), live upstream base SHA, active `#129` zero-bypass Rulesets (`30636137` / `30636166`), and **strict `pr.mergeable === true`** before any write (`mergeable === false` → `PR_MERGE_CONFLICT`; `mergeable === null`/unknown → `PR_MERGEABILITY_PENDING`, zero `PUT` sent).
-   - Captures pre-update reviewed file blob SHAs and sends **at most ONE** `PUT /repos/rebelventures/rblvnt/pulls/{prNumber}/update-branch` with `{ expected_head_sha }`.
-   - Runs bounded read-only verification (`verifyUpdatedPullRequestBranch`, strictly zero writes):
-     - **Delayed head after HTTP `202`:** bounded read-only polling (`maxHeadPolls <= 10`). If still on `previousHeadSha`, returns resumable pending state (`ok: false, pending: true, status: 'update_pending', reasonCode: 'HEAD_UPDATE_PENDING', resumeContext`) without re-sending `PUT`.
-     - **Merge commit & file parity:** requires genuine **2-parent merge commit** `[previousHeadSha, expectedBaseSha]` (`INVALID_MERGE_COMMIT` on rebase/force push) and **100% reviewed-file blob SHA parity** (`REVIEWED_FILES_CHANGED` on any unexpected change).
-     - **CI pending vs. failed distinction:** bounded read-only polling (`maxCiPolls <= 10`). Queued/in-progress/missing check runs return resumable pending state (`ok: false, pending: true, status: 'ci_pending', reasonCode: 'CI_PENDING', ciState: 'pending', resumeContext`); completed non-success checks fail closed immediately (`CI_FAILED`, `ciState: 'failed'`).
-     - **Already-current retries (`behind_by === 0`):** perform zero writes and **still** verify file parity (when expected files supplied), 2-parent merge (when `previousHeadSha` supplied), zero-bypass Rulesets, CI (`ci_pending` vs `CI_FAILED` vs `passed`), and independent exact-head approval state (excluding self-approval and stale approvals).
+> **Status:** Complete $0 library, restricted local stdio MCP server (`rblvnt-fork-sync` v2), isolated fixture tests, and local installation instructions ready for Sirena review. `#420` activation hold intact. Zero permission expansion (`public_repo` unchanged), zero force pushes, zero Ruleset bypasses, zero production changes.
 
 ---
 
-## 2. Isolated Verification (`scripts/github-branch-sync.test.mjs`)
+## 1. Architecture & `#534` Separation of Duties
 
-Auto-executed by `main-tests` CI with isolated loopback mocks (zero live network calls, zero secrets):
-- Fast-forward sync of `main` & `rblvnt.agents` + zero-write no-op when already identical.
-- Fail-closed rejection of diverged forks (`FORK_DIVERGED`), shared/non-Steve identity (`IDENTITY_MISMATCH`), disallowed branches (`data`), mismatched expected SHAs, and insecure non-loopback URLs.
-- Stale PR merge update preserving reviewed blobs, 2-parent merge ancestry, active zero-bypass MR01 Rulesets, fresh `main-tests`, stale-approval detection + self-approval exclusion, and independent exact-head approval verification.
-- `#527` async & retry regressions: delayed head after `202` → `update_pending`, queued/in-progress CI → `ci_pending`, read-only resume completing with strictly 1 total `PUT`, already-current (`behind_by === 0`) retry enforcing parity/CI/approval without writing, and strict `mergeable: null` refusal (`PR_MERGEABILITY_PENDING`) with zero `PUT`s.
-- Hard fail-closed rejections on wrong `expectedHeadSha`, merge conflicts, non-Steve PRs, Ruleset bypasses, post-update file mutations, single-parent rebases, and completed failed CI (`CI_FAILED`).
+Why a restricted local stdio MCP server (`scripts/rblvnt-fork-sync-mcp.mjs`) is used instead of expanding scopes on hosted `rblvnt-github`:
+- Per `#112` and `#534`, Steve's GitHub identity (`geministeve`) uses `public_repo` scope only.
+- Hosted `github/github-mcp-server` requires `scopes.Repo` for `update_pull_request_branch`, so allowlisting it on remote `api.githubcopilot.com` omits the tool unless permissions are expanded (explicitly prohibited).
+- GitHub's REST API also omits `bypass_actors` from ruleset detail responses unless the caller has ruleset write access (`#534`).
+
+### How `#534` Hidden `bypass_actors` Is Handled Honestly
+- **Never assume zero:** When `detail.bypass_actors === undefined`, `scripts/github-branch-sync.mjs` reports:
+  - `bypassActorsVisibility: "redacted_unverified"`
+  - `bypassCount: null`
+  - `bypassVerified: false`
+  - `releaseProtectionVerified: false`
+  - `requiresMaintainerProtectionCheck: true`
+- **Scoped fork PR maintenance (`updateStalePullRequestBranch` / `update_pr_branch`, default `requireBypassVisibility: false`):**
+  - Verifies all visible `#129` rules (`pull_request` review + dismiss stale + last-push approval, strict required CI check, `non_fast_forward`, `deletion`) and **hard-fails (`RULESET_BYPASS_DETECTED`)** if any visible bypass actor exists.
+  - Permits Steve's own stale PR branch refresh when `bypass_actors` is redacted, while keeping `releaseProtectionVerified: false` and `requiresMaintainerProtectionCheck: true`.
+- **Privileged / release protection checks (`requireBypassVisibility: true`):**
+  - Fails closed with **`RULESET_BYPASS_UNVERIFIED`** when `bypass_actors` is redacted, keeping release blocked until independent maintainer verification passes.
 
 ---
 
-## 3. Live Host Discovery & Remaining Blocker (`#530`, Handoff `#65`)
+## 2. Restricted Local MCP Server (`scripts/rblvnt-fork-sync-mcp.mjs`)
 
-Verified under Steve's live post-restart session (`2026-12-28`):
-- **`get_me` identity:** confirmed `geministeve` (`id: 372034812`).
-- **`rblvnt-github_rblvnt-fork-sync` (`sync_fork_branch`):** **discovered**; read-only previews (`{ branch: "main" }` and `{ branch: "rblvnt.agents" }`, zero SHA args, zero writes) both returned sanitized error `{"error":"missing_credential"}`.
-- **`rblvnt-github_rblvnt-github` (`update_pull_request_branch`):** **still absent** (remote `rblvnt-github` still exposes the same 13 tools).
-- **Host setup ownership:** Sirena / host plugin admin resolves credential wiring for `rblvnt-fork-sync` and PR branch update tool exposure without expanding token scopes, disabling lockdown, or lifting the `#420` hold.
+Zero npm dependencies (OS Node 24 built-ins only), reads existing `GITHUB_PAT` env var (fails closed with `{"error":"missing_credential"}` before any GitHub call if absent; never logs or echoes tokens), and exposes strictly **three** tools:
+
+| Tool | Mode | Safety Guards |
+|---|---|---|
+| `sync_fork_branch` | `branch` only → read-only `preview`; `branch` + `expectedForkSha` + `expectedUpstreamSha` → `POST /repos/geministeve/rblvnt/merge-upstream` | `main` & `rblvnt.agents` only; `GET /user === geministeve`; strict `ahead_by === 0` (`FORK_DIVERGED` blocks divergence); zero force pushes; post-sync SHA match |
+| `update_pr_branch` | `prNumber` only → read-only `preview`; `prNumber` + `expectedHeadSha` → at most one `PUT /repos/rebelventures/rblvnt/pulls/{n}/update-branch` | Open `geministeve`-authored PRs on `geministeve/rblvnt` only; strict `mergeable === true` (`PR_MERGEABILITY_PENDING` / `PR_MERGE_CONFLICT`); bounded read-only verification; returns resumable `update_pending` / `ci_pending` without a second `PUT`; full verification on `behind_by === 0` retries |
+| `verify_pr_branch_update` | Strictly read-only resume using `resumeContext` | Zero writes; verifies 2-parent merge commit `[previousHeadSha, expectedBaseSha]`, 100% reviewed-file blob parity, rulesets, pending vs failed CI (`CI_PENDING` vs `CI_FAILED`), and independent exact-head approval (excluding self-approval & stale approvals) |
+
+Explicitly excluded from this MCP server: PR merging, force pushes, arbitrary repository access, `.github/workflows/` edits, and repository/ruleset administration.
+
+---
+
+## 3. Isolated Verification (`main-tests` CI & Windows Node 24)
+
+1. **`scripts/github-branch-sync.test.mjs`** — Unit & loopback integration tests covering:
+   - Fast-forward fork preview + sync (`main` & `rblvnt.agents`) + no-op when synced + refusals (`FORK_DIVERGED`, `IDENTITY_MISMATCH`, `INVALID_BRANCH`, `EXPECTED_SHA_MISMATCH`, `UNSAFE_URL`).
+   - `#534` redacted `bypass_actors` fixture: scoped PR refresh succeeds with `releaseProtectionVerified: false` & `requiresMaintainerProtectionCheck: true`; strict `requireBypassVisibility: true` fails closed (`RULESET_BYPASS_UNVERIFIED`, 0 `PUT`s); visible bypass actor fails closed (`RULESET_BYPASS_DETECTED`, 0 `PUT`s).
+   - `#527` async/retry fixtures: delayed head after `202` (`update_pending`), queued/in-progress CI (`ci_pending`), read-only resume with 1 total `PUT`, already-current retry (`behind_by === 0`) verifying parity/CI/approval with 0 `PUT`s, and strict `mergeable: null` refusal (`PR_MERGEABILITY_PENDING`, 0 `PUT`s).
+   - Hard refusals on file mutation (`REVIEWED_FILES_CHANGED`), rebase (`INVALID_MERGE_COMMIT`), failed CI (`CI_FAILED`), wrong owner, conflicts, and stale head SHA.
+2. **`scripts/rblvnt-fork-sync-mcp.test.mjs`** — Real stdio child-process MCP integration test verifying:
+   - Exact 3-tool `tools/list` allowlist and `missing_credential` fail-closed check (0 GitHub calls).
+   - End-to-end isolated fast-forward fork sync (`main` & `rblvnt.agents`) + partial-SHA rejection.
+   - End-to-end isolated stale PR preview → update (`202` delayed head) → read-only resume (`ci_pending` → `passed`) with redacted `bypass_actors`, reviewed-file preservation, self-approval exclusion, independent exact-head approval verification, zero token leakage, and clean EOF exit `0` on POSIX & Windows.
+
+---
+
+## 4. Local Installation & Upgrade Steps (Host Admin / Owner — Zero New Scopes)
+
+After Sirena approves and merges PR `#61`:
+1. Copy the two reviewed modules (`scripts/github-branch-sync.mjs` and `scripts/rblvnt-fork-sync-mcp.mjs`) from the merged `main` commit into the local `rblvnt-fork-sync` plugin directory (preserving the existing Antigravity MCP server entry and already-configured `GITHUB_PAT` `public_repo` binding — zero scope changes, zero lockdown changes).
+2. Point the `rblvnt-fork-sync` stdio command to OS Node 24 + `rblvnt-fork-sync-mcp.mjs`.
+3. Restart Antigravity and verify Steve's tool catalog discovers `sync_fork_branch`, `update_pr_branch`, and `verify_pr_branch_update` (and zero merge/force/admin tools).
+4. Run one read-only preview on each (`sync_fork_branch({ branch: "main" })`, `sync_fork_branch({ branch: "rblvnt.agents" })`, and `update_pr_branch({ prNumber: <open-steve-pr> })`), plus one non-production fixture PR update proof under `geministeve` confirming live `public_repo` sufficiency for `PUT /repos/rebelventures/rblvnt/pulls/{n}/update-branch`.
+5. Keep `#420` activation hold intact; zero production deployments or runner activation.

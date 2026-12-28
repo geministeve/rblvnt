@@ -3,12 +3,23 @@
  * 1. Fast-forward-only fork base synchronization (POST /repos/geministeve/rblvnt/merge-upstream)
  * 2. Stale PR branch updates via 2-parent merge commit (PUT /repos/rebelventures/rblvnt/pulls/{n}/update-branch)
  * 3. Bounded, resumable read-only post-update verification (verifyUpdatedPullRequestBranch)
+ * 4. Read-only preview helpers for fork sync and stale PR branch updates
  *
  * Strictly scoped to rebelventures/rblvnt (upstream) and geministeve/rblvnt (fork).
  * Enforces Steve-only identity (no shared/maintainer sessions), strict mergeable===true
  * before any write, at most one PUT per update attempt, zero force pushes, zero rebases,
  * zero Ruleset bypasses, reviewed-file blob parity, pending vs failed CI distinction,
  * full verification on already-current retries, and independent exact-head approval tracking.
+ *
+ * #534 Redacted bypass_actors separation:
+ * GitHub REST API omits `bypass_actors` unless the caller has ruleset write access.
+ * Missing `bypass_actors` is NEVER assumed to be zero: it is explicitly reported as
+ * `bypassActorsVisibility: 'redacted_unverified'`, `bypassCount: null`,
+ * `releaseProtectionVerified: false`, and `requiresMaintainerProtectionCheck: true`.
+ * Scoped fork PR maintenance may proceed when visible rules pass and zero visible bypass
+ * actors exist, while strict release verification (`requireBypassVisibility: true`)
+ * fails closed with `RULESET_BYPASS_UNVERIFIED`.
+ *
  * Zero npm dependencies (Node 24 built-ins only).
  */
 
@@ -29,7 +40,7 @@ function check(ok, message, code, extra = {}) {
   if (!ok) throw syncError(message, code, extra)
 }
 
-function redactToken(text, token) {
+export function redactToken(text, token) {
   let out = String(text || '')
   if (typeof token === 'string' && token.length >= 6) {
     out = out.split(token).join('[REDACTED]')
@@ -146,7 +157,26 @@ async function getBranchHeadSha({ ctx, repo, branch, fetchImpl, timeoutMs }) {
   return sha
 }
 
-async function verifyZeroBypassProtection({ ctx, branch, fetchImpl, timeoutMs }) {
+/**
+ * Inspects #129 GitHub Repository Rulesets on `branch`.
+ *
+ * - Visible non-empty or malformed `bypass_actors` ALWAYS throws `RULESET_BYPASS_DETECTED`.
+ * - Missing `bypass_actors` (GitHub REST API documented redaction for non-admin /
+ *   public_repo callers per #534) is NEVER treated as zero:
+ *   - When `requireBypassVisibility === true` (privileged/release verification): fails closed
+ *     with `RULESET_BYPASS_UNVERIFIED` so release stays blocked.
+ *   - When `requireBypassVisibility === false` (scoped fork maintenance): returns
+ *     `bypassActorsVisibility: 'redacted_unverified'`, `bypassCount: null`,
+ *     `bypassVerified: false`, `releaseProtectionVerified: false`,
+ *     `requiresMaintainerProtectionCheck: true`.
+ */
+async function verifyBranchRulesetProtection({
+  ctx,
+  branch,
+  requireBypassVisibility = false,
+  fetchImpl,
+  timeoutMs,
+}) {
   const requiredCheck = branch === 'rblvnt.agents' ? 'worker-tests' : 'main-tests'
   const res = await ghRequest({
     ctx,
@@ -158,7 +188,8 @@ async function verifyZeroBypassProtection({ ctx, branch, fetchImpl, timeoutMs })
 
   const refName = `refs/heads/${branch}`
   let matched = 0
-  let bypassCount = 0
+  let visibleBypassCount = 0
+  let redactedRulesets = 0
   let hasPr = false
   let hasCheck = false
   let hasNoForce = false
@@ -176,8 +207,16 @@ async function verifyZeroBypassProtection({ ctx, branch, fetchImpl, timeoutMs })
     if (!hits) continue
 
     matched += 1
-    if (Array.isArray(detail.bypass_actors)) bypassCount += detail.bypass_actors.length
-    else bypassCount += 1
+    if (detail.bypass_actors === undefined) {
+      redactedRulesets += 1
+    } else if (Array.isArray(detail.bypass_actors)) {
+      visibleBypassCount += detail.bypass_actors.length
+    } else {
+      throw syncError(
+        `Malformed bypass_actors field in ruleset on ${branch}; refusing fail-closed`,
+        'RULESET_BYPASS_DETECTED'
+      )
+    }
 
     for (const rule of detail.rules || []) {
       if (rule.type === 'pull_request') {
@@ -198,13 +237,54 @@ async function verifyZeroBypassProtection({ ctx, branch, fetchImpl, timeoutMs })
     }
   }
 
-  check(bypassCount === 0, `Ruleset bypass actors detected on ${branch} (bypassCount=${bypassCount})`, 'RULESET_BYPASS_DETECTED')
+  check(
+    visibleBypassCount === 0,
+    `Ruleset bypass actors detected on ${branch} (bypassCount=${visibleBypassCount})`,
+    'RULESET_BYPASS_DETECTED',
+    { bypassCount: visibleBypassCount, bypassActorsVisibility: 'visible' }
+  )
   check(
     matched > 0 && hasPr && hasCheck && hasNoForce && hasNoDelete,
-    `#129 zero-bypass ruleset requirements incomplete on ${branch}`,
+    `#129 ruleset requirements incomplete on ${branch}`,
     'UNPROTECTED_BRANCH'
   )
-  return { enforced: true, bypassCount: 0, matchedRulesets: matched, requiredCheck }
+
+  if (redactedRulesets > 0) {
+    if (requireBypassVisibility) {
+      throw syncError(
+        `Ruleset bypass_actors redacted/unverified on ${branch} (${redactedRulesets}/${matched} rulesets); independent maintainer verification required before release`,
+        'RULESET_BYPASS_UNVERIFIED',
+        {
+          bypassActorsVisibility: 'redacted_unverified',
+          bypassCount: null,
+          bypassVerified: false,
+          releaseProtectionVerified: false,
+          requiresMaintainerProtectionCheck: true,
+        }
+      )
+    }
+    return {
+      enforced: true,
+      bypassActorsVisibility: 'redacted_unverified',
+      bypassCount: null,
+      bypassVerified: false,
+      releaseProtectionVerified: false,
+      requiresMaintainerProtectionCheck: true,
+      matchedRulesets: matched,
+      requiredCheck,
+    }
+  }
+
+  return {
+    enforced: true,
+    bypassActorsVisibility: 'visible',
+    bypassCount: 0,
+    bypassVerified: true,
+    releaseProtectionVerified: true,
+    requiresMaintainerProtectionCheck: false,
+    matchedRulesets: matched,
+    requiredCheck,
+  }
 }
 
 async function listAllPullRequestFiles({ ctx, prNumber, fetchImpl, timeoutMs }) {
@@ -380,6 +460,61 @@ async function pollRequiredCheckReadOnly({
   }
 }
 
+function rulesetFields(rs) {
+  return {
+    rulesetEnforced: rs.enforced,
+    bypassActorsVisibility: rs.bypassActorsVisibility,
+    bypassCount: rs.bypassCount,
+    bypassVerified: rs.bypassVerified,
+    releaseProtectionVerified: rs.releaseProtectionVerified,
+    requiresMaintainerProtectionCheck: rs.requiresMaintainerProtectionCheck,
+  }
+}
+
+/**
+ * Strictly READ-ONLY preview for geministeve/rblvnt:{branch} vs upstream.
+ * Never mutates any ref. Returns exact forkSha, upstreamSha, and compare status.
+ */
+export async function previewForkBranchSync({
+  branch,
+  token,
+  apiBase = 'https://api.github.com',
+  allowedOrigins = null,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 15000,
+}) {
+  check(ALLOWED_SYNC_BRANCHES.includes(branch), `Disallowed sync branch: ${String(branch)} (allowed: ${ALLOWED_SYNC_BRANCHES.join(', ')})`, 'INVALID_BRANCH')
+  const ctx = resolveApiContext({ apiBase, allowedOrigins, token })
+  const actor = await verifySteveIdentity({ ctx, fetchImpl, timeoutMs })
+  const [upstreamSha, forkSha] = await Promise.all([
+    getBranchHeadSha({ ctx, repo: UPSTREAM_REPO, branch, fetchImpl, timeoutMs }),
+    getBranchHeadSha({ ctx, repo: FORK_REPO, branch, fetchImpl, timeoutMs }),
+  ])
+  const cmpRes = await ghRequest({
+    ctx,
+    path: `/repos/${UPSTREAM_REPO}/compare/${upstreamSha}...${FORK_OWNER}:${forkSha}`,
+    fetchImpl,
+    timeoutMs,
+  })
+  check(cmpRes.ok && cmpRes.json && typeof cmpRes.json.ahead_by === 'number' && typeof cmpRes.json.behind_by === 'number', `Failed to compare upstream and fork ${branch} (HTTP ${cmpRes.status})`, 'COMPARE_FAILED')
+  const aheadBy = cmpRes.json.ahead_by
+  const behindBy = cmpRes.json.behind_by
+  const compareStatus = String(cmpRes.json.status || 'unknown')
+  return {
+    ok: true,
+    status: 'preview',
+    updated: false,
+    actor,
+    branch,
+    forkSha,
+    upstreamSha,
+    aheadBy,
+    behindBy,
+    compareStatus,
+    fastForwardEligible: aheadBy === 0 && behindBy > 0 && compareStatus !== 'diverged',
+  }
+}
+
 /**
  * Fast-forwards geministeve/rblvnt:{branch} to match rebelventures/rblvnt:{branch}
  * strictly without force pushing or overwriting divergent commits.
@@ -433,9 +568,11 @@ export async function syncForkBranchFastForward({
     return {
       ok: true,
       status: 'already_synced',
+      updated: false,
       actor,
       branch,
       upstreamSha,
+      forkSha,
       headSha: forkSha,
       behindBy: 0,
       synced: false,
@@ -464,9 +601,11 @@ export async function syncForkBranchFastForward({
   return {
     ok: true,
     status: 'fast_forwarded',
+    updated: true,
     actor,
     branch,
     previousForkSha: forkSha,
+    forkSha: postForkSha,
     upstreamSha,
     headSha: postForkSha,
     behindBy,
@@ -475,12 +614,80 @@ export async function syncForkBranchFastForward({
 }
 
 /**
+ * Strictly READ-ONLY preview of Steve's open PR before calling update-branch.
+ * Performs zero writes and returns exact headSha, baseSha, mergeable state,
+ * behindBy, preFiles snapshot, and honest ruleset/redaction visibility.
+ */
+export async function previewStalePullRequestBranch({
+  prNumber,
+  token,
+  requireBypassVisibility = false,
+  apiBase = 'https://api.github.com',
+  allowedOrigins = null,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 15000,
+}) {
+  check(Number.isInteger(prNumber) && prNumber > 0, 'Valid positive prNumber required', 'INVALID_PR')
+  const ctx = resolveApiContext({ apiBase, allowedOrigins, token })
+  const actor = await verifySteveIdentity({ ctx, fetchImpl, timeoutMs })
+
+  const prRes = await ghRequest({ ctx, path: `/repos/${UPSTREAM_REPO}/pulls/${prNumber}`, fetchImpl, timeoutMs })
+  check(prRes.ok && prRes.json, `Failed to read PR #${prNumber} (HTTP ${prRes.status})`, 'PR_READ_FAILED')
+  const pr = prRes.json
+
+  check(pr.state === 'open', `PR #${prNumber} is not open (state=${String(pr.state)})`, 'PR_NOT_OPEN')
+  check(
+    pr.user?.login === FORK_OWNER && pr.head?.repo?.full_name === FORK_REPO,
+    `Refusing to inspect non-Steve PR #${prNumber}: owned by ${String(pr.user?.login)} on ${String(pr.head?.repo?.full_name)}`,
+    'PR_OWNER_MISMATCH'
+  )
+  const baseBranch = pr.base?.ref
+  check(ALLOWED_SYNC_BRANCHES.includes(baseBranch), `Disallowed PR base branch: ${String(baseBranch)}`, 'INVALID_BRANCH')
+  const headSha = pr.head?.sha
+  check(SHA40_RE.test(headSha || ''), `PR #${prNumber} reported invalid head SHA`, 'PR_READ_FAILED')
+
+  const upstreamBaseSha = await getBranchHeadSha({ ctx, repo: UPSTREAM_REPO, branch: baseBranch, fetchImpl, timeoutMs })
+  const ruleset = await verifyBranchRulesetProtection({ ctx, branch: baseBranch, requireBypassVisibility, fetchImpl, timeoutMs })
+  const cmpRes = await ghRequest({
+    ctx,
+    path: `/repos/${UPSTREAM_REPO}/compare/${upstreamBaseSha}...${FORK_OWNER}:${headSha}`,
+    fetchImpl,
+    timeoutMs,
+  })
+  check(cmpRes.ok && cmpRes.json && typeof cmpRes.json.behind_by === 'number', `Failed to compare PR #${prNumber} against ${baseBranch} (HTTP ${cmpRes.status})`, 'COMPARE_FAILED')
+  const preFiles = await listAllPullRequestFiles({ ctx, prNumber, fetchImpl, timeoutMs })
+  const reviewState = await inspectExactHeadReviews({ ctx, prNumber, headSha, fetchImpl, timeoutMs })
+
+  return {
+    ok: true,
+    status: 'preview',
+    updated: false,
+    actor,
+    prNumber,
+    baseBranch,
+    headSha,
+    baseSha: upstreamBaseSha,
+    behindBy: cmpRes.json.behind_by,
+    mergeable: pr.mergeable ?? null,
+    updateEligible: cmpRes.json.behind_by > 0 && pr.mergeable === true,
+    reviewedFilesCount: preFiles.length,
+    preFiles,
+    requiredCheck: ruleset.requiredCheck,
+    ...rulesetFields(ruleset),
+    ...reviewState,
+  }
+}
+
+/**
  * Strictly READ-ONLY bounded resumable verifier after one accepted PUT /update-branch.
  * Never performs any GitHub write. Distinguishes:
  * - update_pending (HEAD_UPDATE_PENDING): 202 accepted but PR head still on previousHeadSha
  * - ci_pending (CI_PENDING): new 2-parent merge head & file parity verified, CI queued/in_progress
- * - updated (ok: true): 2-parent merge, file parity, zero-bypass Rulesets, green CI, and exact-head approval state verified
- * Fails closed (throws) on INVALID_MERGE_COMMIT, REVIEWED_FILES_CHANGED, RULESET_BYPASS_DETECTED, UNPROTECTED_BRANCH, or CI_FAILED.
+ * - updated (ok: true): 2-parent merge, file parity, ruleset checks, green CI, and exact-head approval verified
+ *
+ * Fails closed (throws) on INVALID_MERGE_COMMIT, REVIEWED_FILES_CHANGED,
+ * RULESET_BYPASS_DETECTED, RULESET_BYPASS_UNVERIFIED (when requireBypassVisibility=true),
+ * UNPROTECTED_BRANCH, or CI_FAILED.
  */
 export async function verifyUpdatedPullRequestBranch({
   prNumber,
@@ -489,6 +696,7 @@ export async function verifyUpdatedPullRequestBranch({
   expectedBaseSha,
   preFiles,
   token,
+  requireBypassVisibility = false,
   maxHeadPolls = 3,
   maxCiPolls = 3,
   pollIntervalMs = 250,
@@ -560,6 +768,8 @@ export async function verifyUpdatedPullRequestBranch({
       headPollsUsed,
       reviewedFilesPreserved: null,
       ciState: 'pending',
+      releaseProtectionVerified: false,
+      requiresMaintainerProtectionCheck: true,
       independentApprovers: [],
       independentApprovalVerified: false,
       requiresIndependentReapproval: true,
@@ -587,8 +797,14 @@ export async function verifyUpdatedPullRequestBranch({
   const postFiles = await listAllPullRequestFiles({ ctx, prNumber, fetchImpl, timeoutMs })
   assertFileParity(expectedFiles, postFiles)
 
-  // 4. Re-verify #129 zero-bypass Rulesets on baseBranch
-  const postRuleset = await verifyZeroBypassProtection({ ctx, branch: baseBranch, fetchImpl, timeoutMs })
+  // 4. Re-verify #129 Rulesets on baseBranch (honestly tracking redacted bypass_actors)
+  const postRuleset = await verifyBranchRulesetProtection({
+    ctx,
+    branch: baseBranch,
+    requireBypassVisibility,
+    fetchImpl,
+    timeoutMs,
+  })
 
   // 5. Inspect independent exact-head approval state on newHeadSha
   const reviewState = await inspectExactHeadReviews({ ctx, prNumber, headSha: newHeadSha, fetchImpl, timeoutMs })
@@ -626,8 +842,7 @@ export async function verifyUpdatedPullRequestBranch({
       checkConclusion: ci.checkConclusion,
       headPollsUsed,
       ciPollsUsed: ci.ciPollsUsed,
-      rulesetEnforced: postRuleset.enforced,
-      bypassCount: postRuleset.bypassCount,
+      ...rulesetFields(postRuleset),
       ...reviewState,
       writeAccepted: true,
       headUpdated: true,
@@ -655,8 +870,7 @@ export async function verifyUpdatedPullRequestBranch({
     checkConclusion: 'success',
     headPollsUsed,
     ciPollsUsed: ci.ciPollsUsed,
-    rulesetEnforced: postRuleset.enforced,
-    bypassCount: postRuleset.bypassCount,
+    ...rulesetFields(postRuleset),
     ...reviewState,
     writeAccepted: true,
     headUpdated: true,
@@ -670,9 +884,9 @@ export async function verifyUpdatedPullRequestBranch({
  * mergeable === true before any write), then runs bounded read-only verification.
  *
  * When behind_by === 0 (already-current retry), performs ZERO writes and STILL
- * verifies file parity (when expectedFiles/preFiles supplied), 2-parent merge
- * (when previousHeadSha supplied), zero-bypass Rulesets, fresh CI (pending vs failed),
- * and independent exact-head approval state.
+ * verifies file parity (when expectedFiles supplied), 2-parent merge (when
+ * previousHeadSha supplied), rulesets, fresh CI (pending vs failed), and
+ * independent exact-head approval state.
  */
 export async function updateStalePullRequestBranch({
   prNumber,
@@ -681,6 +895,7 @@ export async function updateStalePullRequestBranch({
   previousHeadSha = null,
   expectedFiles = null,
   token,
+  requireBypassVisibility = false,
   maxHeadPolls = 3,
   maxCiPolls = 3,
   pollIntervalMs = 250,
@@ -725,7 +940,13 @@ export async function updateStalePullRequestBranch({
     check(upstreamBaseSha === expectedBaseSha, `Upstream ${baseBranch} SHA mismatch (expected ${expectedBaseSha}, live ${upstreamBaseSha})`, 'EXPECTED_BASE_MISMATCH')
   }
 
-  const preRuleset = await verifyZeroBypassProtection({ ctx, branch: baseBranch, fetchImpl, timeoutMs })
+  const preRuleset = await verifyBranchRulesetProtection({
+    ctx,
+    branch: baseBranch,
+    requireBypassVisibility,
+    fetchImpl,
+    timeoutMs,
+  })
 
   const cmpRes = await ghRequest({
     ctx,
@@ -745,6 +966,7 @@ export async function updateStalePullRequestBranch({
         expectedBaseSha: upstreamBaseSha,
         preFiles: normalizedExpectedFiles,
         token,
+        requireBypassVisibility,
         maxHeadPolls: 1,
         maxCiPolls: boundedCiPolls,
         pollIntervalMs: intervalMs,
@@ -798,8 +1020,7 @@ export async function updateStalePullRequestBranch({
         checkStatus: ci.checkStatus,
         checkConclusion: ci.checkConclusion,
         ciPollsUsed: ci.ciPollsUsed,
-        rulesetEnforced: preRuleset.enforced,
-        bypassCount: preRuleset.bypassCount,
+        ...rulesetFields(preRuleset),
         ...reviewState,
         writeAccepted: false,
         updated: false,
@@ -822,8 +1043,7 @@ export async function updateStalePullRequestBranch({
       checkStatus: 'completed',
       checkConclusion: 'success',
       ciPollsUsed: ci.ciPollsUsed,
-      rulesetEnforced: preRuleset.enforced,
-      bypassCount: preRuleset.bypassCount,
+      ...rulesetFields(preRuleset),
       ...reviewState,
       writeAccepted: false,
       updated: false,
@@ -863,6 +1083,7 @@ export async function updateStalePullRequestBranch({
     expectedBaseSha: upstreamBaseSha,
     preFiles,
     token,
+    requireBypassVisibility,
     maxHeadPolls: boundedHeadPolls,
     maxCiPolls: boundedCiPolls,
     pollIntervalMs: intervalMs,
