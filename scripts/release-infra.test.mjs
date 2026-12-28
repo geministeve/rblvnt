@@ -63,6 +63,9 @@ const PINNED_CF_ACCOUNT_ID = 'acct-test-001'
 const TEST_CF_DEPLOY_TOKEN = 'cf-test-deploy-token-0123456789abcdef'
 const TEST_CF_POLICY_VERIFIER_TOKEN = 'cf-test-ro-policy-verifier-9876543210fedcba'
 
+const FIXTURE_CF_WORKER_EDITOR_GROUP_ID = '11223344556677889900aabbccddeeff'
+const FIXTURE_CF_WORKER_RESOURCE_KEY = 'com.cloudflare.edge.worker.script.rblvnt-agents'
+
 const DEFAULT_CREDENTIAL_POLICY = Object.freeze({
   repo: 'rebelventures/rblvnt',
   workerName: 'rblvnt-agents',
@@ -71,7 +74,9 @@ const DEFAULT_CREDENTIAL_POLICY = Object.freeze({
   githubInstallationId: '12345678',
   cloudflareAccountId: PINNED_CF_ACCOUNT_ID,
   cloudflareTokenId: PINNED_CF_TOKEN_ID,
-  allowedCfPermissionGroups: ['Workers Scripts Write', 'Workers Scripts Read'],
+  cloudflareWorkerEditorPermissionGroupId: FIXTURE_CF_WORKER_EDITOR_GROUP_ID,
+  cloudflareWorkerResourceKey: FIXTURE_CF_WORKER_RESOURCE_KEY,
+  allowedCfPermissionGroups: ['Individual Workers Editor'],
 })
 
 const SAMPLE_WRANGLER_SAFE = `{
@@ -289,7 +294,7 @@ async function startMockExternalServices(overrides = {}) {
     pagesDeploymentStatuses: { '8801': [{ state: 'success' }] },
     pagesBuild: { status: 'built', commit: MERGE_SHA },
     mintedTokenResponse: null,
-    // Real Cloudflare /user/tokens/verify payload (NO scopes array!)
+    // Real Cloudflare /accounts/{accountId}/tokens/verify payload (account-owned token; NO scopes array!)
     cfTokenVerify: {
       success: true,
       result: {
@@ -311,11 +316,11 @@ async function startMockExternalServices(overrides = {}) {
             effect: 'allow',
             resources: {
               [`com.cloudflare.api.account.${PINNED_CF_ACCOUNT_ID}`]: {
-                [`com.cloudflare.edge.account.${PINNED_CF_ACCOUNT_ID}.worker.rblvnt-agents`]: '*',
+                [FIXTURE_CF_WORKER_RESOURCE_KEY]: '*',
               },
             },
             permission_groups: [
-              { id: 'e086da7e2179491d91ee5f35b3ca210a', name: 'Workers Scripts Write' },
+              { id: FIXTURE_CF_WORKER_EDITOR_GROUP_ID, name: 'Individual Workers Editor' },
             ],
           },
         ],
@@ -503,8 +508,11 @@ async function startMockExternalServices(overrides = {}) {
       return send(200, { merged: true, sha: REVERT_MERGE_SHA })
     }
 
-    // --- Cloudflare Mock Routes (REAL API shapes) ---
+    // --- Cloudflare Mock Routes (REAL Account-Owned API Token shapes) ---
     if (m === 'GET' && p === '/cf/user/tokens/verify') {
+      return send(401, { success: false, errors: [{ code: 1000, message: 'Account-owned tokens must use /accounts/{id}/tokens/verify' }] })
+    }
+    if (m === 'GET' && p === `/cf/accounts/${PINNED_CF_ACCOUNT_ID}/tokens/verify`) {
       return send(200, state.cfTokenVerify)
     }
     if (m === 'GET' && p === `/cf/accounts/${PINNED_CF_ACCOUNT_ID}/tokens/${PINNED_CF_TOKEN_ID}`) {
@@ -1062,14 +1070,22 @@ test('independently verified credential policy binding: enforces separate policy
     }
   })
 
-  // 3. Independent Cloudflare policy inspection rejects wildcard account, zone resource, or unallowlisted permission group
+  // 3. Independent Cloudflare policy inspection rejects account-wide, wildcard, zone, other-worker, or broad permission groups
   const badPolicies = [
+    {
+      label: 'account-wide grant on correct account (#562)',
+      policy: {
+        effect: 'allow',
+        resources: { [`com.cloudflare.api.account.${PINNED_CF_ACCOUNT_ID}`]: '*' },
+        permission_groups: [{ id: FIXTURE_CF_WORKER_EDITOR_GROUP_ID, name: 'Individual Workers Editor' }],
+      },
+    },
     {
       label: 'wildcard account resource',
       policy: {
         effect: 'allow',
         resources: { 'com.cloudflare.api.account.*': '*' },
-        permission_groups: [{ id: '1', name: 'Workers Scripts Write' }],
+        permission_groups: [{ id: FIXTURE_CF_WORKER_EDITOR_GROUP_ID, name: 'Individual Workers Editor' }],
       },
     },
     {
@@ -1077,7 +1093,7 @@ test('independently verified credential policy binding: enforces separate policy
       policy: {
         effect: 'allow',
         resources: { 'com.cloudflare.api.zone.*': '*' },
-        permission_groups: [{ id: '1', name: 'Workers Scripts Write' }],
+        permission_groups: [{ id: FIXTURE_CF_WORKER_EDITOR_GROUP_ID, name: 'Individual Workers Editor' }],
       },
     },
     {
@@ -1086,20 +1102,24 @@ test('independently verified credential policy binding: enforces separate policy
         effect: 'allow',
         resources: {
           [`com.cloudflare.api.account.${PINNED_CF_ACCOUNT_ID}`]: {
-            [`com.cloudflare.edge.account.${PINNED_CF_ACCOUNT_ID}.worker.other-worker`]: '*',
+            'com.cloudflare.edge.worker.script.other-worker': '*',
           },
         },
-        permission_groups: [{ id: '1', name: 'Workers Scripts Write' }],
+        permission_groups: [{ id: FIXTURE_CF_WORKER_EDITOR_GROUP_ID, name: 'Individual Workers Editor' }],
       },
     },
     {
       label: 'unallowlisted DNS Write permission group',
       policy: {
         effect: 'allow',
-        resources: { [`com.cloudflare.api.account.${PINNED_CF_ACCOUNT_ID}`]: '*' },
+        resources: {
+          [`com.cloudflare.api.account.${PINNED_CF_ACCOUNT_ID}`]: {
+            [FIXTURE_CF_WORKER_RESOURCE_KEY]: '*',
+          },
+        },
         permission_groups: [
-          { id: '1', name: 'Workers Scripts Write' },
-          { id: '2', name: 'DNS Write' },
+          { id: FIXTURE_CF_WORKER_EDITOR_GROUP_ID, name: 'Individual Workers Editor' },
+          { id: '82e64a83756745bbbb1c9c2701bf816b', name: 'DNS Write' },
         ],
       },
     },
