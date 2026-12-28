@@ -24,6 +24,7 @@ import {
   ALLOWED_RELEASE_OWNER,
   ALLOWED_WORKER_NAME,
   ALLOWED_CF_PERMISSION_GROUPS,
+  validatePinnedCloudflareWorkerSchema,
   redactSecrets,
 } from './release-credentials.mjs'
 import {
@@ -120,6 +121,12 @@ export function parseEnabledProviderConfig(env = process.env) {
 
   const cloudflareAccountId = String(env.RELEASE_CLOUDFLARE_ACCOUNT_ID || '').trim()
   const cloudflareTokenId = String(env.RELEASE_CLOUDFLARE_TOKEN_ID || '').trim()
+  const cloudflareWorkerEditorPermissionGroupId = String(
+    env.RELEASE_CLOUDFLARE_WORKER_EDITOR_PERMISSION_GROUP_ID || ''
+  ).trim()
+  const cloudflareWorkerResourceKey = String(
+    env.RELEASE_CLOUDFLARE_WORKER_RESOURCE_KEY || ''
+  ).trim()
   const cloudflareApiToken = readSecretSetting(env, 'RELEASE_CLOUDFLARE_API_TOKEN', 'RELEASE_CLOUDFLARE_API_TOKEN_FILE')
   const cloudflarePolicyVerifierToken = readSecretSetting(
     env,
@@ -138,6 +145,12 @@ export function parseEnabledProviderConfig(env = process.env) {
   if (!githubReadToken) missing.push('RELEASE_GITHUB_READ_TOKEN|RELEASE_GITHUB_READ_TOKEN_FILE')
   if (!cloudflareAccountId) missing.push('RELEASE_CLOUDFLARE_ACCOUNT_ID')
   if (!cloudflareTokenId) missing.push('RELEASE_CLOUDFLARE_TOKEN_ID')
+  if (!cloudflareWorkerEditorPermissionGroupId) {
+    missing.push('RELEASE_CLOUDFLARE_WORKER_EDITOR_PERMISSION_GROUP_ID')
+  }
+  if (!cloudflareWorkerResourceKey) {
+    missing.push('RELEASE_CLOUDFLARE_WORKER_RESOURCE_KEY')
+  }
   if (!cloudflareApiToken) missing.push('RELEASE_CLOUDFLARE_API_TOKEN|RELEASE_CLOUDFLARE_API_TOKEN_FILE')
   if (!cloudflarePolicyVerifierToken) {
     missing.push('RELEASE_CLOUDFLARE_POLICY_VERIFIER_TOKEN|RELEASE_CLOUDFLARE_POLICY_VERIFIER_TOKEN_FILE')
@@ -151,6 +164,13 @@ export function parseEnabledProviderConfig(env = process.env) {
       { missing }
     )
   }
+
+  const verifiedCfSchema = validatePinnedCloudflareWorkerSchema({
+    accountId: cloudflareAccountId,
+    workerName: ALLOWED_WORKER_NAME,
+    permissionGroupId: cloudflareWorkerEditorPermissionGroupId,
+    workerResourceKey: cloudflareWorkerResourceKey,
+  })
 
   if (cloudflareApiToken === cloudflarePolicyVerifierToken) {
     throw cliError(
@@ -206,6 +226,8 @@ export function parseEnabledProviderConfig(env = process.env) {
     githubInstallationId,
     cloudflareAccountId,
     cloudflareTokenId,
+    cloudflareWorkerEditorPermissionGroupId: verifiedCfSchema.permissionGroupId,
+    cloudflareWorkerResourceKey: verifiedCfSchema.workerResourceKey,
     allowedCfPermissionGroups: [...ALLOWED_CF_PERMISSION_GROUPS],
   })
 

@@ -21,9 +21,29 @@ export const REQUIRED_GH_READ_PERMISSIONS = Object.freeze({
   metadata: 'read',
 })
 
+export const REQUIRED_CF_INDIVIDUAL_WORKER_EDITOR_NAME = 'Individual Workers Editor'
+
 export const ALLOWED_CF_PERMISSION_GROUPS = Object.freeze([
+  REQUIRED_CF_INDIVIDUAL_WORKER_EDITOR_NAME,
+])
+
+export const FORBIDDEN_CF_BROAD_PERMISSION_GROUP_NAMES = Object.freeze([
   'Workers Scripts Write',
   'Workers Scripts Read',
+  'Workers Admin',
+  'Workers Editor',
+  'Workers Content Read-Only',
+  'Workers Metadata Read-Only',
+  'Individual Workers Admin',
+  'Individual Workers Content Read-Only',
+  'Individual Workers Metadata Read-Only',
+  'Workers Namespace Admin',
+  'Workers Namespace Editor',
+])
+
+export const FORBIDDEN_CF_LEGACY_PERMISSION_GROUP_IDS = Object.freeze([
+  'e086da7e2179491d91ee5f35b3ca210a', // Legacy account-wide Workers Scripts Write
+  '1a71c399035b4950a1bd1466bbe4f420', // Legacy account-wide Workers Scripts Read
 ])
 
 export const FORBIDDEN_CF_PROBE_PATHS = Object.freeze([
@@ -84,72 +104,234 @@ function parseJsonSafe(text) {
 }
 
 /**
- * Validates that a Cloudflare token policy object strictly binds the token to
- * ONLY the single pinned account/worker with zero wildcard/zone/other-account
- * resources and ONLY allowlisted Worker Scripts permission groups.
+ * Validates the pinned Cloudflare provider schema evidence required for
+ * individual-Worker Editor verification. Never guesses provider permission
+ * group IDs or individual Worker resource keys — fails closed whenever
+ * provider schema evidence is missing, malformed, wildcarded, account-wide,
+ * product-wide, namespace-wide, zone/user-scoped, or refers to legacy broad
+ * permission groups.
  */
-function assertCloudflarePolicyBinding({ policyResult, expectedTokenId, expectedExpiresOn, accountId, workerName, allowedPermissionGroups }) {
+export function validatePinnedCloudflareWorkerSchema({
+  accountId,
+  workerName,
+  permissionGroupId,
+  workerResourceKey,
+}) {
+  check(typeof accountId === 'string' && accountId.trim().length > 0, 'Cloudflare accountId required', 'UNVERIFIED_CREDENTIAL_POLICY')
+  check(workerName === ALLOWED_WORKER_NAME, `Disallowed Worker target for Cloudflare policy: ${String(workerName)}`, 'INVALID_TARGET')
+
+  const normalizedGroupId = typeof permissionGroupId === 'string' ? permissionGroupId.trim().toLowerCase() : ''
+  check(
+    normalizedGroupId.length > 0,
+    'Pinned Cloudflare Individual Workers Editor permission group ID (cloudflareWorkerEditorPermissionGroupId) is required from live provider evidence',
+    'UNVERIFIED_CREDENTIAL_POLICY'
+  )
+  check(
+    /^[0-9a-f]{32}$/.test(normalizedGroupId),
+    `Pinned Cloudflare permission group ID must be a 32-hex provider UUID (got invalid format)`,
+    'UNVERIFIED_CREDENTIAL_POLICY'
+  )
+  check(
+    !FORBIDDEN_CF_LEGACY_PERMISSION_GROUP_IDS.includes(normalizedGroupId),
+    `Pinned Cloudflare permission group ID ${normalizedGroupId} is a forbidden legacy account-wide permission group`,
+    'EXCESSIVE_PRIVILEGE'
+  )
+
+  const normalizedResourceKey = typeof workerResourceKey === 'string' ? workerResourceKey.trim() : ''
+  check(
+    normalizedResourceKey.length > 0,
+    'Pinned Cloudflare individual Worker resource key (cloudflareWorkerResourceKey) is required from live provider evidence',
+    'UNVERIFIED_CREDENTIAL_POLICY'
+  )
+  check(
+    !/\s/.test(normalizedResourceKey) && !normalizedResourceKey.includes('*'),
+    `Cloudflare Worker resource key must not contain wildcards or whitespace: ${normalizedResourceKey}`,
+    'EXCESSIVE_PRIVILEGE'
+  )
+  check(
+    normalizedResourceKey !== 'com.cloudflare.api.account' &&
+    normalizedResourceKey !== `com.cloudflare.api.account.${accountId}` &&
+    !/^com\.cloudflare\.api\.account\.[^.]+$/i.test(normalizedResourceKey),
+    `Cloudflare Worker resource key cannot be an account-wide or product-wide scope: ${normalizedResourceKey}`,
+    'EXCESSIVE_PRIVILEGE'
+  )
+  check(
+    !/^com\.cloudflare\.api\.(?:account\.)?zone(?:\.|$)/i.test(normalizedResourceKey) &&
+    !/^com\.cloudflare\.api\.user(?:\.|$)/i.test(normalizedResourceKey) &&
+    !/^com\.cloudflare\.edge\.r2(?:\.|$)/i.test(normalizedResourceKey) &&
+    !/^com\.cloudflare\.edge\.worker\.namespace(?:\.|$)/i.test(normalizedResourceKey),
+    `Cloudflare Worker resource key grants disallowed non-individual-Worker scope: ${normalizedResourceKey}`,
+    'EXCESSIVE_PRIVILEGE'
+  )
+  check(
+    /^com\.cloudflare\.[a-z0-9_.-]*(?:worker|script)[a-z0-9_.-]*$/i.test(normalizedResourceKey),
+    `Cloudflare Worker resource key has unrecognized scope format: ${normalizedResourceKey}`,
+    'EXCESSIVE_PRIVILEGE'
+  )
+  const embeddedAcct = normalizedResourceKey.match(/^com\.cloudflare\.(?:api|edge)\.account\.([^.]+)\./i)
+  if (embeddedAcct) {
+    check(
+      embeddedAcct[1] === accountId,
+      `Cloudflare Worker resource key embeds wrong account ID: ${embeddedAcct[1]}`,
+      'EXCESSIVE_PRIVILEGE'
+    )
+  }
+
+  return {
+    permissionGroupId: normalizedGroupId,
+    workerResourceKey: normalizedResourceKey,
+  }
+}
+
+/**
+ * Validates that a Cloudflare Account API token policy object strictly binds
+ * the token to ONLY the single pinned existing Worker (rblvnt-agents) on the
+ * single pinned account, with ONLY the exact verified "Individual Workers Editor"
+ * permission group ID & name, and ZERO account-wide, product-wide, legacy broad,
+ * multi-policy, extra-worker, or unrecognized scopes.
+ */
+export function assertCloudflarePolicyBinding({
+  policyResult,
+  expectedTokenId,
+  expectedExpiresOn,
+  accountId,
+  workerName,
+  expectedPermissionGroupId,
+  expectedWorkerResourceKey,
+  allowedPermissionGroups = ALLOWED_CF_PERMISSION_GROUPS,
+}) {
   check(policyResult && typeof policyResult === 'object', 'Independent Cloudflare token policy payload missing', 'UNVERIFIED_CREDENTIAL_POLICY')
   check(policyResult.id === expectedTokenId, `Cloudflare token ID mismatch in independent policy inspection (expected ${expectedTokenId}, got ${String(policyResult.id)})`, 'CREDENTIAL_POLICY_MISMATCH')
   check(policyResult.status === 'active', `Independent Cloudflare token policy status is not active: ${String(policyResult.status)}`, 'CREDENTIAL_INACTIVE')
-  check(policyResult.expires_on === expectedExpiresOn, 'Independent Cloudflare token policy expires_on does not match /verify response', 'CREDENTIAL_POLICY_MISMATCH')
+  check(policyResult.expires_on === expectedExpiresOn, 'Independent Cloudflare token policy expires_on does not match /accounts/{id}/tokens/verify response', 'CREDENTIAL_POLICY_MISMATCH')
+
+  const pinned = validatePinnedCloudflareWorkerSchema({
+    accountId,
+    workerName,
+    permissionGroupId: expectedPermissionGroupId,
+    workerResourceKey: expectedWorkerResourceKey,
+  })
+
+  // Enforce that caller policy allowlist never broadens beyond Individual Workers Editor
+  check(
+    Array.isArray(allowedPermissionGroups) &&
+    allowedPermissionGroups.length === 1 &&
+    allowedPermissionGroups[0] === REQUIRED_CF_INDIVIDUAL_WORKER_EDITOR_NAME,
+    `Cloudflare deploy token allowlist must permit strictly "${REQUIRED_CF_INDIVIDUAL_WORKER_EDITOR_NAME}" only`,
+    'EXCESSIVE_PRIVILEGE'
+  )
 
   const policies = policyResult.policies
   check(Array.isArray(policies) && policies.length > 0, 'Cloudflare token policy must declare at least one explicit policy', 'CREDENTIAL_POLICY_MISMATCH')
+  check(
+    policies.length === 1,
+    `Cloudflare deploy token must have strictly 1 policy scoped to ${workerName} (got ${policies.length})`,
+    'EXCESSIVE_PRIVILEGE'
+  )
 
-  const allowedAcctResource = `com.cloudflare.api.account.${accountId}`
-  const allowedWorkerResource = `com.cloudflare.edge.account.${accountId}.worker.${workerName}`
-  const allowedGroupSet = new Set(allowedPermissionGroups)
-  let sawWorkersWrite = false
+  const policy = policies[0]
+  check(policy && typeof policy === 'object', 'Invalid Cloudflare policy entry', 'CREDENTIAL_POLICY_MISMATCH')
+  check(policy.effect === 'allow', `Unexpected Cloudflare policy effect: ${String(policy.effect)}`, 'CREDENTIAL_POLICY_MISMATCH')
 
-  for (const policy of policies) {
-    check(policy && typeof policy === 'object', 'Invalid Cloudflare policy entry', 'CREDENTIAL_POLICY_MISMATCH')
-    check(policy.effect === 'allow', `Unexpected Cloudflare policy effect: ${String(policy.effect)}`, 'CREDENTIAL_POLICY_MISMATCH')
+  // Strict single-Worker resource verification: reject account-wide, product-wide,
+  // wrong-account, extra-worker, wildcard, and unrecognized scopes even on the correct account.
+  const accountScopeKey = `com.cloudflare.api.account.${accountId}`
+  const resources = policy.resources
+  check(resources && typeof resources === 'object' && !Array.isArray(resources), 'Cloudflare policy missing resources map', 'CREDENTIAL_POLICY_MISMATCH')
+  const resourceKeys = Object.keys(resources)
+  check(resourceKeys.length > 0, 'Cloudflare policy resources map cannot be empty', 'CREDENTIAL_POLICY_MISMATCH')
+  check(
+    resourceKeys.length === 1,
+    `Cloudflare token policy grants multiple resource entries (${resourceKeys.join(', ')}); single Worker scope required`,
+    'EXCESSIVE_PRIVILEGE'
+  )
 
-    // Strict resource allowlist: ONLY exact single pinned account or exact single pinned worker script.
-    const resources = policy.resources
-    check(resources && typeof resources === 'object' && !Array.isArray(resources), 'Cloudflare policy missing resources map', 'CREDENTIAL_POLICY_MISMATCH')
-    const resourceKeys = Object.keys(resources)
-    check(resourceKeys.length > 0, 'Cloudflare policy resources map cannot be empty', 'CREDENTIAL_POLICY_MISMATCH')
-    for (const rk of resourceKeys) {
+  const rk = resourceKeys[0]
+  const rv = resources[rk]
+  if (rk === accountScopeKey) {
+    if (typeof rv === 'string') {
       check(
-        rk === allowedAcctResource || rk === allowedWorkerResource,
-        `Cloudflare token policy grants disallowed or wildcard resource scope: ${rk}`,
+        false,
+        `Cloudflare token policy grants account-wide or product-wide scope (${rk}: "${rv}"); individual Worker scope required`,
         'EXCESSIVE_PRIVILEGE'
       )
-      const rv = resources[rk]
-      if (typeof rv === 'string') {
-        check(rv === '*', `Unexpected Cloudflare resource value for ${rk}: ${rv}`, 'CREDENTIAL_POLICY_MISMATCH')
-      } else if (rv && typeof rv === 'object' && !Array.isArray(rv)) {
-        const subKeys = Object.keys(rv)
-        check(subKeys.length > 0, `Empty nested resource scope under ${rk}`, 'CREDENTIAL_POLICY_MISMATCH')
-        for (const sk of subKeys) {
-          check(
-            sk === allowedWorkerResource && rv[sk] === '*',
-            `Cloudflare token policy grants disallowed nested resource scope: ${sk}`,
-            'EXCESSIVE_PRIVILEGE'
-          )
-        }
-      } else {
-        check(false, `Malformed Cloudflare resource scope for ${rk}`, 'CREDENTIAL_POLICY_MISMATCH')
-      }
     }
-
-    // Strict permission_groups allowlist
-    const groups = policy.permission_groups
-    check(Array.isArray(groups) && groups.length > 0, 'Cloudflare policy missing permission_groups', 'CREDENTIAL_POLICY_MISMATCH')
-    for (const grp of groups) {
-      const name = typeof grp?.name === 'string' ? grp.name.trim() : ''
-      check(
-        name.length > 0 && allowedGroupSet.has(name),
-        `Cloudflare token policy grants unallowlisted permission group: ${name || '<empty>'}`,
-        'EXCESSIVE_PRIVILEGE'
-      )
-      if (name === 'Workers Scripts Write') sawWorkersWrite = true
-    }
+    check(rv && typeof rv === 'object' && !Array.isArray(rv), `Malformed nested Cloudflare resource scope under ${rk}`, 'CREDENTIAL_POLICY_MISMATCH')
+    const subKeys = Object.keys(rv)
+    check(subKeys.length > 0, `Empty nested resource scope under ${rk}`, 'CREDENTIAL_POLICY_MISMATCH')
+    check(
+      subKeys.length === 1,
+      `Cloudflare token policy grants multiple nested Worker resources (${subKeys.join(', ')}); single Worker ${workerName} required`,
+      'EXCESSIVE_PRIVILEGE'
+    )
+    const sk = subKeys[0]
+    check(
+      sk === pinned.workerResourceKey,
+      `Cloudflare token policy grants disallowed or unrecognized nested resource scope: ${sk}`,
+      'EXCESSIVE_PRIVILEGE'
+    )
+    check(rv[sk] === '*', `Unexpected Cloudflare nested resource value for ${sk}: ${String(rv[sk])}`, 'CREDENTIAL_POLICY_MISMATCH')
+  } else if (rk === pinned.workerResourceKey) {
+    check(
+      rk.includes(accountId),
+      `Flat top-level Cloudflare Worker resource key must explicitly bind pinned accountId ${accountId}: ${rk}`,
+      'EXCESSIVE_PRIVILEGE'
+    )
+    check(rv === '*', `Unexpected Cloudflare flat resource value for ${rk}: ${String(rv)}`, 'CREDENTIAL_POLICY_MISMATCH')
+  } else {
+    check(
+      false,
+      `Cloudflare token policy grants disallowed, wrong-account, or unrecognized resource scope: ${rk}`,
+      'EXCESSIVE_PRIVILEGE'
+    )
   }
 
-  check(sawWorkersWrite, 'Cloudflare deploy token policy missing required "Workers Scripts Write" permission group', 'CREDENTIAL_SCOPE_MISMATCH')
+  // Strict single permission_group verification: exact pinned provider ID + canonical Individual Workers Editor name
+  const groups = policy.permission_groups
+  check(Array.isArray(groups) && groups.length > 0, 'Cloudflare policy missing permission_groups', 'CREDENTIAL_POLICY_MISMATCH')
+  check(
+    groups.length === 1,
+    `Cloudflare token policy must grant strictly 1 permission group (${REQUIRED_CF_INDIVIDUAL_WORKER_EDITOR_NAME}), got ${groups.length}`,
+    'EXCESSIVE_PRIVILEGE'
+  )
+
+  const grp = groups[0]
+  check(grp && typeof grp === 'object', 'Invalid Cloudflare permission group entry', 'CREDENTIAL_POLICY_MISMATCH')
+  const grpId = typeof grp.id === 'string' ? grp.id.trim().toLowerCase() : ''
+  const grpName = typeof grp.name === 'string' ? grp.name.trim() : ''
+  check(
+    grpId.length > 0,
+    'Cloudflare token policy permission_groups entry missing canonical provider id',
+    'UNVERIFIED_CREDENTIAL_POLICY'
+  )
+  check(
+    !FORBIDDEN_CF_LEGACY_PERMISSION_GROUP_IDS.includes(grpId) &&
+    !FORBIDDEN_CF_BROAD_PERMISSION_GROUP_NAMES.includes(grpName),
+    `Cloudflare token policy grants forbidden broad or legacy permission group: ${grpName || grpId}`,
+    'EXCESSIVE_PRIVILEGE'
+  )
+  check(
+    grpId === pinned.permissionGroupId,
+    `Cloudflare token policy permission group id mismatch (expected pinned ${pinned.permissionGroupId}, got ${grpId})`,
+    'EXCESSIVE_PRIVILEGE'
+  )
+  check(
+    grpName === REQUIRED_CF_INDIVIDUAL_WORKER_EDITOR_NAME,
+    `Cloudflare token policy permission group name must be "${REQUIRED_CF_INDIVIDUAL_WORKER_EDITOR_NAME}" (got ${grpName || '<empty>'})`,
+    'EXCESSIVE_PRIVILEGE'
+  )
+  if (grp.meta && typeof grp.meta.scopes === 'string') {
+    const scopeTokens = grp.meta.scopes.split(',').map(s => s.trim()).filter(Boolean)
+    for (const sc of scopeTokens) {
+      check(
+        sc !== 'com.cloudflare.api.account' &&
+        sc !== 'com.cloudflare.api.account.zone' &&
+        sc !== 'com.cloudflare.api.user',
+        `Cloudflare permission group meta.scopes indicates broad non-individual-Worker scope: ${sc}`,
+        'EXCESSIVE_PRIVILEGE'
+      )
+    }
+  }
 }
 
 /**
@@ -218,12 +400,14 @@ export function redactSecrets(value, secrets = []) {
  *   GET /app/installations/{id} (owner, app_id, non-suspended, selected-only,
  *   exact-key installation permission ceiling) BEFORE minting a single-repo
  *   installation token with <=65m TTL and mandatory DELETE revocation.
- * - Cloudflare: verifies pinned token ID + active <=90d /user/tokens/verify,
- *   independently inspects actual token policies[] via a SEPARATE read-only
- *   cloudflarePolicyVerifierToken (GET /accounts/{id}/tokens/{tokenId}) to
- *   enforce exact account/worker resource binding and allowlisted permission
- *   groups, runs 7 live negative-capability 401/403 probes with the deploy
- *   token, and confirms $0 target Worker /settings.
+ * - Cloudflare: verifies pinned Account-Owned API token ID + active <=90d via
+ *   GET /accounts/{accountId}/tokens/verify (never /user/tokens/verify; zero
+ *   user-token fallback), independently inspects actual token policies[] via a
+ *   SEPARATE read-only cloudflarePolicyVerifierToken
+ *   (GET /accounts/{accountId}/tokens/{tokenId}) to enforce strictly single-Worker
+ *   "Individual Workers Editor" scope bound solely to pinned provider evidence
+ *   for rblvnt-agents, runs 7 live negative-capability 401/403 probes with the
+ *   deploy token, and confirms $0 target Worker /settings.
  */
 export class ScopedCredentialBroker {
   constructor({
@@ -472,16 +656,21 @@ export class ScopedCredentialBroker {
   }
 
   /**
-   * Verifies the separately scoped Cloudflare Worker-deploy-only token against
-   * BOTH live negative probes AND an independent read-only Cloudflare policy
-   * verifier credential (strictly distinct from the deploy token):
-   * 1. Pinned credentialPolicy match (accountId, workerName, cloudflareTokenId).
-   * 2. GET /user/tokens/verify (deploy token) -> active, exact pinned tokenId,
-   *    valid not_before, bounded expires_on <= 90 days.
+   * Verifies the separately scoped Cloudflare Account-Owned Worker-deploy-only
+   * token against BOTH live negative probes AND an independent read-only
+   * Cloudflare policy verifier credential (strictly distinct from the deploy token):
+   * 1. Pinned credentialPolicy match (accountId, workerName, cloudflareTokenId,
+   *    verified cloudflareWorkerEditorPermissionGroupId, verified
+   *    cloudflareWorkerResourceKey — fail closed if missing).
+   * 2. GET /accounts/{accountId}/tokens/verify (deploy token; NEVER /user/tokens/verify,
+   *    zero fallback to user tokens) -> active, exact pinned tokenId, valid
+   *    not_before, bounded expires_on <= 90 days.
    * 3. Independent policy inspection via separate cloudflarePolicyVerifierToken:
-   *    GET /accounts/{accountId}/tokens/{tokenId} -> verifies actual policies[]
-   *    (effect=allow, single pinned account/worker resource, allowlisted
-   *    Workers Scripts permission groups only, matching expires_on & active status).
+   *    GET /accounts/{accountId}/tokens/{tokenId} -> verifies strictly 1 allow
+   *    policy bound solely to the pinned existing rblvnt-agents individual Worker
+   *    resource and exact pinned Individual Workers Editor permission group ID &
+   *    name (rejecting account-wide, product-wide, legacy broad, extra-worker,
+   *    and unrecognized scopes), plus matching expires_on & active status.
    * 4. Seven live negative-capability probes with deploy token confirming HTTP
    *    401/403 on Billing, DNS/Zones, D1 Admin, Account Tokens, R2, KV, Queues.
    * 5. Positive target-script /settings probe confirming $0 settings.
@@ -510,13 +699,25 @@ export class ScopedCredentialBroker {
       'SHARED_CREDENTIAL'
     )
 
+    // Fail closed before network calls if pinned provider permission group ID or
+    // individual Worker resource schema evidence is missing or broad.
+    validatePinnedCloudflareWorkerSchema({
+      accountId: this.cloudflareAccountId,
+      workerName,
+      permissionGroupId: policy.cloudflareWorkerEditorPermissionGroupId,
+      workerResourceKey: policy.cloudflareWorkerResourceKey,
+    })
+
     const authHeaders = {
       Authorization: `Bearer ${this.cloudflareApiToken}`,
       Accept: 'application/json',
     }
 
-    // 1. Real /user/tokens/verify status + pinned tokenId + bounded TTL
-    const verifyUrl = this._assertAllowedUrl(`${this.cloudflareApiBase}/user/tokens/verify`)
+    // 1. Account-owned token verify ONLY (consistent with /accounts/{accountId}/tokens/{tokenId};
+    // NEVER call or fall back to /user/tokens/verify).
+    const verifyUrl = this._assertAllowedUrl(
+      `${this.cloudflareApiBase}/accounts/${encodeURIComponent(this.cloudflareAccountId)}/tokens/verify`
+    )
     const res = await this.fetchImpl(verifyUrl, {
       method: 'GET',
       redirect: 'error',
@@ -524,7 +725,7 @@ export class ScopedCredentialBroker {
       headers: authHeaders,
     })
     const verifyText = await readResponseText(res)
-    check(res.ok, `Cloudflare token verification failed with HTTP ${res.status}`, 'CREDENTIAL_VERIFY_FAILED')
+    check(res.ok, `Cloudflare account token verification failed with HTTP ${res.status}`, 'CREDENTIAL_VERIFY_FAILED')
     const body = parseJsonSafe(verifyText)
     check(body && body.success === true && body.result?.status === 'active', 'Cloudflare deploy token is not active', 'CREDENTIAL_INACTIVE')
     check(
@@ -570,6 +771,8 @@ export class ScopedCredentialBroker {
       expectedExpiresOn: body.result.expires_on,
       accountId: this.cloudflareAccountId,
       workerName,
+      expectedPermissionGroupId: policy.cloudflareWorkerEditorPermissionGroupId,
+      expectedWorkerResourceKey: policy.cloudflareWorkerResourceKey,
       allowedPermissionGroups: policy.allowedCfPermissionGroups || ALLOWED_CF_PERMISSION_GROUPS,
     })
 
