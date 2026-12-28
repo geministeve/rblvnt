@@ -2,19 +2,24 @@
  * $0 fail-closed GitHub REST helper for Steve (#524):
  * 1. Fast-forward-only fork base synchronization (POST /repos/geministeve/rblvnt/merge-upstream)
  * 2. Stale PR branch updates via 2-parent merge commit (PUT /repos/rebelventures/rblvnt/pulls/{n}/update-branch)
+ * 3. Bounded, resumable read-only post-update verification (verifyUpdatedPullRequestBranch)
  *
  * Strictly scoped to rebelventures/rblvnt (upstream) and geministeve/rblvnt (fork).
- * Enforces Steve-only identity (no shared/maintainer sessions), zero force pushes,
- * zero rebases, zero Ruleset bypasses, reviewed-file blob parity, fresh CI checks,
- * and independent exact-head approval tracking. Zero npm dependencies (Node 24 built-ins).
+ * Enforces Steve-only identity (no shared/maintainer sessions), strict mergeable===true
+ * before any write, at most one PUT per update attempt, zero force pushes, zero rebases,
+ * zero Ruleset bypasses, reviewed-file blob parity, pending vs failed CI distinction,
+ * full verification on already-current retries, and independent exact-head approval tracking.
+ * Zero npm dependencies (Node 24 built-ins only).
  */
 
 export const UPSTREAM_REPO = 'rebelventures/rblvnt'
 export const FORK_OWNER = 'geministeve'
 export const FORK_REPO = 'geministeve/rblvnt'
 export const ALLOWED_SYNC_BRANCHES = Object.freeze(['main', 'rblvnt.agents'])
+export const MAX_BOUNDED_POLLS = 10
 
 const SHA40_RE = /^[0-9a-f]{40}$/
+const PENDING_CHECK_STATUSES = new Set(['queued', 'in_progress', 'waiting', 'pending', 'requested'])
 
 function syncError(message, code, extra = {}) {
   return Object.assign(new Error(message), { code, ...extra })
@@ -30,6 +35,31 @@ function redactToken(text, token) {
     out = out.split(token).join('[REDACTED]')
   }
   return out
+}
+
+function clampPolls(value, fallback = 3) {
+  const n = value === undefined || value === null ? fallback : Number(value)
+  check(
+    Number.isInteger(n) && n >= 1 && n <= MAX_BOUNDED_POLLS,
+    `Poll count must be an integer between 1 and ${MAX_BOUNDED_POLLS} (got ${String(value)})`,
+    'INVALID_POLL_BOUNDS'
+  )
+  return n
+}
+
+function clampPollIntervalMs(value, fallback = 250) {
+  const n = value === undefined || value === null ? fallback : Number(value)
+  check(
+    Number.isInteger(n) && n >= 0 && n <= 10000,
+    `pollIntervalMs must be an integer between 0 and 10000 (got ${String(value)})`,
+    'INVALID_POLL_BOUNDS'
+  )
+  return n
+}
+
+function defaultSleep(ms) {
+  if (ms <= 0) return Promise.resolve()
+  return new Promise(resolve => setTimeout(resolve, ms))
 }
 
 function assertAllowedApiUrl(urlStr, allowedOrigins) {
@@ -196,6 +226,160 @@ async function listAllPullRequestFiles({ ctx, prNumber, fetchImpl, timeoutMs }) 
   return all
 }
 
+function normalizeFileSnapshot(files) {
+  check(Array.isArray(files) && files.length > 0, 'Non-empty expected reviewed file list required', 'PR_FILES_EMPTY')
+  return files
+    .map(f => {
+      check(
+        f && typeof f.filename === 'string' && f.filename.length > 0 && typeof f.sha === 'string' && typeof f.status === 'string',
+        'Invalid reviewed file snapshot entry',
+        'INVALID_FILE_SNAPSHOT'
+      )
+      return { filename: f.filename, sha: f.sha, status: f.status }
+    })
+    .sort((a, b) => a.filename.localeCompare(b.filename))
+}
+
+function assertFileParity(expectedFiles, actualFiles) {
+  const fileDiff = []
+  if (actualFiles.length !== expectedFiles.length) {
+    fileDiff.push(`file count changed (${expectedFiles.length} -> ${actualFiles.length})`)
+  } else {
+    for (let i = 0; i < expectedFiles.length; i++) {
+      if (
+        expectedFiles[i].filename !== actualFiles[i].filename ||
+        expectedFiles[i].sha !== actualFiles[i].sha ||
+        expectedFiles[i].status !== actualFiles[i].status
+      ) {
+        fileDiff.push(`${expectedFiles[i].filename} (${expectedFiles[i].sha} -> ${actualFiles[i].filename}:${actualFiles[i].sha})`)
+      }
+    }
+  }
+  check(
+    fileDiff.length === 0,
+    `Reviewed PR files changed unexpectedly: ${fileDiff.join('; ')}`,
+    'REVIEWED_FILES_CHANGED',
+    { fileDiff }
+  )
+}
+
+async function inspectExactHeadReviews({ ctx, prNumber, headSha, fetchImpl, timeoutMs }) {
+  const reviewsRes = await ghRequest({
+    ctx,
+    path: `/repos/${UPSTREAM_REPO}/pulls/${prNumber}/reviews`,
+    fetchImpl,
+    timeoutMs,
+  })
+  check(reviewsRes.ok && Array.isArray(reviewsRes.json), `Failed to inspect PR #${prNumber} reviews`, 'REVIEWS_READ_FAILED')
+  const latestByReviewer = new Map()
+  for (const r of reviewsRes.json) {
+    const login = r.user?.login
+    if (!login || login === FORK_OWNER) continue // Strictly exclude self-approval
+    if (r.commit_id !== headSha) continue // Exact-head approval only (dismiss_stale / require_last_push_approval)
+    if (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED' || r.state === 'DISMISSED') {
+      latestByReviewer.set(login, r.state)
+    }
+  }
+  const hasChangeRequests = [...latestByReviewer.values()].includes('CHANGES_REQUESTED')
+  const independentApprovers = [...latestByReviewer.entries()].filter(([, s]) => s === 'APPROVED').map(([u]) => u)
+  const independentApprovalVerified = !hasChangeRequests && independentApprovers.length >= 1
+  return {
+    independentApprovers,
+    independentApprovalVerified,
+    requiresIndependentReapproval: !independentApprovalVerified,
+  }
+}
+
+/**
+ * Bounded read-only CI check inspection distinguishing:
+ * - passed: completed + success
+ * - pending: check run missing or status in queued/in_progress/waiting/pending/requested
+ * - failed: completed with non-success conclusion -> throws CI_FAILED immediately
+ */
+async function pollRequiredCheckReadOnly({
+  ctx,
+  headSha,
+  requiredCheck,
+  maxCiPolls,
+  pollIntervalMs,
+  sleepImpl,
+  fetchImpl,
+  timeoutMs,
+}) {
+  let lastStatus = 'missing'
+  let lastConclusion = null
+
+  for (let attempt = 1; attempt <= maxCiPolls; attempt++) {
+    const checksRes = await ghRequest({
+      ctx,
+      path: `/repos/${UPSTREAM_REPO}/commits/${headSha}/check-runs`,
+      fetchImpl,
+      timeoutMs,
+    })
+    check(checksRes.ok && Array.isArray(checksRes.json?.check_runs), `Failed to inspect check-runs on ${headSha}`, 'CI_READ_FAILED')
+
+    const matching = checksRes.json.check_runs.filter(c => c.name === requiredCheck && c.head_sha === headSha)
+    const latest = matching.length > 0 ? matching[matching.length - 1] : null
+
+    if (latest) {
+      lastStatus = String(latest.status || 'unknown')
+      lastConclusion = latest.conclusion ?? null
+
+      if (latest.status === 'completed') {
+        if (latest.conclusion === 'success') {
+          return {
+            ciState: 'passed',
+            checkStatus: 'completed',
+            checkConclusion: 'success',
+            ciPollsUsed: attempt,
+          }
+        }
+        throw syncError(
+          `Required fresh check "${requiredCheck}" on ${headSha} failed (conclusion=${String(latest.conclusion)})`,
+          'CI_FAILED',
+          {
+            ciState: 'failed',
+            requiredCheck,
+            checkStatus: 'completed',
+            checkConclusion: latest.conclusion ?? 'unknown',
+            headSha,
+            ciPollsUsed: attempt,
+          }
+        )
+      }
+
+      if (!PENDING_CHECK_STATUSES.has(latest.status)) {
+        throw syncError(
+          `Required fresh check "${requiredCheck}" on ${headSha} reported unexpected status "${String(latest.status)}"`,
+          'CI_FAILED',
+          {
+            ciState: 'failed',
+            requiredCheck,
+            checkStatus: latest.status,
+            checkConclusion: latest.conclusion ?? null,
+            headSha,
+            ciPollsUsed: attempt,
+          }
+        )
+      }
+    } else {
+      lastStatus = 'missing'
+      lastConclusion = null
+    }
+
+    if (attempt < maxCiPolls) {
+      await sleepImpl(pollIntervalMs)
+    }
+  }
+
+  return {
+    ciState: 'pending',
+    checkStatus: lastStatus,
+    checkConclusion: lastConclusion,
+    ciPollsUsed: maxCiPolls,
+  }
+}
+
 /**
  * Fast-forwards geministeve/rblvnt:{branch} to match rebelventures/rblvnt:{branch}
  * strictly without force pushing or overwriting divergent commits.
@@ -291,20 +475,216 @@ export async function syncForkBranchFastForward({
 }
 
 /**
- * Updates Steve's own stale PR branch by merging upstream base via GitHub's
- * non-force update-branch endpoint with exact expected_head_sha, then verifies:
- * - genuine 2-parent merge commit [expectedHeadSha, upstreamBaseSha] (no rebase/force push)
- * - 100% reviewed-file blob SHA parity (refuses unexpected file mutations)
- * - active #129 zero-bypass Rulesets on baseBranch
- * - fresh required CI check on the new head SHA
- * - independent exact-head approval status (never self-approves)
+ * Strictly READ-ONLY bounded resumable verifier after one accepted PUT /update-branch.
+ * Never performs any GitHub write. Distinguishes:
+ * - update_pending (HEAD_UPDATE_PENDING): 202 accepted but PR head still on previousHeadSha
+ * - ci_pending (CI_PENDING): new 2-parent merge head & file parity verified, CI queued/in_progress
+ * - updated (ok: true): 2-parent merge, file parity, zero-bypass Rulesets, green CI, and exact-head approval state verified
+ * Fails closed (throws) on INVALID_MERGE_COMMIT, REVIEWED_FILES_CHANGED, RULESET_BYPASS_DETECTED, UNPROTECTED_BRANCH, or CI_FAILED.
+ */
+export async function verifyUpdatedPullRequestBranch({
+  prNumber,
+  baseBranch,
+  previousHeadSha,
+  expectedBaseSha,
+  preFiles,
+  token,
+  maxHeadPolls = 3,
+  maxCiPolls = 3,
+  pollIntervalMs = 250,
+  sleepImpl = defaultSleep,
+  apiBase = 'https://api.github.com',
+  allowedOrigins = null,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 15000,
+}) {
+  check(Number.isInteger(prNumber) && prNumber > 0, 'Valid positive prNumber required', 'INVALID_PR')
+  check(ALLOWED_SYNC_BRANCHES.includes(baseBranch), `Disallowed baseBranch: ${String(baseBranch)}`, 'INVALID_BRANCH')
+  check(SHA40_RE.test(previousHeadSha || ''), 'Full 40-char previousHeadSha required', 'INVALID_SHA')
+  check(SHA40_RE.test(expectedBaseSha || ''), 'Full 40-char expectedBaseSha required', 'INVALID_SHA')
+  const expectedFiles = normalizeFileSnapshot(preFiles)
+  const boundedHeadPolls = clampPolls(maxHeadPolls, 3)
+  const boundedCiPolls = clampPolls(maxCiPolls, 3)
+  const intervalMs = clampPollIntervalMs(pollIntervalMs, 250)
+
+  const ctx = resolveApiContext({ apiBase, allowedOrigins, token })
+  const actor = await verifySteveIdentity({ ctx, fetchImpl, timeoutMs })
+
+  const resumeContext = {
+    prNumber,
+    baseBranch,
+    previousHeadSha,
+    expectedBaseSha,
+    preFiles: expectedFiles,
+  }
+
+  // 1. Bounded read-only poll for delayed PR head update after HTTP 202
+  let newHeadSha = previousHeadSha
+  let headPollsUsed = 0
+  for (let attempt = 1; attempt <= boundedHeadPolls; attempt++) {
+    headPollsUsed = attempt
+    const postPrRes = await ghRequest({ ctx, path: `/repos/${UPSTREAM_REPO}/pulls/${prNumber}`, fetchImpl, timeoutMs })
+    check(postPrRes.ok && postPrRes.json, `Failed to read PR #${prNumber} during read-only verification (HTTP ${postPrRes.status})`, 'PR_READ_FAILED')
+    const pr = postPrRes.json
+    check(pr.state === 'open', `PR #${prNumber} is not open (state=${String(pr.state)})`, 'PR_NOT_OPEN')
+    check(
+      pr.user?.login === FORK_OWNER && pr.head?.repo?.full_name === FORK_REPO,
+      `PR #${prNumber} owner/repo mismatch during verification`,
+      'PR_OWNER_MISMATCH'
+    )
+    const observedSha = pr.head?.sha
+    check(SHA40_RE.test(observedSha || ''), `PR #${prNumber} reported invalid head SHA`, 'PR_READ_FAILED')
+    if (observedSha !== previousHeadSha) {
+      newHeadSha = observedSha
+      break
+    }
+    if (attempt < boundedHeadPolls) {
+      await sleepImpl(intervalMs)
+    }
+  }
+
+  if (newHeadSha === previousHeadSha) {
+    return {
+      ok: false,
+      pending: true,
+      status: 'update_pending',
+      reasonCode: 'HEAD_UPDATE_PENDING',
+      actor,
+      prNumber,
+      baseBranch,
+      previousHeadSha,
+      headSha: previousHeadSha,
+      baseSha: expectedBaseSha,
+      writeAccepted: true,
+      headUpdated: false,
+      headPollsUsed,
+      reviewedFilesPreserved: null,
+      ciState: 'pending',
+      independentApprovers: [],
+      independentApprovalVerified: false,
+      requiresIndependentReapproval: true,
+      updated: true,
+      resumeContext,
+    }
+  }
+
+  // 2. Verify genuine 2-parent merge commit [previousHeadSha, expectedBaseSha] (no rebase or force push)
+  const commitRes = await ghRequest({
+    ctx,
+    path: `/repos/${FORK_REPO}/git/commits/${newHeadSha}`,
+    fetchImpl,
+    timeoutMs,
+  })
+  check(commitRes.ok && commitRes.json, `Failed to verify new merge commit ${newHeadSha} on ${FORK_REPO}`, 'INVALID_MERGE_COMMIT')
+  const mergeParents = (commitRes.json.parents || []).map(p => p.sha)
+  check(
+    mergeParents.length === 2 && mergeParents.includes(previousHeadSha) && mergeParents.includes(expectedBaseSha),
+    `Expected 2-parent merge commit of [${previousHeadSha}, ${expectedBaseSha}], got [${mergeParents.join(', ')}]`,
+    'INVALID_MERGE_COMMIT'
+  )
+
+  // 3. Verify 100% reviewed-file blob SHA parity (fail closed on any unexpected file mutation)
+  const postFiles = await listAllPullRequestFiles({ ctx, prNumber, fetchImpl, timeoutMs })
+  assertFileParity(expectedFiles, postFiles)
+
+  // 4. Re-verify #129 zero-bypass Rulesets on baseBranch
+  const postRuleset = await verifyZeroBypassProtection({ ctx, branch: baseBranch, fetchImpl, timeoutMs })
+
+  // 5. Inspect independent exact-head approval state on newHeadSha
+  const reviewState = await inspectExactHeadReviews({ ctx, prNumber, headSha: newHeadSha, fetchImpl, timeoutMs })
+
+  // 6. Bounded read-only poll for fresh required CI on newHeadSha (pending vs failed vs passed)
+  const ci = await pollRequiredCheckReadOnly({
+    ctx,
+    headSha: newHeadSha,
+    requiredCheck: postRuleset.requiredCheck,
+    maxCiPolls: boundedCiPolls,
+    pollIntervalMs: intervalMs,
+    sleepImpl,
+    fetchImpl,
+    timeoutMs,
+  })
+
+  if (ci.ciState === 'pending') {
+    return {
+      ok: false,
+      pending: true,
+      status: 'ci_pending',
+      reasonCode: 'CI_PENDING',
+      actor,
+      prNumber,
+      baseBranch,
+      previousHeadSha,
+      headSha: newHeadSha,
+      baseSha: expectedBaseSha,
+      mergeParents,
+      reviewedFilesCount: postFiles.length,
+      reviewedFilesPreserved: true,
+      requiredCheck: postRuleset.requiredCheck,
+      ciState: 'pending',
+      checkStatus: ci.checkStatus,
+      checkConclusion: ci.checkConclusion,
+      headPollsUsed,
+      ciPollsUsed: ci.ciPollsUsed,
+      rulesetEnforced: postRuleset.enforced,
+      bypassCount: postRuleset.bypassCount,
+      ...reviewState,
+      writeAccepted: true,
+      headUpdated: true,
+      updated: true,
+      resumeContext,
+    }
+  }
+
+  return {
+    ok: true,
+    pending: false,
+    status: 'updated',
+    actor,
+    prNumber,
+    baseBranch,
+    previousHeadSha,
+    headSha: newHeadSha,
+    baseSha: expectedBaseSha,
+    mergeParents,
+    reviewedFilesCount: postFiles.length,
+    reviewedFilesPreserved: true,
+    requiredCheck: postRuleset.requiredCheck,
+    ciState: 'passed',
+    checkStatus: 'completed',
+    checkConclusion: 'success',
+    headPollsUsed,
+    ciPollsUsed: ci.ciPollsUsed,
+    rulesetEnforced: postRuleset.enforced,
+    bypassCount: postRuleset.bypassCount,
+    ...reviewState,
+    writeAccepted: true,
+    headUpdated: true,
+    updated: true,
+  }
+}
+
+/**
+ * Updates Steve's own stale PR branch by sending AT MOST ONE non-force
+ * PUT /pulls/{n}/update-branch with exact expected_head_sha (strictly requiring
+ * mergeable === true before any write), then runs bounded read-only verification.
+ *
+ * When behind_by === 0 (already-current retry), performs ZERO writes and STILL
+ * verifies file parity (when expectedFiles/preFiles supplied), 2-parent merge
+ * (when previousHeadSha supplied), zero-bypass Rulesets, fresh CI (pending vs failed),
+ * and independent exact-head approval state.
  */
 export async function updateStalePullRequestBranch({
   prNumber,
   expectedHeadSha,
   expectedBaseSha = null,
+  previousHeadSha = null,
+  expectedFiles = null,
   token,
-  requireGreenCi = true,
+  maxHeadPolls = 3,
+  maxCiPolls = 3,
+  pollIntervalMs = 250,
+  sleepImpl = defaultSleep,
   apiBase = 'https://api.github.com',
   allowedOrigins = null,
   fetchImpl = globalThis.fetch,
@@ -313,6 +693,11 @@ export async function updateStalePullRequestBranch({
   check(Number.isInteger(prNumber) && prNumber > 0, 'Valid positive prNumber required', 'INVALID_PR')
   check(SHA40_RE.test(expectedHeadSha || ''), 'Full 40-char expectedHeadSha required', 'INVALID_SHA')
   if (expectedBaseSha !== null) check(SHA40_RE.test(expectedBaseSha), 'Invalid expectedBaseSha', 'INVALID_SHA')
+  if (previousHeadSha !== null) check(SHA40_RE.test(previousHeadSha), 'Invalid previousHeadSha', 'INVALID_SHA')
+  const normalizedExpectedFiles = expectedFiles !== null ? normalizeFileSnapshot(expectedFiles) : null
+  const boundedHeadPolls = clampPolls(maxHeadPolls, 3)
+  const boundedCiPolls = clampPolls(maxCiPolls, 3)
+  const intervalMs = clampPollIntervalMs(pollIntervalMs, 250)
 
   const ctx = resolveApiContext({ apiBase, allowedOrigins, token })
   const actor = await verifySteveIdentity({ ctx, fetchImpl, timeoutMs })
@@ -334,7 +719,6 @@ export async function updateStalePullRequestBranch({
     `PR #${prNumber} head SHA mismatch (expected ${expectedHeadSha}, live ${String(pr.head?.sha)})`,
     'EXPECTED_HEAD_MISMATCH'
   )
-  check(pr.mergeable !== false, `PR #${prNumber} has merge conflicts with ${baseBranch}; refusing blind update`, 'PR_MERGE_CONFLICT')
 
   const upstreamBaseSha = await getBranchHeadSha({ ctx, repo: UPSTREAM_REPO, branch: baseBranch, fetchImpl, timeoutMs })
   if (expectedBaseSha !== null) {
@@ -351,24 +735,116 @@ export async function updateStalePullRequestBranch({
   })
   check(cmpRes.ok && cmpRes.json && typeof cmpRes.json.behind_by === 'number', `Failed to compare PR #${prNumber} against ${baseBranch} (HTTP ${cmpRes.status})`, 'COMPARE_FAILED')
 
+  // Already-current retry (behind_by === 0): perform ZERO writes, NEVER skip parity/CI/Ruleset/approval verification!
   if (cmpRes.json.behind_by === 0) {
+    if (previousHeadSha !== null && normalizedExpectedFiles !== null) {
+      const resumed = await verifyUpdatedPullRequestBranch({
+        prNumber,
+        baseBranch,
+        previousHeadSha,
+        expectedBaseSha: upstreamBaseSha,
+        preFiles: normalizedExpectedFiles,
+        token,
+        maxHeadPolls: 1,
+        maxCiPolls: boundedCiPolls,
+        pollIntervalMs: intervalMs,
+        sleepImpl,
+        apiBase,
+        allowedOrigins,
+        fetchImpl,
+        timeoutMs,
+      })
+      return {
+        ...resumed,
+        status: resumed.pending ? resumed.status : 'already_up_to_date',
+        updated: false,
+        writeAccepted: false,
+      }
+    }
+
+    const currentFiles = await listAllPullRequestFiles({ ctx, prNumber, fetchImpl, timeoutMs })
+    check(currentFiles.length > 0, `PR #${prNumber} has no files to verify`, 'PR_FILES_EMPTY')
+    if (normalizedExpectedFiles !== null) {
+      assertFileParity(normalizedExpectedFiles, currentFiles)
+    }
+
+    const reviewState = await inspectExactHeadReviews({ ctx, prNumber, headSha: expectedHeadSha, fetchImpl, timeoutMs })
+    const ci = await pollRequiredCheckReadOnly({
+      ctx,
+      headSha: expectedHeadSha,
+      requiredCheck: preRuleset.requiredCheck,
+      maxCiPolls: boundedCiPolls,
+      pollIntervalMs: intervalMs,
+      sleepImpl,
+      fetchImpl,
+      timeoutMs,
+    })
+
+    if (ci.ciState === 'pending') {
+      return {
+        ok: false,
+        pending: true,
+        status: 'ci_pending',
+        reasonCode: 'CI_PENDING',
+        actor,
+        prNumber,
+        baseBranch,
+        baseSha: upstreamBaseSha,
+        headSha: expectedHeadSha,
+        reviewedFilesCount: currentFiles.length,
+        reviewedFilesPreserved: normalizedExpectedFiles !== null ? true : null,
+        requiredCheck: preRuleset.requiredCheck,
+        ciState: 'pending',
+        checkStatus: ci.checkStatus,
+        checkConclusion: ci.checkConclusion,
+        ciPollsUsed: ci.ciPollsUsed,
+        rulesetEnforced: preRuleset.enforced,
+        bypassCount: preRuleset.bypassCount,
+        ...reviewState,
+        writeAccepted: false,
+        updated: false,
+      }
+    }
+
     return {
       ok: true,
+      pending: false,
       status: 'already_up_to_date',
       actor,
       prNumber,
       baseBranch,
       baseSha: upstreamBaseSha,
       headSha: expectedHeadSha,
+      reviewedFilesCount: currentFiles.length,
+      reviewedFilesPreserved: normalizedExpectedFiles !== null ? true : null,
+      requiredCheck: preRuleset.requiredCheck,
+      ciState: 'passed',
+      checkStatus: 'completed',
+      checkConclusion: 'success',
+      ciPollsUsed: ci.ciPollsUsed,
       rulesetEnforced: preRuleset.enforced,
       bypassCount: preRuleset.bypassCount,
+      ...reviewState,
+      writeAccepted: false,
       updated: false,
     }
   }
 
+  // Strict mergeability gate BEFORE any write (rejects false AND null/unknown!)
+  check(pr.mergeable !== false, `PR #${prNumber} has merge conflicts with ${baseBranch}; refusing update`, 'PR_MERGE_CONFLICT')
+  check(
+    pr.mergeable === true,
+    `PR #${prNumber} mergeability is pending/unknown (mergeable=${String(pr.mergeable)}); refusing PUT until mergeable===true`,
+    'PR_MERGEABILITY_PENDING'
+  )
+
   const preFiles = await listAllPullRequestFiles({ ctx, prNumber, fetchImpl, timeoutMs })
   check(preFiles.length > 0, `PR #${prNumber} has no files to verify`, 'PR_FILES_EMPTY')
+  if (normalizedExpectedFiles !== null) {
+    assertFileParity(normalizedExpectedFiles, preFiles)
+  }
 
+  // Single non-force PUT with exact expected_head_sha
   const updateRes = await ghRequest({
     ctx,
     method: 'PUT',
@@ -379,113 +855,21 @@ export async function updateStalePullRequestBranch({
   })
   check(updateRes.ok, `GitHub update-branch rejected PR #${prNumber} (HTTP ${updateRes.status})`, 'UPDATE_BRANCH_FAILED')
 
-  const postPrRes = await ghRequest({ ctx, path: `/repos/${UPSTREAM_REPO}/pulls/${prNumber}`, fetchImpl, timeoutMs })
-  check(postPrRes.ok && postPrRes.json, `Failed to re-read PR #${prNumber} after update (HTTP ${postPrRes.status})`, 'PR_READ_FAILED')
-  const newHeadSha = postPrRes.json.head?.sha
-  check(SHA40_RE.test(newHeadSha || '') && newHeadSha !== expectedHeadSha, `PR #${prNumber} head did not advance cleanly after update-branch`, 'UPDATE_NO_OP')
-
-  // Verify genuine 2-parent merge commit [expectedHeadSha, upstreamBaseSha] (no rebase or force push)
-  const commitRes = await ghRequest({
-    ctx,
-    path: `/repos/${FORK_REPO}/git/commits/${newHeadSha}`,
-    fetchImpl,
-    timeoutMs,
-  })
-  check(commitRes.ok && commitRes.json, `Failed to verify new merge commit ${newHeadSha} on ${FORK_REPO}`, 'INVALID_MERGE_COMMIT')
-  const mergeParents = (commitRes.json.parents || []).map(p => p.sha)
-  check(
-    mergeParents.length === 2 && mergeParents.includes(expectedHeadSha) && mergeParents.includes(upstreamBaseSha),
-    `Expected 2-parent merge commit of [${expectedHeadSha}, ${upstreamBaseSha}], got [${mergeParents.join(', ')}]`,
-    'INVALID_MERGE_COMMIT'
-  )
-
-  // Verify 100% reviewed-file blob SHA parity (fail closed on any unexpected file mutation)
-  const postFiles = await listAllPullRequestFiles({ ctx, prNumber, fetchImpl, timeoutMs })
-  const fileDiff = []
-  if (postFiles.length !== preFiles.length) {
-    fileDiff.push(`file count changed (${preFiles.length} -> ${postFiles.length})`)
-  } else {
-    for (let i = 0; i < preFiles.length; i++) {
-      if (
-        preFiles[i].filename !== postFiles[i].filename ||
-        preFiles[i].sha !== postFiles[i].sha ||
-        preFiles[i].status !== postFiles[i].status
-      ) {
-        fileDiff.push(`${preFiles[i].filename} (${preFiles[i].sha} -> ${postFiles[i].filename}:${postFiles[i].sha})`)
-      }
-    }
-  }
-  check(
-    fileDiff.length === 0,
-    `Reviewed PR files changed unexpectedly after branch update: ${fileDiff.join('; ')}`,
-    'REVIEWED_FILES_CHANGED',
-    { fileDiff }
-  )
-
-  // Re-verify #129 zero-bypass Rulesets after update
-  const postRuleset = await verifyZeroBypassProtection({ ctx, branch: baseBranch, fetchImpl, timeoutMs })
-
-  // Verify fresh required CI check on the new head SHA
-  const checksRes = await ghRequest({
-    ctx,
-    path: `/repos/${UPSTREAM_REPO}/commits/${newHeadSha}/check-runs`,
-    fetchImpl,
-    timeoutMs,
-  })
-  check(checksRes.ok && Array.isArray(checksRes.json?.check_runs), `Failed to inspect check-runs on ${newHeadSha}`, 'CI_READ_FAILED')
-  const matchingCheck = checksRes.json.check_runs.find(
-    c => c.name === postRuleset.requiredCheck && c.head_sha === newHeadSha && c.status === 'completed'
-  )
-  const checkConclusion = matchingCheck?.conclusion || 'pending'
-  if (requireGreenCi) {
-    check(
-      checkConclusion === 'success',
-      `Required fresh check "${postRuleset.requiredCheck}" on ${newHeadSha} is not green (conclusion=${checkConclusion})`,
-      'CI_NOT_GREEN',
-      { requiredCheck: postRuleset.requiredCheck, checkConclusion, headSha: newHeadSha }
-    )
-  }
-
-  // Verify independent exact-head approval gate (never self-approves; ignores stale approvals on previous head)
-  const reviewsRes = await ghRequest({
-    ctx,
-    path: `/repos/${UPSTREAM_REPO}/pulls/${prNumber}/reviews`,
-    fetchImpl,
-    timeoutMs,
-  })
-  check(reviewsRes.ok && Array.isArray(reviewsRes.json), `Failed to inspect PR #${prNumber} reviews`, 'REVIEWS_READ_FAILED')
-  const latestByReviewer = new Map()
-  for (const r of reviewsRes.json) {
-    const login = r.user?.login
-    if (!login || login === FORK_OWNER) continue // Exclude self-reviews strictly
-    if (r.commit_id !== newHeadSha) continue // Exact-head approval only (dismiss_stale / require_last_push_approval)
-    if (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED' || r.state === 'DISMISSED') {
-      latestByReviewer.set(login, r.state)
-    }
-  }
-  const hasChangeRequests = [...latestByReviewer.values()].includes('CHANGES_REQUESTED')
-  const independentApprovers = [...latestByReviewer.entries()].filter(([, s]) => s === 'APPROVED').map(([u]) => u)
-  const independentApprovalVerified = !hasChangeRequests && independentApprovers.length >= 1
-
-  return {
-    ok: true,
-    status: 'updated',
-    actor,
+  // Bounded read-only verification after the single accepted write
+  return verifyUpdatedPullRequestBranch({
     prNumber,
     baseBranch,
     previousHeadSha: expectedHeadSha,
-    headSha: newHeadSha,
-    baseSha: upstreamBaseSha,
-    mergeParents,
-    reviewedFilesCount: postFiles.length,
-    reviewedFilesPreserved: true,
-    requiredCheck: postRuleset.requiredCheck,
-    checkConclusion,
-    rulesetEnforced: postRuleset.enforced,
-    bypassCount: postRuleset.bypassCount,
-    independentApprovers,
-    independentApprovalVerified,
-    requiresIndependentReapproval: !independentApprovalVerified,
-    updated: true,
-  }
+    expectedBaseSha: upstreamBaseSha,
+    preFiles,
+    token,
+    maxHeadPolls: boundedHeadPolls,
+    maxCiPolls: boundedCiPolls,
+    pollIntervalMs: intervalMs,
+    sleepImpl,
+    apiBase,
+    allowedOrigins,
+    fetchImpl,
+    timeoutMs,
+  })
 }
