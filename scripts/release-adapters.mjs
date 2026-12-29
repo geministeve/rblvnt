@@ -2200,7 +2200,7 @@ export class LabAuditAdapter {
       body: JSON.stringify({
         op: 'add',
         args: {
-          kind: 'report',
+          kind: 'comment',
           parent: this.parentTicket,
           title: `Release receipt ${clean.authorizationId} (${clean.status})`,
           note: summaryLines.join('\n'),

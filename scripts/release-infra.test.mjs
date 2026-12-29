@@ -374,7 +374,10 @@ async function startMockExternalServices(overrides = {}) {
     revertRefCalls: [],
     revertPrCalls: [],
     revertMergeCalls: [],
+    labAuditRole: 'commenter',
+    labAuditForceStatus: null,
     labAuditPosts: [],
+    labAuditRejectedPosts: [],
     ...overrides,
   }
 
@@ -633,6 +636,33 @@ async function startMockExternalServices(overrides = {}) {
     }
     if (m === 'POST' && p === '/worker/lab') {
       const body = JSON.parse(raw || '{}')
+      if (state.labAuditForceStatus) {
+        state.labAuditRejectedPosts.push({ status: state.labAuditForceStatus, body })
+        return send(state.labAuditForceStatus, { error: 'lab_audit_rejected' })
+      }
+      const args = body && typeof body === 'object' && body.args && typeof body.args === 'object' ? body.args : null
+      if (body?.op !== 'add' || !args) {
+        state.labAuditRejectedPosts.push({ status: 400, body })
+        return send(400, { error: 'invalid_lab_request' })
+      }
+      const hasParent = args.parent !== undefined && args.parent !== null
+      const kind = String(args.kind || '').trim().toLowerCase()
+      const validChildKind = kind === 'comment' || kind === 'correction'
+      if (state.labAuditRole === 'commenter') {
+        if (!hasParent || !Number.isInteger(args.parent) || args.parent <= 0 || !validChildKind) {
+          state.labAuditRejectedPosts.push({ status: 403, body })
+          return send(403, { error: 'commenter_only_allows_comment_or_correction_under_parent' })
+        }
+      } else if (hasParent) {
+        if (!Number.isInteger(args.parent) || args.parent <= 0 || !validChildKind) {
+          state.labAuditRejectedPosts.push({ status: 400, body })
+          return send(400, { error: 'child_note_must_be_comment_or_correction' })
+        }
+      }
+      if (!args.note || typeof args.note !== 'string' || !args.requestId || typeof args.requestId !== 'string') {
+        state.labAuditRejectedPosts.push({ status: 400, body })
+        return send(400, { error: 'missing_note_or_request_id' })
+      }
       state.labAuditPosts.push(body)
       return send(200, { id: 500 + state.labAuditPosts.length })
     }
@@ -858,6 +888,10 @@ test('PRIORITY: recovery after traffic switch and health failure restores previo
 
       // Actual Lab audit receipt assertions
       assert.equal(stack.mock.state.labAuditPosts.length, 1)
+      assert.equal(stack.mock.state.labAuditPosts[0].op, 'add')
+      assert.equal(stack.mock.state.labAuditPosts[0].args.kind, 'comment')
+      assert.equal(stack.mock.state.labAuditPosts[0].args.parent, 311)
+      assert.match(stack.mock.state.labAuditPosts[0].args.requestId, /^rel-audit-.+-rejected_rolled_back$/)
       const note = stack.mock.state.labAuditPosts[0].args.note
       assert.match(note, /\[rejected_rolled_back\]/)
       assert.match(note, new RegExp(`workerVersionId=${NEW_WORKER_VERSION}`))
@@ -887,6 +921,8 @@ test('PRIORITY: recovery after traffic switch and health failure restores previo
       assert.equal(stack.mock.state.activeWorkerVersion, PREV_WORKER_VERSION)
       assert.equal(stack.mock.state.mergeCalls.length, 0)
       assert.equal(stack.mock.state.labAuditPosts.length, 1)
+      assert.equal(stack.mock.state.labAuditPosts[0].args.kind, 'comment')
+      assert.equal(stack.mock.state.labAuditPosts[0].args.parent, 311)
       assert.match(stack.mock.state.labAuditPosts[0].args.note, /\[rejected_rolled_back\]/)
     } finally {
       await stack.teardown()
@@ -929,6 +965,8 @@ test('PRIORITY: recovery after traffic switch and health failure restores previo
       assert.equal(exec.json.rollback.ok, false)
       assert.equal(stack.mock.state.activeWorkerVersion, NEW_WORKER_VERSION)
       assert.equal(stack.mock.state.labAuditPosts.length, 1)
+      assert.equal(stack.mock.state.labAuditPosts[0].args.kind, 'comment')
+      assert.equal(stack.mock.state.labAuditPosts[0].args.parent, 311)
       assert.match(stack.mock.state.labAuditPosts[0].args.note, /\[rejected_rollback_failed\]/)
       assert.match(stack.mock.state.labAuditPosts[0].args.note, /RequiresManualIntervention: true/)
     } finally {
@@ -976,6 +1014,8 @@ test('safe rollback with intervening changes: refuses blind tree clobbering whil
 
       // Audit receipt records both Worker restoration and ROLLBACK_INTERVENING_CHANGES
       assert.equal(stack.mock.state.labAuditPosts.length, 1)
+      assert.equal(stack.mock.state.labAuditPosts[0].args.kind, 'comment')
+      assert.equal(stack.mock.state.labAuditPosts[0].args.parent, 311)
       const note = stack.mock.state.labAuditPosts[0].args.note
       assert.match(note, /ROLLBACK_INTERVENING_CHANGES/)
       assert.match(note, new RegExp(`rollback_worker:ok:${PREV_WORKER_VERSION}`))
@@ -1664,12 +1704,20 @@ test('isolated end-to-end SUCCESS with realistic GitHub/Cloudflare/Worker contra
 
       // Immutable Lab Notes audit receipt posted with zero leaked secrets
       assert.equal(stack.mock.state.labAuditPosts.length, 1)
+      assert.equal(stack.mock.state.labAuditPosts[0].op, 'add')
+      assert.equal(stack.mock.state.labAuditPosts[0].args.kind, 'comment')
+      assert.equal(stack.mock.state.labAuditPosts[0].args.parent, 311)
+      assert.equal(
+        stack.mock.state.labAuditPosts[0].args.requestId,
+        `rel-audit-${authRes.json.authorizationId}-succeeded`
+      )
       const auditText = JSON.stringify(stack.mock.state.labAuditPosts[0])
       assert.ok(!auditText.includes(stack.sirena.credential))
       assert.ok(!auditText.includes(stack.steve.credential))
       assert.ok(!auditText.includes(TEST_CF_DEPLOY_TOKEN))
       assert.ok(!auditText.includes(TEST_CF_POLICY_VERIFIER_TOKEN))
       assert.ok(!auditText.includes(PINNED_CF_ACCOUNT_ID))
+      assert.ok(!auditText.includes('lab-audit-test-token-0123456789abcdef'))
 
       // Restart runner against same SQLite DB -> replay still rejected (AUTH_REPLAY)
       await stack.runner.closeAll()
@@ -1739,6 +1787,8 @@ test('#129 review/CI-compliant rollback: opens revert PR without bypass when unr
       assert.equal(stack.mock.state.mintedTokens.length, 2)
       assert.equal(stack.mock.state.revokedTokens.length, 2)
       assert.equal(stack.mock.state.labAuditPosts.length, 1)
+      assert.equal(stack.mock.state.labAuditPosts[0].args.kind, 'comment')
+      assert.equal(stack.mock.state.labAuditPosts[0].args.parent, 311)
       assert.match(stack.mock.state.labAuditPosts[0].args.note, /ROLLBACK_PENDING_REVIEW_AND_CI/)
       assert.match(stack.mock.state.labAuditPosts[0].args.note, /PR#99/)
     } finally {
@@ -1780,6 +1830,13 @@ test('#129 review/CI-compliant rollback: opens revert PR without bypass when unr
       assert.equal(stack.mock.state.mintedTokens.length, 3)
       assert.equal(stack.mock.state.revokedTokens.length, 3)
       assert.equal(stack.mock.state.labAuditPosts.length, 1)
+      assert.equal(stack.mock.state.labAuditPosts[0].op, 'add')
+      assert.equal(stack.mock.state.labAuditPosts[0].args.kind, 'comment')
+      assert.equal(stack.mock.state.labAuditPosts[0].args.parent, 311)
+      assert.equal(
+        stack.mock.state.labAuditPosts[0].args.requestId,
+        `rel-audit-${auth.json.authorizationId}-rolled_back`
+      )
       assert.match(stack.mock.state.labAuditPosts[0].args.note, /rolled_back/)
     } finally {
       await stack.teardown()
@@ -1989,4 +2046,92 @@ test('#129 rulesets, 4-publisher data-branch migration specs, and Worker packagi
     }).passed,
     false
   )
+})
+
+test('LabAuditAdapter posts kind=comment under parent #311 and fails closed on /lab contract rejections (#602)', async () => {
+  const mock = await startMockExternalServices()
+  try {
+    // 1. Tightened /worker/lab mock rejects invalid child kind='report' under parent #311:
+    //    HTTP 403 for dedicated commenter, HTTP 400 for writer (matching rblvnt.agents/worker.js labRun).
+    const invalidChildPayload = JSON.stringify({
+      op: 'add',
+      args: {
+        kind: 'report',
+        parent: 311,
+        title: 'Invalid child report',
+        note: 'Must be rejected by Lab contract',
+        requestId: 'rel-audit-invalid-child-report',
+      },
+    })
+    const commenterReject = await fetch(`${mock.baseUrl}/worker/lab`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: invalidChildPayload,
+    })
+    assert.equal(commenterReject.status, 403)
+
+    mock.state.labAuditRole = 'writer'
+    const writerReject = await fetch(`${mock.baseUrl}/worker/lab`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: invalidChildPayload,
+    })
+    assert.equal(writerReject.status, 400)
+    assert.equal(mock.state.labAuditPosts.length, 0)
+    assert.equal(mock.state.labAuditRejectedPosts.length, 2)
+
+    // 2. LabAuditAdapter posts valid kind='comment' under parent #311 with requestId & secret redaction.
+    mock.state.labAuditRole = 'commenter'
+    const secretToken = 'lab-commenter-secret-token-602-abcdef'
+    const adapter = new LabAuditAdapter({
+      labBaseUrl: `${mock.baseUrl}/worker`,
+      auditToken: secretToken,
+      parentTicket: 311,
+      allowedOrigins: [mock.baseUrl],
+    })
+    const receipt = await adapter.record({
+      status: 'succeeded',
+      authorizationId: 'auth-602-ok',
+      prNumber: 68,
+      targetEnv: 'production',
+      actor: 'geministeve',
+      approver: 'rebelventures',
+      headSha: HEAD_SHA,
+      baseSha: BASE_SHA,
+      integrationSha: INTEGRATION_SHA,
+      alert: `must-redact ${secretToken}`,
+    })
+    assert.equal(receipt.labEntryId, 501)
+    assert.equal(mock.state.labAuditPosts.length, 1)
+    assert.equal(mock.state.labAuditPosts[0].op, 'add')
+    assert.equal(mock.state.labAuditPosts[0].args.kind, 'comment')
+    assert.equal(mock.state.labAuditPosts[0].args.parent, 311)
+    assert.equal(mock.state.labAuditPosts[0].args.requestId, 'rel-audit-auth-602-ok-succeeded')
+    assert.ok(!JSON.stringify(mock.state.labAuditPosts[0]).includes(secretToken))
+
+    // 3. Fail-closed AUDIT_LOG_FAILED on HTTP 403 and HTTP 400 Lab rejections.
+    mock.state.labAuditForceStatus = 403
+    await assert.rejects(
+      adapter.record({
+        status: 'rolled_back',
+        authorizationId: 'auth-602-reject-403',
+        prNumber: 68,
+        targetEnv: 'production',
+      }),
+      err => err.code === 'AUDIT_LOG_FAILED' && /HTTP 403/.test(err.message)
+    )
+
+    mock.state.labAuditForceStatus = 400
+    await assert.rejects(
+      adapter.record({
+        status: 'rolled_back',
+        authorizationId: 'auth-602-reject-400',
+        prNumber: 68,
+        targetEnv: 'production',
+      }),
+      err => err.code === 'AUDIT_LOG_FAILED' && /HTTP 400/.test(err.message)
+    )
+  } finally {
+    await mock.close()
+  }
 })
