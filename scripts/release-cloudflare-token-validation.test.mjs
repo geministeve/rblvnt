@@ -10,7 +10,9 @@ import {
   ALLOWED_CF_PERMISSION_GROUPS,
   REQUIRED_CF_INDIVIDUAL_WORKER_EDITOR_NAME,
   FORBIDDEN_CF_LEGACY_PERMISSION_GROUP_IDS,
+  VERIFIED_CF_WORKER_RESOURCE_SCOPES,
   validatePinnedCloudflareWorkerSchema,
+  assertCloudflarePolicyBinding,
 } from './release-credentials.mjs'
 import { computeTrustedCodeManifest } from './release-runner.mjs'
 import { startReleaseRunnerCli } from './release-runner-cli.mjs'
@@ -31,6 +33,11 @@ const NOW_ISO = '2026-12-28T21:00:00.000Z'
 const EXPIRES_24H_ISO = '2026-12-29T21:00:00.000Z'
 
 const { privateKey: TEST_GH_PEM } = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+})
+const { privateKey: TEST_GH_READER_PEM } = generateKeyPairSync('rsa', {
   modulusLength: 2048,
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' },
@@ -97,6 +104,16 @@ function makeValidPolicyDetail(overrides = {}) {
   }
 }
 
+function makeVerifiedPermissionGroup(overrides = {}) {
+  return {
+    id: PINNED_EDITOR_GROUP_ID,
+    name: REQUIRED_CF_INDIVIDUAL_WORKER_EDITOR_NAME,
+    scopes: [VERIFIED_CF_WORKER_RESOURCE_SCOPES[0]],
+    is_selectable: true,
+    ...overrides,
+  }
+}
+
 function createMockCfFetch(opts = {}) {
   const calls = []
   const {
@@ -110,10 +127,17 @@ function createMockCfFetch(opts = {}) {
       success: false,
       errors: [{ code: 1000, message: 'User verify does not validate account-owned tokens' }],
     },
+    permissionGroupsStatus = 200,
+    permissionGroupsBody = {
+      success: true,
+      result: [makeVerifiedPermissionGroup()],
+    },
     policyStatus = 200,
     policyDetail = makeValidPolicyDetail(),
     probeStatuses = {},
     settingsStatus = 200,
+    verifierSettingsStatus = null,
+    verifierSettingsBody = null,
     settingsBody = {
       success: true,
       result: {
@@ -140,6 +164,12 @@ function createMockCfFetch(opts = {}) {
       if (auth !== `Bearer ${DEPLOY_TOKEN}`) return makeJsonRes(401, { success: false })
       return makeJsonRes(accountVerifyStatus, accountVerifyBody)
     }
+    if (pathname === `/client/v4/accounts/${ACCOUNT_ID}/tokens/permission_groups`) {
+      if (auth !== `Bearer ${VERIFIER_TOKEN}`) {
+        return makeJsonRes(403, { success: false, errors: [{ message: 'Separate read-only verifier token required' }] })
+      }
+      return makeJsonRes(permissionGroupsStatus, permissionGroupsBody)
+    }
     if (pathname === `/client/v4/accounts/${ACCOUNT_ID}/tokens/${TOKEN_ID}`) {
       if (auth !== `Bearer ${VERIFIER_TOKEN}`) {
         return makeJsonRes(403, { success: false, errors: [{ message: 'Separate read-only verifier token required' }] })
@@ -161,6 +191,9 @@ function createMockCfFetch(opts = {}) {
       return makeJsonRes(status, { success: status === 200 })
     }
     if (pathname === `/client/v4/accounts/${ACCOUNT_ID}/workers/scripts/rblvnt-agents/settings`) {
+      if (auth === `Bearer ${VERIFIER_TOKEN}` && (verifierSettingsStatus !== null || verifierSettingsBody !== null)) {
+        return makeJsonRes(verifierSettingsStatus ?? 200, verifierSettingsBody ?? settingsBody)
+      }
       return makeJsonRes(settingsStatus, settingsBody)
     }
     return makeJsonRes(404, { success: false, error: `Unmocked ${pathname}` })
@@ -182,7 +215,7 @@ function createBroker({ fetchImpl, credentialPolicy = makePolicy(), deployToken 
 }
 
 test('#562 Defect 1: uses /accounts/{accountId}/tokens/verify exclusively and NEVER falls back to /user/tokens/verify', async () => {
-  // 1. Account-owned token: /accounts/{id}/tokens/verify=200 while /user/tokens/verify=401 -> succeeds in 10 GETs, 0 user-verify calls
+  // 1. Account-owned token: /accounts/{id}/tokens/verify=200 while /user/tokens/verify=401 -> succeeds in 11 GETs, 0 user-verify calls
   {
     const { fetchImpl, calls } = createMockCfFetch({
       accountVerifyStatus: 200,
@@ -198,9 +231,10 @@ test('#562 Defect 1: uses /accounts/{accountId}/tokens/verify exclusively and NE
     assert.equal(acquired.accountId, ACCOUNT_ID)
     assert.equal(acquired.expiresOn, EXPIRES_24H_ISO)
     assert.equal(acquired.verifiedDeniedCapabilities.length, 7)
-    assert.equal(calls.length, 10, 'Expected exactly 10 GETs: account verify + policy lookup + 7 negative probes + /settings')
+    assert.equal(calls.length, 11, 'Expected exactly 11 GETs: account verify + permission_groups + policy lookup + 7 negative probes + /settings')
     assert.equal(calls[0].pathname, `/client/v4/accounts/${ACCOUNT_ID}/tokens/verify`)
-    assert.equal(calls[1].pathname, `/client/v4/accounts/${ACCOUNT_ID}/tokens/${TOKEN_ID}`)
+    assert.equal(calls[1].pathname, `/client/v4/accounts/${ACCOUNT_ID}/tokens/permission_groups`)
+    assert.equal(calls[2].pathname, `/client/v4/accounts/${ACCOUNT_ID}/tokens/${TOKEN_ID}`)
     assert.equal(calls.filter(c => c.pathname === '/client/v4/user/tokens/verify').length, 0)
   }
 
@@ -459,10 +493,10 @@ test('#562 Defect 2: rejects account-wide/product-wide, legacy broad, extra-work
     )
   }
 
-  // Positive control: account-bound flat top-level worker resource key matching pinned key also succeeds cleanly
+  // Flat guessed top-level worker key MUST also be rejected fail-closed even when pin matches policy
   {
     const accountBoundFlatKey = `com.cloudflare.edge.worker.account.${ACCOUNT_ID}.script.rblvnt-agents`
-    const { fetchImpl } = createMockCfFetch({
+    const { fetchImpl, calls } = createMockCfFetch({
       policyDetail: makeValidPolicyDetail({
         policies: [{
           effect: 'allow',
@@ -475,8 +509,182 @@ test('#562 Defect 2: rejects account-wide/product-wide, legacy broad, extra-work
       fetchImpl,
       credentialPolicy: makePolicy({ cloudflareWorkerResourceKey: accountBoundFlatKey }),
     })
+    await assert.rejects(
+      () => broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' }),
+      err => err.code === 'UNVERIFIED_CREDENTIAL_POLICY'
+    )
+    assert.equal(calls.length, 0, 'Unverified flat schema must fail closed before network calls')
+  }
+})
+
+test('#564 regression: rejects wrong-target and unknown-schema keys even when pin and policy match, requires live permission_groups and target binding', async () => {
+  const basePolicyResult = resourceKey => makeValidPolicyDetail({
+    policies: [{
+      effect: 'allow',
+      resources: {
+        [`com.cloudflare.api.account.${ACCOUNT_ID}`]: {
+          [resourceKey]: '*',
+        },
+      },
+      permission_groups: [{ id: PINNED_EDITOR_GROUP_ID, name: REQUIRED_CF_INDIVIDUAL_WORKER_EDITOR_NAME }],
+    }],
+  }).result
+
+  // 1. Exact #564 repro #1: com.cloudflare.edge.worker.script.unrelated MUST be rejected even when pin === policy
+  assert.throws(
+    () => assertCloudflarePolicyBinding({
+      policyResult: basePolicyResult('com.cloudflare.edge.worker.script.unrelated'),
+      expectedTokenId: TOKEN_ID,
+      expectedExpiresOn: EXPIRES_24H_ISO,
+      accountId: ACCOUNT_ID,
+      workerName: 'rblvnt-agents',
+      expectedPermissionGroupId: PINNED_EDITOR_GROUP_ID,
+      expectedWorkerResourceKey: 'com.cloudflare.edge.worker.script.unrelated',
+      verifiedPermissionGroup: makeVerifiedPermissionGroup(),
+    }),
+    err => err.code === 'EXCESSIVE_PRIVILEGE'
+  )
+  {
+    const { fetchImpl, calls } = createMockCfFetch({
+      policyDetail: { success: true, result: basePolicyResult('com.cloudflare.edge.worker.script.unrelated') },
+    })
+    const broker = createBroker({
+      fetchImpl,
+      credentialPolicy: makePolicy({ cloudflareWorkerResourceKey: 'com.cloudflare.edge.worker.script.unrelated' }),
+    })
+    await assert.rejects(
+      () => broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' }),
+      err => err.code === 'EXCESSIVE_PRIVILEGE'
+    )
+    assert.equal(calls.length, 0, 'Wrong-target key must fail closed before network calls')
+  }
+
+  // 2. Exact #564 repro #2: com.cloudflare.unknown.worker.scope and com.cloudflare.unknown.worker.rblvnt-agents MUST be rejected even when pin === policy
+  for (const unknownKey of ['com.cloudflare.unknown.worker.scope', 'com.cloudflare.unknown.worker.rblvnt-agents']) {
+    assert.throws(
+      () => assertCloudflarePolicyBinding({
+        policyResult: basePolicyResult(unknownKey),
+        expectedTokenId: TOKEN_ID,
+        expectedExpiresOn: EXPIRES_24H_ISO,
+        accountId: ACCOUNT_ID,
+        workerName: 'rblvnt-agents',
+        expectedPermissionGroupId: PINNED_EDITOR_GROUP_ID,
+        expectedWorkerResourceKey: unknownKey,
+        verifiedPermissionGroup: makeVerifiedPermissionGroup(),
+      }),
+      err => err.code === 'UNVERIFIED_CREDENTIAL_POLICY',
+      `Unknown schema ${unknownKey} must fail closed with UNVERIFIED_CREDENTIAL_POLICY`
+    )
+    const { fetchImpl, calls } = createMockCfFetch({
+      policyDetail: { success: true, result: basePolicyResult(unknownKey) },
+    })
+    const broker = createBroker({
+      fetchImpl,
+      credentialPolicy: makePolicy({ cloudflareWorkerResourceKey: unknownKey }),
+    })
+    await assert.rejects(
+      () => broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' }),
+      err => err.code === 'UNVERIFIED_CREDENTIAL_POLICY'
+    )
+    assert.equal(calls.length, 0)
+  }
+
+  // 3. Missing independent verifiedPermissionGroup in assertCloudflarePolicyBinding -> UNVERIFIED_CREDENTIAL_POLICY
+  assert.throws(
+    () => assertCloudflarePolicyBinding({
+      policyResult: makeValidPolicyDetail().result,
+      expectedTokenId: TOKEN_ID,
+      expectedExpiresOn: EXPIRES_24H_ISO,
+      accountId: ACCOUNT_ID,
+      workerName: 'rblvnt-agents',
+      expectedPermissionGroupId: PINNED_EDITOR_GROUP_ID,
+      expectedWorkerResourceKey: PINNED_WORKER_RESOURCE_KEY,
+    }),
+    err => err.code === 'UNVERIFIED_CREDENTIAL_POLICY'
+  )
+
+  // 4. Independent live /tokens/permission_groups negative cases
+  for (const tc of [
+    { label: 'permission_groups HTTP 403', opts: { permissionGroupsStatus: 403 }, code: 'UNVERIFIED_CREDENTIAL_POLICY' },
+    { label: 'pinned group ID absent from catalog', opts: { permissionGroupsBody: { success: true, result: [] } }, code: 'UNVERIFIED_CREDENTIAL_POLICY' },
+    { label: 'live catalog maps pinned ID to broad com.cloudflare.api.account scope', opts: { permissionGroupsBody: { success: true, result: [makeVerifiedPermissionGroup({ scopes: ['com.cloudflare.api.account'] })] } }, code: 'EXCESSIVE_PRIVILEGE' },
+    { label: 'live catalog maps pinned ID to unknown com.cloudflare.unknown.worker scope', opts: { permissionGroupsBody: { success: true, result: [makeVerifiedPermissionGroup({ scopes: ['com.cloudflare.unknown.worker'] })] } }, code: 'UNVERIFIED_CREDENTIAL_POLICY' },
+    { label: 'live catalog maps pinned ID to broad Workers Editor role name', opts: { permissionGroupsBody: { success: true, result: [makeVerifiedPermissionGroup({ name: 'Workers Editor' })] } }, code: 'EXCESSIVE_PRIVILEGE' },
+    { label: 'live catalog marks group non-selectable', opts: { permissionGroupsBody: { success: true, result: [makeVerifiedPermissionGroup({ is_selectable: false })] } }, code: 'UNVERIFIED_CREDENTIAL_POLICY' },
+  ]) {
+    const { fetchImpl } = createMockCfFetch(tc.opts)
+    const broker = createBroker({ fetchImpl })
+    await assert.rejects(
+      () => broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' }),
+      err => err.code === tc.code,
+      `Expected ${tc.code} for ${tc.label}`
+    )
+  }
+
+  // 5. Opaque 32-hex Worker ID requires independent live Worker tag/ID verification binding to rblvnt-agents
+  const liveTag = '0123456789abcdef0123456789abcdef'
+  const otherTag = 'fedcba9876543210fedcba9876543210'
+  const opaqueKey = `com.cloudflare.edge.worker.script.${liveTag}`
+
+  // 5a. Direct assertCloudflarePolicyBinding without verifiedTargetWorkerId -> UNVERIFIED_CREDENTIAL_POLICY
+  assert.throws(
+    () => assertCloudflarePolicyBinding({
+      policyResult: basePolicyResult(opaqueKey),
+      expectedTokenId: TOKEN_ID,
+      expectedExpiresOn: EXPIRES_24H_ISO,
+      accountId: ACCOUNT_ID,
+      workerName: 'rblvnt-agents',
+      expectedPermissionGroupId: PINNED_EDITOR_GROUP_ID,
+      expectedWorkerResourceKey: opaqueKey,
+      verifiedPermissionGroup: makeVerifiedPermissionGroup(),
+    }),
+    err => err.code === 'UNVERIFIED_CREDENTIAL_POLICY'
+  )
+
+  // 5b. Broker with opaque key when live Worker metadata omits tag/id -> UNVERIFIED_CREDENTIAL_POLICY
+  {
+    const { fetchImpl } = createMockCfFetch({
+      policyDetail: { success: true, result: basePolicyResult(opaqueKey) },
+    })
+    const broker = createBroker({
+      fetchImpl,
+      credentialPolicy: makePolicy({ cloudflareWorkerResourceKey: opaqueKey }),
+    })
+    await assert.rejects(
+      () => broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' }),
+      err => err.code === 'UNVERIFIED_CREDENTIAL_POLICY'
+    )
+  }
+
+  // 5c. Broker with opaque key when live Worker metadata returns DIFFERENT tag -> EXCESSIVE_PRIVILEGE
+  {
+    const { fetchImpl } = createMockCfFetch({
+      policyDetail: { success: true, result: basePolicyResult(opaqueKey) },
+      settingsBody: { success: true, result: { tag: otherTag, logpush: false, bindings: [] } },
+    })
+    const broker = createBroker({
+      fetchImpl,
+      credentialPolicy: makePolicy({ cloudflareWorkerResourceKey: opaqueKey }),
+    })
+    await assert.rejects(
+      () => broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' }),
+      err => err.code === 'EXCESSIVE_PRIVILEGE'
+    )
+  }
+
+  // 5d. Broker with opaque key when live Worker metadata independently confirms exact matching tag -> PASSES (12 GETs)
+  {
+    const { fetchImpl, calls } = createMockCfFetch({
+      policyDetail: { success: true, result: basePolicyResult(opaqueKey) },
+      settingsBody: { success: true, result: { tag: liveTag, logpush: false, bindings: [] } },
+    })
+    const broker = createBroker({
+      fetchImpl,
+      credentialPolicy: makePolicy({ cloudflareWorkerResourceKey: opaqueKey }),
+    })
     const res = await broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' })
     assert.equal(res.policyVerified, true)
+    assert.equal(calls.length, 12)
   }
 })
 
@@ -554,9 +762,13 @@ test('#562 missing provider schema evidence, distinct verifier, bounded expiry, 
   }
 })
 
-test('#562 CLI fails closed before startup when verified Cloudflare schema pins are absent or broad, while disabled mode is unchanged', async () => {
+test('#562 CLI fails closed before startup when verified Cloudflare schema pins are absent, broad, unrelated, or unknown, while disabled mode is unchanged', async () => {
   await withTempDir(async dir => {
     const dbPath = path.join(dir, 'cli-562.sqlite')
+    const runnerKeyFile = path.join(dir, 'runner-562.pem')
+    const readerKeyFile = path.join(dir, 'reader-562.pem')
+    fs.writeFileSync(runnerKeyFile, TEST_GH_PEM, { mode: 0o600 })
+    fs.writeFileSync(readerKeyFile, TEST_GH_READER_PEM, { mode: 0o600 })
     const manifest = computeTrustedCodeManifest(SCRIPTS_DIR, CODE_ROOT)
     const baseEnabledEnv = {
       PATH: process.env.PATH || '',
@@ -570,8 +782,10 @@ test('#562 CLI fails closed before startup when verified Cloudflare schema pins 
       RELEASE_STATE_DB_PATH: dbPath,
       RELEASE_GITHUB_APP_ID: '6434820',
       RELEASE_GITHUB_INSTALLATION_ID: '198588985',
-      RELEASE_GITHUB_PRIVATE_KEY_PEM: TEST_GH_PEM,
-      RELEASE_GITHUB_READ_TOKEN: 'gh-ro-fixture-token-0123456789abcdef',
+      RELEASE_GITHUB_PRIVATE_KEY_FILE: runnerKeyFile,
+      RELEASE_GITHUB_READER_APP_ID: '6434857',
+      RELEASE_GITHUB_READER_INSTALLATION_ID: '198590164',
+      RELEASE_GITHUB_READER_PRIVATE_KEY_FILE: readerKeyFile,
       RELEASE_CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID,
       RELEASE_CLOUDFLARE_TOKEN_ID: TOKEN_ID,
       RELEASE_CLOUDFLARE_WORKER_EDITOR_PERMISSION_GROUP_ID: PINNED_EDITOR_GROUP_ID,
@@ -620,6 +834,37 @@ test('#562 CLI fails closed before startup when verified Cloudflare schema pins 
       }),
       err => err.code === 'EXCESSIVE_PRIVILEGE'
     )
+
+    // #564 wrong-target Worker key -> EXCESSIVE_PRIVILEGE
+    await assert.rejects(
+      () => startReleaseRunnerCli({
+        env: { ...baseEnabledEnv, RELEASE_CLOUDFLARE_WORKER_RESOURCE_KEY: 'com.cloudflare.edge.worker.script.unrelated' },
+        argv: ['--check-config'],
+        stdout: { write() {} },
+      }),
+      err => err.code === 'EXCESSIVE_PRIVILEGE'
+    )
+
+    // #564 unknown-schema Worker key -> UNVERIFIED_CREDENTIAL_POLICY
+    await assert.rejects(
+      () => startReleaseRunnerCli({
+        env: { ...baseEnabledEnv, RELEASE_CLOUDFLARE_WORKER_RESOURCE_KEY: 'com.cloudflare.unknown.worker.scope' },
+        argv: ['--check-config'],
+        stdout: { write() {} },
+      }),
+      err => err.code === 'UNVERIFIED_CREDENTIAL_POLICY'
+    )
+
+    // Valid combined #64 + #65 enabled config passes --check-config cleanly
+    let okOut = ''
+    const okRes = await startReleaseRunnerCli({
+      env: baseEnabledEnv,
+      argv: ['--check-config'],
+      stdout: { write(s) { okOut += s } },
+    })
+    assert.equal(okRes.exited, true)
+    assert.equal(okRes.code, 0)
+    assert.equal(JSON.parse(okOut.trim()).providersConfigured, true)
 
     // Disabled startup requires ZERO Cloudflare schema pins or credentials
     let out = ''
