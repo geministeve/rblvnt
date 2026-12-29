@@ -206,7 +206,7 @@ export function canonicalizeRulesetVersions(versions = []) {
     .map(v => ({
       id: v?.id != null ? String(v.id).trim() : null,
       name: typeof v?.name === 'string' ? v.name.trim() : '',
-      target: typeof v?.target === 'string' && v.target.trim().length > 0 ? v.target.trim() : 'branch',
+      target: typeof v?.target === 'string' && v?.target.trim().length > 0 ? v.target.trim() : 'branch',
       enforcement: typeof v?.enforcement === 'string' ? v.enforcement.trim() : '',
       updatedAt: typeof v?.updatedAt === 'string' && Number.isFinite(Date.parse(v.updatedAt))
         ? new Date(Date.parse(v.updatedAt)).toISOString()
@@ -318,6 +318,7 @@ export class GitHubReleaseAdapter {
     apiBase = 'https://api.github.com',
     pagesSiteBase = 'https://rblvnt.com',
     readToken = null,
+    readTokenProvider = null,
     credentialBroker = null,
     leaseGuard = null,
     bypassEvidenceVerifier = null,
@@ -327,9 +328,22 @@ export class GitHubReleaseAdapter {
     timeoutMs = 15000,
     trustedWorkflowPaths = ['.github/workflows/test.yml'],
   } = {}) {
+    check(
+      !(readToken && readTokenProvider),
+      'Cannot mix static readToken with dynamic readTokenProvider on GitHubReleaseAdapter',
+      'INVALID_PROVIDER_CONFIG'
+    )
+    if (readTokenProvider) {
+      check(
+        typeof readTokenProvider.getToken === 'function',
+        'readTokenProvider must expose getToken()',
+        'INVALID_PROVIDER_CONFIG'
+      )
+    }
     this.apiBase = apiBase.replace(/\/+$/, '')
     this.pagesSiteBase = pagesSiteBase.replace(/\/+$/, '')
     this.readToken = readToken
+    this.readTokenProvider = readTokenProvider
     this.credentialBroker = credentialBroker
     this.leaseGuard = leaseGuard
     this.bypassEvidenceVerifier = bypassEvidenceVerifier
@@ -362,14 +376,45 @@ export class GitHubReleaseAdapter {
     }
   }
 
-  _readHeaders() {
+  async _readHeaders({ repo = ALLOWED_RELEASE_REPO } = {}) {
     const h = {
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
       'User-Agent': 'rblvnt-trusted-release-dispatcher/1.0',
     }
+    if (this.readTokenProvider) {
+      const token = await this.readTokenProvider.getToken({ repo })
+      check(typeof token === 'string' && token.length >= 20, 'GitHub Reader token provider returned invalid token', 'MISSING_CREDENTIAL')
+      h.Authorization = `Bearer ${token}`
+      return { headers: h, token }
+    }
     if (this.readToken) h.Authorization = `Bearer ${this.readToken}`
-    return h
+    return { headers: h, token: this.readToken || null }
+  }
+
+  async _fetchGitHubRead(url, repo = ALLOWED_RELEASE_REPO) {
+    const first = await this._readHeaders({ repo })
+    const res = await fetchJsonStrict({
+      url,
+      headers: first.headers,
+      allowedOrigins: this.allowedOrigins,
+      fetchImpl: this.fetchImpl,
+      timeoutMs: this.timeoutMs,
+    })
+    if (res.status === 401 && this.readTokenProvider) {
+      if (typeof this.readTokenProvider.invalidateToken === 'function') {
+        await this.readTokenProvider.invalidateToken(first.token)
+      }
+      const second = await this._readHeaders({ repo })
+      return fetchJsonStrict({
+        url,
+        headers: second.headers,
+        allowedOrigins: this.allowedOrigins,
+        fetchImpl: this.fetchImpl,
+        timeoutMs: this.timeoutMs,
+      })
+    }
+    return res
   }
 
   _assertRepo(repo) {
@@ -379,13 +424,7 @@ export class GitHubReleaseAdapter {
 
   async getPullRequest({ repo, prNumber }) {
     const [owner, name] = this._assertRepo(repo)
-    const res = await fetchJsonStrict({
-      url: `${this.apiBase}/repos/${owner}/${name}/pulls/${prNumber}`,
-      headers: this._readHeaders(),
-      allowedOrigins: this.allowedOrigins,
-      fetchImpl: this.fetchImpl,
-      timeoutMs: this.timeoutMs,
-    })
+    const res = await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/pulls/${prNumber}`, repo)
     if (!res.ok || !res.json) return null
     const pr = res.json
     return {
@@ -404,13 +443,7 @@ export class GitHubReleaseAdapter {
 
   async getBranchHead({ repo, branch }) {
     const [owner, name] = this._assertRepo(repo)
-    const res = await fetchJsonStrict({
-      url: `${this.apiBase}/repos/${owner}/${name}/git/ref/heads/${encodeURIComponent(branch)}`,
-      headers: this._readHeaders(),
-      allowedOrigins: this.allowedOrigins,
-      fetchImpl: this.fetchImpl,
-      timeoutMs: this.timeoutMs,
-    })
+    const res = await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/git/ref/heads/${encodeURIComponent(branch)}`, repo)
     check(res.ok && typeof res.json?.object?.sha === 'string' && SHA40_RE.test(res.json.object.sha), `Unable to resolve live branch head for ${branch}`, 'BASE_DRIFT')
     return res.json.object.sha
   }
@@ -419,13 +452,7 @@ export class GitHubReleaseAdapter {
     const [owner, name] = this._assertRepo(repo)
     const reviews = []
     for (let page = 1; page <= 10; page++) {
-      const res = await fetchJsonStrict({
-        url: `${this.apiBase}/repos/${owner}/${name}/pulls/${prNumber}/reviews?per_page=100&page=${page}`,
-        headers: this._readHeaders(),
-        allowedOrigins: this.allowedOrigins,
-        fetchImpl: this.fetchImpl,
-        timeoutMs: this.timeoutMs,
-      })
+      const res = await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/pulls/${prNumber}/reviews?per_page=100&page=${page}`, repo)
       check(res.ok && Array.isArray(res.json), `Failed to fetch PR #${prNumber} reviews`, 'GITHUB_API_ERROR')
       for (const r of res.json) {
         if (!r?.user?.login) continue
@@ -450,13 +477,7 @@ export class GitHubReleaseAdapter {
   async getBranchProtection({ repo, branch }) {
     const [owner, name] = this._assertRepo(repo)
     const requiredCheck = branch === 'rblvnt.agents' ? 'worker-tests' : 'main-tests'
-    const res = await fetchJsonStrict({
-      url: `${this.apiBase}/repos/${owner}/${name}/rulesets?includes_parents=true`,
-      headers: this._readHeaders(),
-      allowedOrigins: this.allowedOrigins,
-      fetchImpl: this.fetchImpl,
-      timeoutMs: this.timeoutMs,
-    })
+    const res = await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/rulesets?includes_parents=true`, repo)
     if (!res.ok || !Array.isArray(res.json)) {
       return {
         enforced: false,
@@ -488,13 +509,7 @@ export class GitHubReleaseAdapter {
       if (summary.enforcement !== 'active') continue
       const detailRes = summary.rules && summary.conditions
         ? { ok: true, json: summary }
-        : await fetchJsonStrict({
-            url: `${this.apiBase}/repos/${owner}/${name}/rulesets/${summary.id}`,
-            headers: this._readHeaders(),
-            allowedOrigins: this.allowedOrigins,
-            fetchImpl: this.fetchImpl,
-            timeoutMs: this.timeoutMs,
-          })
+        : await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/rulesets/${summary.id}`, repo)
       if (!detailRes.ok || !detailRes.json) {
         return {
           enforced: false,
@@ -628,13 +643,7 @@ export class GitHubReleaseAdapter {
       )
     }
 
-    const integRes = await fetchJsonStrict({
-      url: `${this.apiBase}/repos/${owner}/${name}/git/commits/${encodeURIComponent(integrationSha)}`,
-      headers: this._readHeaders(),
-      allowedOrigins: this.allowedOrigins,
-      fetchImpl: this.fetchImpl,
-      timeoutMs: this.timeoutMs,
-    })
+    const integRes = await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/git/commits/${encodeURIComponent(integrationSha)}`, repo)
     check(
       integRes.ok && Array.isArray(integRes.json?.parents) && integRes.json.parents.length === 2,
       `Unable to verify 2-parent integration commit ${integrationSha}`,
@@ -650,13 +659,7 @@ export class GitHubReleaseAdapter {
     const integTs = integRes.json?.committer?.date || integRes.json?.author?.date || null
     const integrationCommitTimeMs = integTs && Number.isFinite(Date.parse(integTs)) ? Date.parse(integTs) : null
 
-    const baseRes = await fetchJsonStrict({
-      url: `${this.apiBase}/repos/${owner}/${name}/git/commits/${encodeURIComponent(baseSha)}`,
-      headers: this._readHeaders(),
-      allowedOrigins: this.allowedOrigins,
-      fetchImpl: this.fetchImpl,
-      timeoutMs: this.timeoutMs,
-    })
+    const baseRes = await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/git/commits/${encodeURIComponent(baseSha)}`, repo)
     const baseTs = baseRes.json?.committer?.date || baseRes.json?.author?.date || null
     const baseCommitTimeMs = baseRes.ok && baseTs && Number.isFinite(Date.parse(baseTs)) ? Date.parse(baseTs) : null
 
@@ -684,13 +687,7 @@ export class GitHubReleaseAdapter {
     const [owner, name] = this._assertRepo(repo)
     check(SHA40_RE.test(sha || ''), 'Valid 40-char head sha required for getChecks', 'INVALID_SHA')
 
-    const res = await fetchJsonStrict({
-      url: `${this.apiBase}/repos/${owner}/${name}/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`,
-      headers: this._readHeaders(),
-      allowedOrigins: this.allowedOrigins,
-      fetchImpl: this.fetchImpl,
-      timeoutMs: this.timeoutMs,
-    })
+    const res = await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`, repo)
     check(res.ok && Array.isArray(res.json?.check_runs), 'Failed to fetch GitHub check runs', 'GITHUB_API_ERROR')
 
     // Verify intended integration commit cryptographically links [baseSha, headSha]
@@ -730,13 +727,7 @@ export class GitHubReleaseAdapter {
         const workflowRunId = run.details_url?.match(/\/actions\/runs\/([0-9]+)/)?.[1]
         if (workflowRunId) {
           runId = String(workflowRunId)
-          const wfRes = await fetchJsonStrict({
-            url: `${this.apiBase}/repos/${owner}/${name}/actions/runs/${encodeURIComponent(runId)}`,
-            headers: this._readHeaders(),
-            allowedOrigins: this.allowedOrigins,
-            fetchImpl: this.fetchImpl,
-            timeoutMs: this.timeoutMs,
-          })
+          const wfRes = await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/actions/runs/${encodeURIComponent(runId)}`, repo)
           if (wfRes.ok && wfRes.json) {
             const wf = wfRes.json
             const wfRepoOk = wf.repository?.full_name === ALLOWED_RELEASE_REPO
@@ -793,13 +784,7 @@ export class GitHubReleaseAdapter {
 
   async getFileText({ repo, path, ref }) {
     const [owner, name] = this._assertRepo(repo)
-    const res = await fetchJsonStrict({
-      url: `${this.apiBase}/repos/${owner}/${name}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(ref)}`,
-      headers: this._readHeaders(),
-      allowedOrigins: this.allowedOrigins,
-      fetchImpl: this.fetchImpl,
-      timeoutMs: this.timeoutMs,
-    })
+    const res = await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(ref)}`, repo)
     check(res.ok && res.json && typeof res.json.content === 'string', `Unable to read ${path} at ${ref}`, 'GITHUB_API_ERROR')
     return Buffer.from(res.json.content, res.json.encoding || 'base64').toString('utf8')
   }
@@ -896,23 +881,11 @@ export class GitHubReleaseAdapter {
     let builtSha = null
 
     // 1. Check Actions-based GitHub Pages deployments (real github-pages environment)
-    const depRes = await fetchJsonStrict({
-      url: `${this.apiBase}/repos/${owner}/${name}/deployments?environment=github-pages&per_page=5`,
-      headers: this._readHeaders(),
-      allowedOrigins: this.allowedOrigins,
-      fetchImpl: this.fetchImpl,
-      timeoutMs: this.timeoutMs,
-    })
+    const depRes = await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/deployments?environment=github-pages&per_page=5`, repo)
     if (depRes.ok && Array.isArray(depRes.json) && depRes.json.length > 0) {
       for (const dep of depRes.json) {
         if (!dep?.id || !SHA40_RE.test(dep.sha || '')) continue
-        const stRes = await fetchJsonStrict({
-          url: `${this.apiBase}/repos/${owner}/${name}/deployments/${dep.id}/statuses?per_page=5`,
-          headers: this._readHeaders(),
-          allowedOrigins: this.allowedOrigins,
-          fetchImpl: this.fetchImpl,
-          timeoutMs: this.timeoutMs,
-        })
+        const stRes = await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/deployments/${dep.id}/statuses?per_page=5`, repo)
         if (stRes.ok && Array.isArray(stRes.json) && stRes.json[0]?.state === 'success') {
           builtSha = dep.sha
           break
@@ -922,13 +895,7 @@ export class GitHubReleaseAdapter {
 
     // 2. Fallback to classic /pages/builds/latest if deployments API returned none
     if (!builtSha) {
-      const buildRes = await fetchJsonStrict({
-        url: `${this.apiBase}/repos/${owner}/${name}/pages/builds/latest`,
-        headers: this._readHeaders(),
-        allowedOrigins: this.allowedOrigins,
-        fetchImpl: this.fetchImpl,
-        timeoutMs: this.timeoutMs,
-      })
+      const buildRes = await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/pages/builds/latest`, repo)
       if (buildRes.ok && buildRes.json?.status === 'built' && SHA40_RE.test(buildRes.json.commit || '')) {
         builtSha = buildRes.json.commit
       }
@@ -973,13 +940,7 @@ export class GitHubReleaseAdapter {
       throw err
     }
 
-    const headCommitRes = await fetchJsonStrict({
-      url: `${this.apiBase}/repos/${owner}/${name}/git/commits/${encodeURIComponent(currentHead)}`,
-      headers: this._readHeaders(),
-      allowedOrigins: this.allowedOrigins,
-      fetchImpl: this.fetchImpl,
-      timeoutMs: this.timeoutMs,
-    })
+    const headCommitRes = await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/git/commits/${encodeURIComponent(currentHead)}`, repo)
     const firstParent = Array.isArray(headCommitRes.json?.parents) ? headCommitRes.json.parents[0]?.sha : null
     if (!headCommitRes.ok || firstParent !== revertToSha) {
       const err = new Error(
@@ -1035,13 +996,7 @@ export class GitHubReleaseAdapter {
     const requiredCheck = baseBranch === 'rblvnt.agents' ? 'worker-tests' : 'main-tests'
 
     // Check if a clean rollback PR already exists (e.g., staged or awaiting merge after review + CI)
-    const listRes = await fetchJsonStrict({
-      url: `${this.apiBase}/repos/${owner}/${name}/pulls?state=open&head=${encodeURIComponent(`${owner}:${revertBranch}`)}&base=${encodeURIComponent(baseBranch)}`,
-      headers: this._readHeaders(),
-      allowedOrigins: this.allowedOrigins,
-      fetchImpl: this.fetchImpl,
-      timeoutMs: this.timeoutMs,
-    })
+    const listRes = await this._fetchGitHubRead(`${this.apiBase}/repos/${owner}/${name}/pulls?state=open&head=${encodeURIComponent(`${owner}:${revertBranch}`)}&base=${encodeURIComponent(baseBranch)}`, repo)
 
     let revertPr = listRes.ok && Array.isArray(listRes.json) && listRes.json.length > 0 ? listRes.json[0] : null
 
