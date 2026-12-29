@@ -411,9 +411,9 @@ if ($preEnabled -cne 'false') {
     throw "Refusing update: $TaskName is NOT disabled (Settings.Enabled='$preEnabled')."
 }
 $prePrincipalsNode = $xmlDoc.Task.SelectSingleNode("*[local-name()='Principals']")
-$prePrincipalNodes = if ($null -ne $prePrincipalsNode) {
-    @($prePrincipalsNode.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })
-} else { @() }
+$prePrincipalNodes = @(if ($null -ne $prePrincipalsNode) {
+    $prePrincipalsNode.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element }
+})
 if ($prePrincipalNodes.Count -ne 1 -or $prePrincipalNodes[0].LocalName -cne 'Principal') {
     throw "Refusing update: $TaskName must have exactly 1 <Principal> element (found $($prePrincipalNodes.Count))."
 }
@@ -433,9 +433,9 @@ if ($logonType -cne 'S4U') {
 }
 $preRunLevelCheck = Assert-LeastPrivilegeRunLevel -PrincipalNode $prePrincipalNode -LiveRunLevel $liveRunLevel
 $preActionsNode = $xmlDoc.Task.SelectSingleNode("*[local-name()='Actions']")
-$preActionNodes = if ($null -ne $preActionsNode) {
-    @($preActionsNode.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })
-} else { @() }
+$preActionNodes = @(if ($null -ne $preActionsNode) {
+    $preActionsNode.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element }
+})
 if ($preActionNodes.Count -ne 1 -or $preActionNodes[0].LocalName -cne 'Exec') {
     throw "Refusing update: $TaskName must have exactly 1 <Exec> action before reconciliation (found $($preActionNodes.Count))."
 }
