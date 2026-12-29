@@ -164,11 +164,53 @@ function Assert-ProtectedAuditTokenAcl {
     }
 }
 
+function Assert-LeastPrivilegeRunLevel {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Xml.XmlElement]$PrincipalNode,
+        [string]$LiveRunLevel = ''
+    )
+    $xmlNodes = @($PrincipalNode.SelectNodes("*[local-name()='RunLevel']"))
+    if ($xmlNodes.Count -gt 1) {
+        throw "Task principal validation failed: expected at most 1 <RunLevel> element, found $($xmlNodes.Count)."
+    }
+
+    $xmlState = 'Omitted'
+    $xmlRaw = $null
+    if ($xmlNodes.Count -eq 1) {
+        $xmlRaw = [string]$xmlNodes[0].InnerText
+        if ($xmlRaw -ceq 'LeastPrivilege' -or $xmlRaw -ceq 'Limited') {
+            $xmlState = 'Limited'
+        } else {
+            throw "Task principal validation failed: XML RunLevel='$xmlRaw' is elevated, unknown, or invalid (expected 'LeastPrivilege' or omitted with live 'Limited')."
+        }
+    }
+
+    $liveTrimmed = if ($null -ne $LiveRunLevel) { $LiveRunLevel.Trim() } else { '' }
+    if ([string]::IsNullOrWhiteSpace($liveTrimmed)) {
+        if ($xmlState -eq 'Omitted') {
+            throw 'Task principal validation failed: XML omits optional <RunLevel> and live ScheduledTask Principal.RunLevel is missing/unverifiable (expected Limited).'
+        }
+        throw 'Task principal validation failed: live ScheduledTask Principal.RunLevel is missing/unverifiable (expected Limited).'
+    }
+    if ($liveTrimmed -cne 'Limited' -and $liveTrimmed -cne 'LeastPrivilege') {
+        throw "Task principal validation failed: live ScheduledTask Principal.RunLevel='$liveTrimmed' is elevated, conflicting, or unknown (expected 'Limited' / 'LeastPrivilege')."
+    }
+
+    return [pscustomobject]@{
+        ok           = $true
+        xmlRunLevel  = if ($xmlState -eq 'Omitted') { 'Omitted' } else { $xmlRaw }
+        liveRunLevel = $liveTrimmed
+        effective    = if ($xmlState -eq 'Omitted') { 'LeastPrivilege (omitted XML; live Limited)' } else { 'LeastPrivilege (XML+live confirmed)' }
+    }
+}
+
 function Assert-ExactDisabledRunnerTaskXml {
     param(
         [Parameter(Mandatory = $true)]
         [string]$TaskXml,
         [string]$TaskState = '',
+        [string]$TaskRunLevel = '',
         [string]$ExpectedNodeExe = 'C:\Program Files\RBLVNT-Node24\node.exe',
         [string]$ExpectedLauncherPath = 'C:\opt\rblvnt-release-runner\disabled.cjs',
         [string]$ExpectedStateDbPath = 'C:\ProgramData\rblvnt-release-runner\state.sqlite',
@@ -207,19 +249,15 @@ function Assert-ExactDisabledRunnerTaskXml {
     $pNode         = $principalNodes[0]
     $userNode      = $pNode.SelectSingleNode("*[local-name()='UserId']")
     $logonTypeNode = $pNode.SelectSingleNode("*[local-name()='LogonType']")
-    $runLevelNode  = $pNode.SelectSingleNode("*[local-name()='RunLevel']")
     $userId        = if ($null -ne $userNode) { [string]$userNode.InnerText } else { '' }
     $logonType     = if ($null -ne $logonTypeNode) { [string]$logonTypeNode.InnerText } else { '' }
-    $runLevel      = if ($null -ne $runLevelNode) { [string]$runLevelNode.InnerText } else { '' }
     if ($userId -notmatch "(^|\\)$([regex]::Escape($ExpectedUser))$") {
         throw "Task principal validation failed: UserId='$userId' (expected '$ExpectedUser')."
     }
     if ($logonType -cne 'S4U') {
         throw "Task principal validation failed: LogonType='$logonType' (expected 'S4U')."
     }
-    if ($runLevel -cne 'LeastPrivilege') {
-        throw "Task principal validation failed: RunLevel='$runLevel' (expected 'LeastPrivilege')."
-    }
+    $runLevelCheck = Assert-LeastPrivilegeRunLevel -PrincipalNode $pNode -LiveRunLevel $TaskRunLevel
 
     $actionsNode = $doc.Task.SelectSingleNode("*[local-name()='Actions']")
     if ($null -eq $actionsNode) {
@@ -257,14 +295,16 @@ function Assert-ExactDisabledRunnerTaskXml {
     }
 
     return [pscustomobject]@{
-        ok          = $true
-        enabled     = $false
-        userId      = $userId
-        logonType   = $logonType
-        runLevel    = $runLevel
-        actionCount = 1
-        command     = $cmd
-        arguments   = $args
+        ok           = $true
+        enabled      = $false
+        userId       = $userId
+        logonType    = $logonType
+        runLevel     = $runLevelCheck.effective
+        xmlRunLevel  = $runLevelCheck.xmlRunLevel
+        liveRunLevel = $runLevelCheck.liveRunLevel
+        actionCount  = 1
+        command      = $cmd
+        arguments    = $args
     }
 }
 
@@ -483,10 +523,14 @@ Write-Output "PASS --check-config: $($checkJson.Trim())"
 
 Write-Output '=== 3. Exact Scheduled Task Security & Action Validation ==='
 $liveTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+$liveRunLevel = if ($null -ne $liveTask.Principal -and $null -ne $liveTask.Principal.PSObject.Properties['RunLevel'] -and $null -ne $liveTask.Principal.RunLevel) {
+    [string]$liveTask.Principal.RunLevel
+} else { '' }
 $taskXml = Export-ScheduledTask -TaskName $TaskName
 $taskCheck = Assert-ExactDisabledRunnerTaskXml `
     -TaskXml $taskXml `
     -TaskState $liveTask.State.ToString() `
+    -TaskRunLevel $liveRunLevel `
     -ExpectedNodeExe $NodeExe `
     -ExpectedLauncherPath $LauncherPath `
     -ExpectedStateDbPath $StateDbPath `
@@ -518,10 +562,14 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 # Re-confirm exact scheduled-task action/executable/arguments/security posture immediately before S4U drill
 $preDrillTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+$preDrillRunLevel = if ($null -ne $preDrillTask.Principal -and $null -ne $preDrillTask.Principal.PSObject.Properties['RunLevel'] -and $null -ne $preDrillTask.Principal.RunLevel) {
+    [string]$preDrillTask.Principal.RunLevel
+} else { '' }
 $preDrillXml = Export-ScheduledTask -TaskName $TaskName
 [void](Assert-ExactDisabledRunnerTaskXml `
     -TaskXml $preDrillXml `
     -TaskState $preDrillTask.State.ToString() `
+    -TaskRunLevel $preDrillRunLevel `
     -ExpectedNodeExe $NodeExe `
     -ExpectedLauncherPath $LauncherPath `
     -ExpectedStateDbPath $StateDbPath `

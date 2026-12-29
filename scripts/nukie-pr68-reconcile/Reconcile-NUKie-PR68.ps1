@@ -157,11 +157,53 @@ function Assert-ProtectedAuditTokenAcl {
     }
 }
 
+function Assert-LeastPrivilegeRunLevel {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Xml.XmlElement]$PrincipalNode,
+        [string]$LiveRunLevel = ''
+    )
+    $xmlNodes = @($PrincipalNode.SelectNodes("*[local-name()='RunLevel']"))
+    if ($xmlNodes.Count -gt 1) {
+        throw "Task principal validation failed: expected at most 1 <RunLevel> element, found $($xmlNodes.Count)."
+    }
+
+    $xmlState = 'Omitted'
+    $xmlRaw = $null
+    if ($xmlNodes.Count -eq 1) {
+        $xmlRaw = [string]$xmlNodes[0].InnerText
+        if ($xmlRaw -ceq 'LeastPrivilege' -or $xmlRaw -ceq 'Limited') {
+            $xmlState = 'Limited'
+        } else {
+            throw "Task principal validation failed: XML RunLevel='$xmlRaw' is elevated, unknown, or invalid (expected 'LeastPrivilege' or omitted with live 'Limited')."
+        }
+    }
+
+    $liveTrimmed = if ($null -ne $LiveRunLevel) { $LiveRunLevel.Trim() } else { '' }
+    if ([string]::IsNullOrWhiteSpace($liveTrimmed)) {
+        if ($xmlState -eq 'Omitted') {
+            throw 'Task principal validation failed: XML omits optional <RunLevel> and live ScheduledTask Principal.RunLevel is missing/unverifiable (expected Limited).'
+        }
+        throw 'Task principal validation failed: live ScheduledTask Principal.RunLevel is missing/unverifiable (expected Limited).'
+    }
+    if ($liveTrimmed -cne 'Limited' -and $liveTrimmed -cne 'LeastPrivilege') {
+        throw "Task principal validation failed: live ScheduledTask Principal.RunLevel='$liveTrimmed' is elevated, conflicting, or unknown (expected 'Limited' / 'LeastPrivilege')."
+    }
+
+    return [pscustomobject]@{
+        ok           = $true
+        xmlRunLevel  = if ($xmlState -eq 'Omitted') { 'Omitted' } else { $xmlRaw }
+        liveRunLevel = $liveTrimmed
+        effective    = if ($xmlState -eq 'Omitted') { 'LeastPrivilege (omitted XML; live Limited)' } else { 'LeastPrivilege (XML+live confirmed)' }
+    }
+}
+
 function Assert-ExactDisabledRunnerTaskXml {
     param(
         [Parameter(Mandatory = $true)]
         [string]$TaskXml,
         [string]$TaskState = '',
+        [string]$TaskRunLevel = '',
         [string]$ExpectedNodeExe = 'C:\Program Files\RBLVNT-Node24\node.exe',
         [string]$ExpectedLauncherPath = 'C:\opt\rblvnt-release-runner\disabled.cjs',
         [string]$ExpectedStateDbPath = 'C:\ProgramData\rblvnt-release-runner\state.sqlite',
@@ -200,19 +242,15 @@ function Assert-ExactDisabledRunnerTaskXml {
     $pNode         = $principalNodes[0]
     $userNode      = $pNode.SelectSingleNode("*[local-name()='UserId']")
     $logonTypeNode = $pNode.SelectSingleNode("*[local-name()='LogonType']")
-    $runLevelNode  = $pNode.SelectSingleNode("*[local-name()='RunLevel']")
     $userId        = if ($null -ne $userNode) { [string]$userNode.InnerText } else { '' }
     $logonType     = if ($null -ne $logonTypeNode) { [string]$logonTypeNode.InnerText } else { '' }
-    $runLevel      = if ($null -ne $runLevelNode) { [string]$runLevelNode.InnerText } else { '' }
     if ($userId -notmatch "(^|\\)$([regex]::Escape($ExpectedUser))$") {
         throw "Task principal validation failed: UserId='$userId' (expected '$ExpectedUser')."
     }
     if ($logonType -cne 'S4U') {
         throw "Task principal validation failed: LogonType='$logonType' (expected 'S4U')."
     }
-    if ($runLevel -cne 'LeastPrivilege') {
-        throw "Task principal validation failed: RunLevel='$runLevel' (expected 'LeastPrivilege')."
-    }
+    $runLevelCheck = Assert-LeastPrivilegeRunLevel -PrincipalNode $pNode -LiveRunLevel $TaskRunLevel
 
     $actionsNode = $doc.Task.SelectSingleNode("*[local-name()='Actions']")
     if ($null -eq $actionsNode) {
@@ -250,14 +288,16 @@ function Assert-ExactDisabledRunnerTaskXml {
     }
 
     return [pscustomobject]@{
-        ok          = $true
-        enabled     = $false
-        userId      = $userId
-        logonType   = $logonType
-        runLevel    = $runLevel
-        actionCount = 1
-        command     = $cmd
-        arguments   = $args
+        ok           = $true
+        enabled      = $false
+        userId       = $userId
+        logonType    = $logonType
+        runLevel     = $runLevelCheck.effective
+        xmlRunLevel  = $runLevelCheck.xmlRunLevel
+        liveRunLevel = $runLevelCheck.liveRunLevel
+        actionCount  = 1
+        command      = $cmd
+        arguments    = $args
     }
 }
 
@@ -354,25 +394,44 @@ Write-Output "OK  Source launcher integrity verified: $SourceLauncherPath (SHA25
 $aclResult = Assert-ProtectedAuditTokenAcl -Path $AuditTokenPath -RunnerAccount $ExpectedUser
 Write-Output "OK  Audit token ACL verified: protected=$($aclResult.protected), $ExpectedUser Read-only (zero Deny/Write/Modify); size=$($aclResult.sizeBytes) bytes (contents never read)"
 
-# 5. Verify existing scheduled task state & security properties
+# 5. Verify existing scheduled task state & security properties (StrictMode-safe with live Principal.RunLevel check)
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
 $taskXmlBefore = Export-ScheduledTask -TaskName $TaskName
 [xml]$xmlDoc = $taskXmlBefore
 if ($task.State -eq 'Running') {
     throw "Refusing update: $TaskName is currently Running."
 }
-if ($xmlDoc.Task.Settings.Enabled -ne 'false') {
-    throw "Refusing update: $TaskName is NOT disabled (Settings.Enabled=$($xmlDoc.Task.Settings.Enabled))."
+if ($task.State.ToString() -cne 'Disabled') {
+    throw "Refusing update: $TaskName State is '$($task.State)' (expected Disabled)."
 }
-$principalUser = $xmlDoc.Task.Principals.Principal.UserId
-$logonType     = $xmlDoc.Task.Principals.Principal.LogonType
-$runLevel      = $xmlDoc.Task.Principals.Principal.RunLevel
-if ($principalUser -notmatch "(^|\\)$ExpectedUser$") {
+$preSettingsNode = $xmlDoc.Task.SelectSingleNode("*[local-name()='Settings']")
+$preEnabledNode  = if ($null -ne $preSettingsNode) { $preSettingsNode.SelectSingleNode("*[local-name()='Enabled']") } else { $null }
+$preEnabled      = if ($null -ne $preEnabledNode) { [string]$preEnabledNode.InnerText } else { '' }
+if ($preEnabled -cne 'false') {
+    throw "Refusing update: $TaskName is NOT disabled (Settings.Enabled='$preEnabled')."
+}
+$prePrincipalsNode = $xmlDoc.Task.SelectSingleNode("*[local-name()='Principals']")
+$prePrincipalNodes = if ($null -ne $prePrincipalsNode) {
+    @($prePrincipalsNode.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })
+} else { @() }
+if ($prePrincipalNodes.Count -ne 1 -or $prePrincipalNodes[0].LocalName -cne 'Principal') {
+    throw "Refusing update: $TaskName must have exactly 1 <Principal> element (found $($prePrincipalNodes.Count))."
+}
+$prePrincipalNode = $prePrincipalNodes[0]
+$preUserNode      = $prePrincipalNode.SelectSingleNode("*[local-name()='UserId']")
+$preLogonNode     = $prePrincipalNode.SelectSingleNode("*[local-name()='LogonType']")
+$principalUser    = if ($null -ne $preUserNode) { [string]$preUserNode.InnerText } else { '' }
+$logonType        = if ($null -ne $preLogonNode) { [string]$preLogonNode.InnerText } else { '' }
+$liveRunLevel     = if ($null -ne $task.Principal -and $null -ne $task.Principal.PSObject.Properties['RunLevel'] -and $null -ne $task.Principal.RunLevel) {
+    [string]$task.Principal.RunLevel
+} else { '' }
+if ($principalUser -notmatch "(^|\\)$([regex]::Escape($ExpectedUser))$") {
     throw "Unexpected task principal UserId: $principalUser"
 }
-if ($logonType -ne 'S4U' -or $runLevel -ne 'LeastPrivilege') {
-    throw "Unexpected task security posture: LogonType=$logonType RunLevel=$runLevel"
+if ($logonType -cne 'S4U') {
+    throw "Unexpected task security posture: LogonType='$logonType' (expected S4U)"
 }
+$preRunLevelCheck = Assert-LeastPrivilegeRunLevel -PrincipalNode $prePrincipalNode -LiveRunLevel $liveRunLevel
 $preActionsNode = $xmlDoc.Task.SelectSingleNode("*[local-name()='Actions']")
 $preActionNodes = if ($null -ne $preActionsNode) {
     @($preActionsNode.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })
@@ -380,10 +439,14 @@ $preActionNodes = if ($null -ne $preActionsNode) {
 if ($preActionNodes.Count -ne 1 -or $preActionNodes[0].LocalName -cne 'Exec') {
     throw "Refusing update: $TaskName must have exactly 1 <Exec> action before reconciliation (found $($preActionNodes.Count))."
 }
-$origCommand = $xmlDoc.Task.Actions.Exec.Command
-$origArgs    = $xmlDoc.Task.Actions.Exec.Arguments
-$origWorkDir = $xmlDoc.Task.Actions.Exec.WorkingDirectory
-Write-Output "OK  Task $TaskName pre-flight: Enabled=false User=$principalUser LogonType=$logonType RunLevel=$runLevel"
+$preExecNode    = $preActionNodes[0]
+$preCmdNode     = $preExecNode.SelectSingleNode("*[local-name()='Command']")
+$preArgsNode    = $preExecNode.SelectSingleNode("*[local-name()='Arguments']")
+$preWorkDirNode = $preExecNode.SelectSingleNode("*[local-name()='WorkingDirectory']")
+$origCommand    = if ($null -ne $preCmdNode) { [string]$preCmdNode.InnerText } else { '' }
+$origArgs       = if ($null -ne $preArgsNode) { [string]$preArgsNode.InnerText } else { '' }
+$origWorkDir    = if ($null -ne $preWorkDirNode) { [string]$preWorkDirNode.InnerText } else { '' }
+Write-Output "OK  Task $TaskName pre-flight: State=Disabled Enabled=false User=$principalUser LogonType=$logonType RunLevel=$($preRunLevelCheck.effective)"
 Write-Output "    Current Command : $origCommand"
 Write-Output "    Current Args    : $origArgs"
 Write-Output "    Current WorkDir : $origWorkDir"
@@ -480,10 +543,14 @@ try {
 
     # 3. Post-Update Verification (exact action count, executable, arguments, security posture, disabled state)
     $postTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    $postRunLevel = if ($null -ne $postTask.Principal -and $null -ne $postTask.Principal.PSObject.Properties['RunLevel'] -and $null -ne $postTask.Principal.RunLevel) {
+        [string]$postTask.Principal.RunLevel
+    } else { '' }
     $verifyXml = Export-ScheduledTask -TaskName $TaskName
     $taskCheck = Assert-ExactDisabledRunnerTaskXml `
         -TaskXml $verifyXml `
         -TaskState $postTask.State.ToString() `
+        -TaskRunLevel $postRunLevel `
         -ExpectedNodeExe $NodeExe `
         -ExpectedLauncherPath $LauncherPath `
         -ExpectedStateDbPath $StateDbPath `
