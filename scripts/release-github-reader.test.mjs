@@ -185,6 +185,8 @@ async function startSimulatedClockMock(getClockMs, overrides = {}) {
     },
     readerInstallHttpStatus: 200,
     readerMintHttpStatus: 201,
+    readerRevokeHttpStatus: 204,
+    readerRevokeStatusQueue: [],
     readerMintDelayMs: 0,
     readerTokenTtlMs: 60 * 60 * 1000, // 60 minutes (standard GitHub App installation token lifetime)
     readerMintPermissionsOverride: null,
@@ -196,6 +198,7 @@ async function startSimulatedClockMock(getClockMs, overrides = {}) {
     runnerInstallChecks: 0,
     readerMintedTokens: [],
     runnerMintedTokens: [],
+    readerRevokeAttempts: [],
     readerRevokedTokens: [],
     runnerRevokedTokens: [],
     readAuthHeadersSeen: [],
@@ -313,10 +316,22 @@ async function startSimulatedClockMock(getClockMs, overrides = {}) {
     if (m === 'DELETE' && p === '/gh/installation/token') {
       const auth = String(req.headers.authorization || '')
       const tok = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
+      if (tok.startsWith('ghs_rdr_')) {
+        state.readerRevokeAttempts.push(tok)
+        const nextStatus = state.readerRevokeStatusQueue.length > 0
+          ? state.readerRevokeStatusQueue.shift()
+          : state.readerRevokeHttpStatus
+        if (nextStatus !== 204 && !(nextStatus >= 200 && nextStatus < 300)) {
+          return send(nextStatus, { message: `Revocation failed (${nextStatus}) for ${tok}` })
+        }
+        const meta = state.activeTokens.get(tok)
+        if (meta) meta.revoked = true
+        state.readerRevokedTokens.push(tok)
+        return send(204, '')
+      }
       const meta = state.activeTokens.get(tok)
       if (meta) meta.revoked = true
-      if (tok.startsWith('ghs_rdr_')) state.readerRevokedTokens.push(tok)
-      else if (tok.startsWith('ghs_mrg_')) state.runnerRevokedTokens.push(tok)
+      if (tok.startsWith('ghs_mrg_')) state.runnerRevokedTokens.push(tok)
       return send(204, '')
     }
 
@@ -854,6 +869,153 @@ test('#561 CLI enforces protected key files, rejects static Reader token / inlin
       assert.equal(mut.status, 503)
     } finally {
       await disabledHandle.shutdown()
+    }
+  })
+})
+
+test('#564 regression: Reader renewal and close fail closed with sanitized errors on DELETE 503, attempt replacement cleanup, and allow retry until confirmed', async () => {
+  // 1. Exact #564 repro: valid 1h Reader tokens, refresh at T+55m with 503 on BOTH DELETE /installation/token calls
+  {
+    let clockMs = Date.parse('2026-12-28T21:00:00.000Z')
+    const mock = await startSimulatedClockMock(() => clockMs)
+    const provider = new GitHubReaderTokenProvider({
+      appId: READER_APP_ID,
+      installationId: READER_INSTALL_ID,
+      privateKeyPem: READER_KEY_PEM,
+      apiBase: `${mock.baseUrl}/gh`,
+      refreshLeadMs: DEFAULT_READER_REFRESH_LEAD_MS,
+      now: () => new Date(clockMs).toISOString(),
+    })
+    try {
+      const t1 = await provider.getToken()
+      assert.equal(mock.state.readerMintedTokens.length, 1)
+      assert.equal(provider.getStats().revocations, 0)
+
+      // Advance to T+55m and fail BOTH superseded & replacement DELETE calls with 503
+      clockMs += 55 * 60 * 1000
+      mock.state.readerRevokeHttpStatus = 503
+      await assert.rejects(
+        () => provider.getToken(),
+        err => (
+          err.code === 'CREDENTIAL_REVOKE_FAILED' &&
+          !err.message.includes(t1) &&
+          !err.message.includes(mock.state.readerMintedTokens[1]) &&
+          !err.message.includes(READER_KEY_PEM)
+        )
+      )
+      const t2 = mock.state.readerMintedTokens[1]
+      assert.ok(t2 && t2 !== t1)
+      assert.equal(provider.getStats().mints, 2)
+      assert.equal(provider.getStats().revocations, 0)
+      assert.equal(provider.getStats().hasActiveToken, false, 'Must NOT cache replacement token after unresolved renewal cleanup')
+      assert.equal(provider.getStats().unrevokedCount, 2, 'Both T1 and T2 must remain tracked as unrevoked')
+      assert.deepEqual(mock.state.readerRevokeAttempts, [t1, t2], 'Must attempt DELETE on superseded T1 AND replacement cleanup on T2')
+
+      // close() while DELETE still returns 503 MUST fail closed (NOT silently return closed=true!)
+      await assert.rejects(
+        () => provider.close(),
+        err => (
+          err.code === 'CREDENTIAL_REVOKE_FAILED' &&
+          err.failedRevocations === 2 &&
+          !err.message.includes(t1) &&
+          !err.message.includes(t2)
+        )
+      )
+      assert.equal(provider.getStats().revocations, 0)
+      assert.equal(provider.getStats().unrevokedCount, 2)
+      assert.equal(mock.state.readerRevokeAttempts.length, 4, 'close() must retry BOTH unrevoked leases')
+
+      // Once DELETE recovers to 204, retry close() confirms both revocations cleanly
+      mock.state.readerRevokeHttpStatus = 204
+      const closed = await provider.close()
+      assert.equal(closed.closed, true)
+      assert.equal(closed.mints, 2)
+      assert.equal(closed.revocations, 2)
+      assert.equal(closed.unrevokedCount, 0)
+      assert.deepEqual(mock.state.readerRevokedTokens, [t1, t2])
+    } finally {
+      mock.state.readerRevokeHttpStatus = 204
+      await provider.close()
+      await mock.close()
+    }
+  }
+
+  // 2. Renewal where superseded T1 returns 503 and replacement T2 cleanup returns 204 -> still fails closed, T2 revoked, T1 retried on close()
+  {
+    let clockMs = Date.parse('2026-12-28T21:00:00.000Z')
+    const mock = await startSimulatedClockMock(() => clockMs)
+    const provider = new GitHubReaderTokenProvider({
+      appId: READER_APP_ID,
+      installationId: READER_INSTALL_ID,
+      privateKeyPem: READER_KEY_PEM,
+      apiBase: `${mock.baseUrl}/gh`,
+      refreshLeadMs: DEFAULT_READER_REFRESH_LEAD_MS,
+      now: () => new Date(clockMs).toISOString(),
+    })
+    try {
+      const t1 = await provider.getToken()
+      clockMs += 55 * 60 * 1000
+      mock.state.readerRevokeStatusQueue.push(503, 204)
+      await assert.rejects(
+        () => provider.getToken(),
+        err => (
+          err.code === 'CREDENTIAL_REVOKE_FAILED' &&
+          !err.message.includes(t1) &&
+          !err.message.includes(mock.state.readerMintedTokens[1])
+        )
+      )
+      const t2 = mock.state.readerMintedTokens[1]
+      assert.equal(provider.getStats().hasActiveToken, false)
+      assert.equal(provider.getStats().revocations, 1)
+      assert.equal(provider.getStats().unrevokedCount, 1)
+      assert.deepEqual(mock.state.readerRevokedTokens, [t2], 'Replacement T2 must be revoked cleanly when superseded T1 revoke fails')
+
+      const closed = await provider.close()
+      assert.equal(closed.closed, true)
+      assert.equal(closed.revocations, 2)
+      assert.deepEqual(mock.state.readerRevokedTokens, [t2, t1])
+    } finally {
+      mock.state.readerRevokeHttpStatus = 204
+      await provider.close()
+      await mock.close()
+    }
+  }
+
+  // 3. CLI shutdown() surfaces sanitized CREDENTIAL_REVOKE_FAILED on DELETE 503 while still closing the server cleanly
+  await withTempDir(async dir => {
+    let clockMs = Date.parse('2026-12-28T21:00:00.000Z')
+    const mock = await startSimulatedClockMock(() => clockMs)
+    let handle = null
+    try {
+      const dbPath = path.join(dir, 'shutdown-503.sqlite')
+      const { runnerKeyFile, readerKeyFile } = writeTestKeyFiles(dir)
+      const manifest = computeTrustedCodeManifest(SCRIPTS_DIR, CODE_ROOT)
+      handle = await startReleaseRunnerCli({
+        env: buildCliEnv({ dbPath, manifestSha256: manifest.manifestSha256, mockBaseUrl: mock.baseUrl, runnerKeyFile, readerKeyFile }),
+        argv: [],
+        stdout: { write() {} },
+        now: () => new Date(clockMs).toISOString(),
+      })
+      const t1 = await handle.githubReaderProvider.getToken()
+      mock.state.readerRevokeHttpStatus = 503
+      await assert.rejects(
+        () => handle.shutdown(),
+        err => err.code === 'CREDENTIAL_REVOKE_FAILED' && !err.message.includes(t1)
+      )
+      assert.equal(handle.runner.server.listening, false, 'HTTP server must still close even when Reader token revocation fails')
+
+      // Retry shutdown once DELETE recovers -> succeeds cleanly
+      mock.state.readerRevokeHttpStatus = 204
+      await handle.shutdown()
+      assert.deepEqual(mock.state.readerRevokedTokens, [t1])
+      handle = null
+    } finally {
+      mock.state.readerRevokeHttpStatus = 204
+      try {
+        if (handle) await handle.shutdown()
+      } finally {
+        await mock.close()
+      }
     }
   })
 })

@@ -9,9 +9,8 @@
  * - If RELEASE_DISPATCHER_ENABLED=true, fails closed BEFORE binding or reporting ready
  *   unless RELEASE_TRUSTED_RUNNER=true, pinned RELEASE_TRUSTED_CODE_ROOT,
  *   RELEASE_TRUSTED_COMMIT_SHA, RELEASE_TRUSTED_MANIFEST_SHA256, AND complete separated
- *   trusted runtime provider/broker configuration (Runner GitHub App + separate Reader
- *   GitHub App via protected key files only, Cloudflare deploy token + separate policy
- *   verifier token, Lab audit token) all pass validation.
+ *   trusted runtime provider/broker configuration (GitHub App + read token, Cloudflare
+ *   deploy token + separate policy verifier token, Lab audit token) all pass validation.
  * - Zero npm dependencies; OS Node 24 built-in http + node:crypto + node:sqlite only.
  */
 import fs from 'node:fs'
@@ -351,9 +350,8 @@ function assertProviderWiring(providers) {
 }
 
 /**
- * Instantiates and wires the real ScopedCredentialBroker, separate
- * GitHubReaderTokenProvider, and all five release adapters from validated
- * trusted runtime configuration.
+ * Instantiates and wires the real ScopedCredentialBroker and all five release
+ * adapters from validated trusted runtime configuration.
  */
 export function buildRuntimeProviders(providerCfg, { now = () => new Date().toISOString() } = {}) {
   const ghOrigin = new URL(providerCfg.githubApiBase).origin
@@ -517,17 +515,27 @@ export async function startReleaseRunnerCli({
     providersConfigured: Boolean(providers),
   }) + '\n')
 
-  let shuttingDown = false
+  let serverClosed = false
   const shutdown = async () => {
-    if (shuttingDown) return
-    shuttingDown = true
-    try {
-      await runner.closeAll()
-    } finally {
-      if (providers?.githubReaderProvider && typeof providers.githubReaderProvider.close === 'function') {
-        await providers.githubReaderProvider.close()
+    let closeServerErr = null
+    if (!serverClosed) {
+      serverClosed = true
+      try {
+        await runner.closeAll()
+      } catch (err) {
+        closeServerErr = err
       }
     }
+    let readerCloseErr = null
+    if (providers?.githubReaderProvider && typeof providers.githubReaderProvider.close === 'function') {
+      try {
+        await providers.githubReaderProvider.close()
+      } catch (err) {
+        readerCloseErr = err
+      }
+    }
+    if (closeServerErr) throw closeServerErr
+    if (readerCloseErr) throw readerCloseErr
   }
 
   return {
@@ -556,7 +564,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     .then(handle => {
       if (handle?.exited) process.exit(handle.code)
       const onSignal = () => {
-        handle.shutdown().finally(() => process.exit(0))
+        handle.shutdown()
+          .then(() => process.exit(0))
+          .catch(err => {
+            const safeError = redactSecrets(err?.message || String(err), collectEnvSecrets(process.env))
+            process.stderr.write(JSON.stringify({
+              event: 'release_runner_shutdown_failed',
+              errorCode: err?.code || 'SHUTDOWN_FAILED',
+              error: safeError,
+            }) + '\n')
+            process.exit(1)
+          })
       }
       process.once('SIGINT', onSignal)
       process.once('SIGTERM', onSignal)
