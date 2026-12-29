@@ -515,6 +515,20 @@ async function startMockExternalServices(overrides = {}) {
     if (m === 'GET' && p === `/cf/accounts/${PINNED_CF_ACCOUNT_ID}/tokens/verify`) {
       return send(200, state.cfTokenVerify)
     }
+    if (m === 'GET' && p === `/cf/accounts/${PINNED_CF_ACCOUNT_ID}/tokens/permission_groups`) {
+      if (req.headers.authorization !== `Bearer ${TEST_CF_POLICY_VERIFIER_TOKEN}`) {
+        return send(403, { success: false, errors: [{ message: 'Deploy token cannot inspect account permission_groups' }] })
+      }
+      return send(200, {
+        success: true,
+        result: [{
+          id: FIXTURE_CF_WORKER_EDITOR_GROUP_ID,
+          name: 'Individual Workers Editor',
+          scopes: ['com.cloudflare.edge.worker.script'],
+          is_selectable: true,
+        }],
+      })
+    }
     if (m === 'GET' && p === `/cf/accounts/${PINNED_CF_ACCOUNT_ID}/tokens/${PINNED_CF_TOKEN_ID}`) {
       // Strictly enforce separate policy verifier token (deploy token must get 403 here!)
       if (req.headers.authorization !== `Bearer ${TEST_CF_POLICY_VERIFIER_TOKEN}`) {
