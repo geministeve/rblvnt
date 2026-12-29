@@ -5,33 +5,44 @@ Coordinated NUKie PR #68 launcher & scheduled-task reconciliation script (MR02 /
 .DESCRIPTION
 Reconciles C:\opt\rblvnt-release-runner\disabled.cjs and scheduled task RBLVNT-Disabled-Runner
 against merged PR #68 (1ef66ec64bf97523c0456a1264c0e51626180a46):
-- Verifies pinned Node 24 Authenticode signature and version.
+- Requires a valid, independently approved 64-hex -ExpectedLauncherSha256 before installation.
+- Verifies pinned Node 24 Authenticode signature and version (v24.x).
 - Independently verifies all 7 staged .mjs script SHA-256 pins + 6-file manifest hash.
-- Verifies protected RELEASE_LAB_AUDIT_TOKEN_FILE ACLs (rblvnt-runner Read-only, zero Write/Modify).
-- Backs up existing disabled.cjs and full RBLVNT-Disabled-Runner task XML before any change.
-- Atomically stages new disabled.cjs (with read-only ACLs) and updates ONLY the task Arguments
-  from disabled.js -> disabled.cjs while preserving rblvnt-runner, S4U, LeastPrivilege, and Disabled state.
-- Validates post-update XML + --check-config; automatically rolls back on any failure.
+- Enforces strict protected ACL verification on RELEASE_LAB_AUDIT_TOKEN_FILE:
+  protected inheritance, approved principals only, no Deny rules, complete Read permissions
+  for rblvnt-runner, and zero mutation/admin permissions.
+- Records explicit prior existence in backup-manifest.json alongside disabled.cjs.bak (if present)
+  and RBLVNT-Disabled-Runner.xml before mutating anything.
+- Atomically installs disabled.cjs (with read-only RX ACL) and updates ONLY task Arguments
+  from disabled.js -> disabled.cjs while preserving rblvnt-runner, S4U, LeastPrivilege, and Disabled.
+- Validates post-update XML + --check-config; automatically rolls back to exact prior state
+  (including removing newly installed disabled.cjs when none previously existed) on any failure.
 - Supports -DryRun for strictly read-only inspection before applying.
 #>
 [CmdletBinding()]
 param(
-    [string]$SourceLauncherPath = (Join-Path $PSScriptRoot 'disabled.cjs'),
-    [string]$ExpectedLauncherSha256 = '',
+    [Parameter(Mandatory = $true)]
+    [string]$ExpectedLauncherSha256,
+    [string]$SourceLauncherPath = '',
     [switch]$DryRun
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$CodeRoot      = 'C:\opt\rblvnt-release-runner'
-$ScriptsDir    = Join-Path $CodeRoot 'scripts'
-$LauncherPath  = Join-Path $CodeRoot 'disabled.cjs'
-$NodeExe       = 'C:\Program Files\RBLVNT-Node24\node.exe'
-$StateDbPath   = 'C:\ProgramData\rblvnt-release-runner\state.sqlite'
+if ([string]::IsNullOrWhiteSpace($SourceLauncherPath)) {
+    $scriptBaseDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+    $SourceLauncherPath = Join-Path $scriptBaseDir 'disabled.cjs'
+}
+
+$CodeRoot       = 'C:\opt\rblvnt-release-runner'
+$ScriptsDir     = Join-Path $CodeRoot 'scripts'
+$LauncherPath   = Join-Path $CodeRoot 'disabled.cjs'
+$NodeExe        = 'C:\Program Files\RBLVNT-Node24\node.exe'
+$StateDbPath    = 'C:\ProgramData\rblvnt-release-runner\state.sqlite'
 $AuditTokenPath = 'C:\ProgramData\rblvnt-release-runner\secrets\lab-audit-token.txt'
-$TaskName      = 'RBLVNT-Disabled-Runner'
-$ExpectedUser  = 'rblvnt-runner'
+$TaskName       = 'RBLVNT-Disabled-Runner'
+$ExpectedUser   = 'rblvnt-runner'
 
 $ExpectedCommit   = '1ef66ec64bf97523c0456a1264c0e51626180a46'
 $ExpectedManifest = '077530f7890f510210eddc5b4f3fc1ea5733c18b7366bc1459fe63d006b85bd1'
@@ -45,6 +56,21 @@ $ExpectedPins = [ordered]@{
     'release-runner-cli.mjs'      = 'a20a829a52eea9370678c6b495198724316819d24356880acd303523f7153f04'
 }
 
+function Assert-ValidSha256 {
+    param(
+        [string]$Value,
+        [string]$Name = 'ExpectedLauncherSha256'
+    )
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        throw "Mandatory $Name is missing or empty."
+    }
+    $trimmed = $Value.Trim()
+    if ($trimmed -notmatch '^[0-9a-fA-F]{64}$') {
+        throw "Invalid ${Name}: must be a 64-character hexadecimal SHA-256 digest."
+    }
+    return $trimmed.ToLowerInvariant()
+}
+
 function Assert-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($id)
@@ -53,8 +79,13 @@ function Assert-Admin {
     }
 }
 
-function Assert-AuditTokenAclReadOnlyForRunner {
-    param([string]$Path)
+function Assert-ProtectedAuditTokenAcl {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+        [string]$RunnerAccount = 'rblvnt-runner',
+        [string[]]$ExtraApprovedPrincipals = @()
+    )
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         throw "Protected audit token file missing: $Path"
     }
@@ -64,38 +95,110 @@ function Assert-AuditTokenAclReadOnlyForRunner {
     }
     $acl = Get-Acl -LiteralPath $Path
     if (-not $acl.AreAccessRulesProtected) {
-        throw "ACL inheritance is NOT disabled on $Path"
+        throw "ACL inheritance is NOT protected (disabled) on $Path"
     }
-    $runnerCanRead = $false
-    $allowedAccounts = @('BUILTIN\Administrators', 'NT AUTHORITY\SYSTEM', "$env:COMPUTERNAME\$ExpectedUser", $ExpectedUser)
+
+    $approvedLookup = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @(
+        'BUILTIN\Administrators',
+        'NT AUTHORITY\SYSTEM',
+        $RunnerAccount,
+        "$env:COMPUTERNAME\$RunnerAccount"
+    ) + $ExtraApprovedPrincipals) {
+        if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$approvedLookup.Add($p) }
+    }
+
+    $requiredReadBits = [int](
+        [Security.AccessControl.FileSystemRights]::ReadData -bor
+        [Security.AccessControl.FileSystemRights]::ReadAttributes -bor
+        [Security.AccessControl.FileSystemRights]::ReadExtendedAttributes -bor
+        [Security.AccessControl.FileSystemRights]::ReadPermissions
+    )
+    # Pure mutation/admin bits only (excludes composite Modify/FullControl which overlap Read bits)
+    $prohibitedMutationBits = [int](
+        [Security.AccessControl.FileSystemRights]::Write -bor
+        [Security.AccessControl.FileSystemRights]::Delete -bor
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership
+    )
+
+    $runnerAllowBits = 0
     foreach ($rule in $acl.Access) {
+        if ($rule.IsInherited) {
+            throw "Unexpected inherited ACE for '$($rule.IdentityReference.Value)' on $Path"
+        }
         $acct = $rule.IdentityReference.Value
-        if ($allowedAccounts -notcontains $acct) {
-            throw "Unexpected ACL principal '$acct' on $Path"
+        if (-not $approvedLookup.Contains($acct)) {
+            throw "Unapproved ACL principal '$acct' on $Path"
         }
-        if ($acct -eq $ExpectedUser -or $acct -eq "$env:COMPUTERNAME\$ExpectedUser") {
-            if ($rule.AccessControlType -ne 'Allow') { continue }
-            $rights = [int]$rule.FileSystemRights
-            # Pure mutation/admin bits only (excludes composite Modify/FullControl which include Read bits)
-            $writeMask = [int]([Security.AccessControl.FileSystemRights]::Write -bor
-                               [Security.AccessControl.FileSystemRights]::Delete -bor
-                               [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
-                               [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
-                               [Security.AccessControl.FileSystemRights]::TakeOwnership)
-            if (($rights -band $writeMask) -ne 0) {
-                throw "Security violation: $ExpectedUser has write/modify rights ($($rule.FileSystemRights)) on $Path"
+        if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Deny) {
+            throw "Conflicting Deny ACE present for '$acct' ($($rule.FileSystemRights)) on $Path"
+        }
+        if ($acct -ieq $RunnerAccount -or $acct -ieq "$env:COMPUTERNAME\$RunnerAccount") {
+            $bits = [int]$rule.FileSystemRights
+            if (($bits -band $prohibitedMutationBits) -ne 0) {
+                throw "Security violation: $RunnerAccount has prohibited mutation/admin rights ($($rule.FileSystemRights)) on $Path"
             }
-            if (($rights -band [int][Security.AccessControl.FileSystemRights]::Read) -ne 0) {
-                $runnerCanRead = $true
-            }
+            $runnerAllowBits = $runnerAllowBits -bor $bits
         }
     }
-    if (-not $runnerCanRead) {
-        throw "ACL violation: $ExpectedUser does not have Read permission on $Path"
+
+    if (($runnerAllowBits -band $requiredReadBits) -ne $requiredReadBits) {
+        throw "ACL violation: $RunnerAccount lacks complete Read permissions on $Path (haveBits=$runnerAllowBits, requiredBits=$requiredReadBits)"
     }
-    Write-Output "OK  Audit token ACL verified: $ExpectedUser has Read-only (zero write/modify); file size=$len bytes (contents never read)"
+    return [pscustomobject]@{
+        ok             = $true
+        path           = $Path
+        sizeBytes      = $len
+        protected      = $true
+        runnerAccount  = $RunnerAccount
+        runnerReadOnly = $true
+    }
 }
 
+function Restore-LauncherFromBackupState {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$LauncherPath,
+        [Parameter(Mandatory = $true)]
+        [bool]$ExistedBefore,
+        [string]$BackupLauncherPath = '',
+        [string]$ExpectedBackupSha256 = '',
+        [string]$RunnerAccount = 'rblvnt-runner',
+        [switch]$SkipAclLock
+    )
+    if ($ExistedBefore) {
+        if ([string]::IsNullOrWhiteSpace($BackupLauncherPath) -or -not (Test-Path -LiteralPath $BackupLauncherPath -PathType Leaf)) {
+            throw "Cannot restore prior launcher: backup file missing ($BackupLauncherPath)"
+        }
+        $bakHash = (Get-FileHash -LiteralPath $BackupLauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($ExpectedBackupSha256 -and ($bakHash -ne $ExpectedBackupSha256.ToLowerInvariant())) {
+            throw "Backup launcher SHA-256 mismatch (expected $ExpectedBackupSha256, got $bakHash)"
+        }
+        Copy-Item -LiteralPath $BackupLauncherPath -Destination $LauncherPath -Force
+        if (-not $SkipAclLock.IsPresent) {
+            & icacls $LauncherPath /inheritance:r /grant:r 'Administrators:(F)' 'SYSTEM:(F)' "${RunnerAccount}:(RX)" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "icacls failed restoring ACL on $LauncherPath" }
+        }
+        $restoredHash = (Get-FileHash -LiteralPath $LauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($restoredHash -ne $bakHash) {
+            throw "Restored launcher SHA-256 verification failed ($restoredHash != $bakHash)"
+        }
+        return [pscustomobject]@{ action = 'restored'; path = $LauncherPath; sha256 = $restoredHash }
+    } else {
+        if (Test-Path -LiteralPath $LauncherPath) {
+            Remove-Item -LiteralPath $LauncherPath -Force
+        }
+        if (Test-Path -LiteralPath $LauncherPath) {
+            throw "Failed to remove newly installed launcher during rollback: $LauncherPath"
+        }
+        return [pscustomobject]@{ action = 'removed_new'; path = $LauncherPath; sha256 = $null }
+    }
+}
+
+# Validate mandatory approved launcher hash immediately (before any host checks)
+$ApprovedLauncherSha256 = Assert-ValidSha256 -Value $ExpectedLauncherSha256 -Name 'ExpectedLauncherSha256'
 Assert-Admin
 
 Write-Output "=== Phase 1: Read-Only Pre-Flight Verification (PR #68 @ $ExpectedCommit) ==="
@@ -133,18 +236,19 @@ if ($manifestOut.manifestSha256 -ne $ExpectedManifest) {
 }
 Write-Output "OK  All 7 .mjs script SHA-256 pins + Manifest6 ($ExpectedManifest) verified"
 
-# 3. Verify staged source disabled.cjs exists (and optional expected SHA-256)
+# 3. Verify staged source disabled.cjs against MANDATORY approved SHA-256
 if (-not (Test-Path -LiteralPath $SourceLauncherPath -PathType Leaf)) {
     throw "Source launcher missing: $SourceLauncherPath"
 }
 $sourceLauncherHash = (Get-FileHash -LiteralPath $SourceLauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($ExpectedLauncherSha256 -and ($sourceLauncherHash -ne $ExpectedLauncherSha256.ToLowerInvariant())) {
-    throw "Source launcher SHA-256 mismatch (expected $ExpectedLauncherSha256, got $sourceLauncherHash)"
+if ($sourceLauncherHash -ne $ApprovedLauncherSha256) {
+    throw "Source launcher SHA-256 mismatch (expected $ApprovedLauncherSha256, got $sourceLauncherHash)"
 }
-Write-Output "OK  Source launcher verified: $SourceLauncherPath (SHA256=$sourceLauncherHash)"
+Write-Output "OK  Source launcher integrity verified: $SourceLauncherPath (SHA256=$sourceLauncherHash)"
 
-# 4. Verify protected audit token ACLs (read-only for rblvnt-runner, never reading token bytes)
-Assert-AuditTokenAclReadOnlyForRunner -Path $AuditTokenPath
+# 4. Verify protected audit token ACLs (protected inheritance, approved principals, no Deny, Read-only for rblvnt-runner)
+$aclResult = Assert-ProtectedAuditTokenAcl -Path $AuditTokenPath -RunnerAccount $ExpectedUser
+Write-Output "OK  Audit token ACL verified: protected=$($aclResult.protected), $ExpectedUser Read-only (zero Deny/Write/Modify); size=$($aclResult.sizeBytes) bytes (contents never read)"
 
 # 5. Verify existing scheduled task state & security properties
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
@@ -178,11 +282,11 @@ if ($origWorkDir -and (-not (Test-Path -LiteralPath $origWorkDir -PathType Conta
 }
 
 if ($DryRun.IsPresent) {
-    Write-Output "=== DRY RUN COMPLETE — Zero files or scheduled tasks were modified ==="
+    Write-Output "=== DRY RUN COMPLETE -- Zero files or scheduled tasks were modified ==="
     exit 0
 }
 
-Write-Output "=== Phase 2: Atomic Backup ==="
+Write-Output "=== Phase 2: Atomic Backup + Explicit Prior-State Manifest ==="
 $ts = (Get-Date).ToString('yyyyMMdd-HHmmss')
 $BackupDir = Join-Path $CodeRoot "backup-launcher-pr68-$ts"
 New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
@@ -191,24 +295,46 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $hadExistingLauncher = Test-Path -LiteralPath $LauncherPath -PathType Leaf
 $backupLauncherPath  = Join-Path $BackupDir 'disabled.cjs.bak'
 $backupTaskXmlPath   = Join-Path $BackupDir 'RBLVNT-Disabled-Runner.xml'
+$backupManifestPath  = Join-Path $BackupDir 'backup-manifest.json'
+$oldLauncherHash     = $null
 
 if ($hadExistingLauncher) {
     Copy-Item -LiteralPath $LauncherPath -Destination $backupLauncherPath -Force
-    $oldHash = (Get-FileHash -LiteralPath $backupLauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    Write-Output "OK  Backed up existing disabled.cjs -> $backupLauncherPath (SHA256=$oldHash)"
+    $oldLauncherHash = (Get-FileHash -LiteralPath $backupLauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Output "OK  Backed up existing disabled.cjs -> $backupLauncherPath (SHA256=$oldLauncherHash)"
+} else {
+    Write-Output "OK  Recorded prior state: disabled.cjs did NOT previously exist at $LauncherPath"
 }
+
 [System.IO.File]::WriteAllText($backupTaskXmlPath, $taskXmlBefore, $utf8NoBom)
-Write-Output "OK  Backed up task XML -> $backupTaskXmlPath"
+$taskXmlBackupSha256 = (Get-FileHash -LiteralPath $backupTaskXmlPath -Algorithm SHA256).Hash.ToLowerInvariant()
+
+$backupManifest = [ordered]@{
+    schemaVersion         = 1
+    createdAtUtc          = (Get-Date).ToUniversalTime().ToString('o')
+    taskName              = $TaskName
+    launcherPath          = $LauncherPath
+    launcherExistedBefore = [bool]$hadExistingLauncher
+    launcherBackupFile    = if ($hadExistingLauncher) { 'disabled.cjs.bak' } else { $null }
+    launcherBackupSha256  = $oldLauncherHash
+    taskXmlBackupFile     = 'RBLVNT-Disabled-Runner.xml'
+    taskXmlBackupSha256   = $taskXmlBackupSha256
+    approvedCommitSha     = $ExpectedCommit
+    approvedLauncherSha256 = $ApprovedLauncherSha256
+}
+[System.IO.File]::WriteAllText($backupManifestPath, ($backupManifest | ConvertTo-Json -Depth 4), $utf8NoBom)
+Write-Output "OK  Backed up task XML ($taskXmlBackupSha256) and wrote $backupManifestPath"
 
 Write-Output "=== Phase 3: Coordinated Update + Validation (Auto-Rollback on Error) ==="
+$stagedPath = "$LauncherPath.staging.$ts"
+$prevTmpPath = "$LauncherPath.prev.$ts"
 try {
     # 1. Stage & install new disabled.cjs atomically
-    $stagedPath = "$LauncherPath.staging.$ts"
     $launcherBytes = [System.IO.File]::ReadAllBytes($SourceLauncherPath)
     [System.IO.File]::WriteAllBytes($stagedPath, $launcherBytes)
     if ($hadExistingLauncher) {
-        [System.IO.File]::Replace($stagedPath, $LauncherPath, "$LauncherPath.prev.$ts")
-        Remove-Item -LiteralPath "$LauncherPath.prev.$ts" -Force -ErrorAction SilentlyContinue
+        [System.IO.File]::Replace($stagedPath, $LauncherPath, $prevTmpPath)
+        Remove-Item -LiteralPath $prevTmpPath -Force -ErrorAction SilentlyContinue
     } else {
         [System.IO.File]::Move($stagedPath, $LauncherPath)
     }
@@ -218,8 +344,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "icacls failed on $LauncherPath" }
 
     $installedHash = (Get-FileHash -LiteralPath $LauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($installedHash -ne $sourceLauncherHash) {
-        throw "Installed launcher SHA-256 mismatch ($installedHash != $sourceLauncherHash)"
+    if ($installedHash -ne $ApprovedLauncherSha256) {
+        throw "Installed launcher SHA-256 mismatch ($installedHash != $ApprovedLauncherSha256)"
     }
     Write-Output "OK  Installed $LauncherPath (SHA256=$installedHash)"
 
@@ -234,7 +360,6 @@ try {
     }
 
     $updatedXmlText = $updatedXml.OuterXml
-    # Safety check: never allow inline secret tokens in scheduled task XML
     if ($updatedXmlText -match 'RELEASE_LAB_AUDIT_TOKEN\s*=|RELEASE_CLOUDFLARE_|PRIVATE_KEY|Bearer\s') {
         throw 'Security guard triggered: secret-like string detected in scheduled task XML'
     }
@@ -266,23 +391,40 @@ try {
     Write-Output "    Task Args    : $($vDoc.Task.Actions.Exec.Arguments)"
     Write-Output "    Check-Config : $($checkJson.Trim())"
     Write-Output "    Backup Dir   : $BackupDir"
-    Write-Output "=== RECONCILIATION COMPLETE — Runner remains DISABLED (#420 HOLD intact) ==="
+    Write-Output "=== RECONCILIATION COMPLETE -- Runner remains DISABLED (#420 HOLD intact) ==="
 } catch {
-    Write-Warning "Update or validation FAILED: $($_.Exception.Message)"
-    Write-Warning "Executing AUTOMATIC ROLLBACK from $BackupDir ..."
+    $primaryErr = $_.Exception.Message
+    Write-Warning "Update or validation FAILED: $primaryErr"
+    Write-Warning "Executing COMPLETE AUTOMATIC ROLLBACK from $BackupDir (launcherExistedBefore=$hadExistingLauncher) ..."
+    $rollbackErrors = New-Object System.Collections.Generic.List[string]
     try {
-        if ($hadExistingLauncher -and (Test-Path -LiteralPath $backupLauncherPath)) {
-            Copy-Item -LiteralPath $backupLauncherPath -Destination $LauncherPath -Force
-            & icacls $LauncherPath /inheritance:r /grant:r 'Administrators:(F)' 'SYSTEM:(F)' "${ExpectedUser}:(RX)" | Out-Null
+        foreach ($tmp in @($stagedPath, $prevTmpPath)) {
+            if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
         }
-        if (Test-Path -LiteralPath $backupTaskXmlPath) {
-            $origXmlRestore = [System.IO.File]::ReadAllText($backupTaskXmlPath, $utf8NoBom)
-            Register-ScheduledTask -TaskName $TaskName -Xml $origXmlRestore -Force | Out-Null
-            Disable-ScheduledTask -TaskName $TaskName | Out-Null
-        }
-        Write-Warning 'AUTOMATIC ROLLBACK SUCCEEDED. Original disabled.cjs and task XML restored; task remains disabled.'
+        $rbLauncher = Restore-LauncherFromBackupState `
+            -LauncherPath $LauncherPath `
+            -ExistedBefore ([bool]$hadExistingLauncher) `
+            -BackupLauncherPath $backupLauncherPath `
+            -ExpectedBackupSha256 $oldLauncherHash `
+            -RunnerAccount $ExpectedUser
+        Write-Warning "Rollback launcher action: $($rbLauncher.action)"
     } catch {
-        Write-Error "AUTOMATIC ROLLBACK ENCOUNTERED AN ERROR: $($_.Exception.Message). Manual backup preserved at $BackupDir"
+        $rollbackErrors.Add("Launcher rollback failed: $($_.Exception.Message)")
     }
+    try {
+        $origXmlRestore = [System.IO.File]::ReadAllText($backupTaskXmlPath, $utf8NoBom)
+        Register-ScheduledTask -TaskName $TaskName -Xml $origXmlRestore -Force | Out-Null
+        Disable-ScheduledTask -TaskName $TaskName | Out-Null
+        $rbTaskState = (Get-ScheduledTask -TaskName $TaskName).State
+        if ($rbTaskState -ne 'Disabled') {
+            $rollbackErrors.Add("Task $TaskName state after rollback is '$rbTaskState' (expected Disabled)")
+        }
+    } catch {
+        $rollbackErrors.Add("Task XML rollback failed: $($_.Exception.Message)")
+    }
+    if ($rollbackErrors.Count -gt 0) {
+        throw "Update failed ($primaryErr) AND automatic rollback reported errors: $($rollbackErrors -join '; '). Backup preserved at $BackupDir"
+    }
+    Write-Warning 'COMPLETE AUTOMATIC ROLLBACK SUCCEEDED. Exact prior state restored; task remains disabled.'
     throw
 }
