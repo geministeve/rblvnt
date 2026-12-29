@@ -38,7 +38,12 @@ const PREV_WORKER_VERSION = 'abdf7df5-0000-4000-8000-000000000045'
 const NEW_WORKER_VERSION = 'bb22cc33-dd44-44ee-88ff-112233445566'
 const PINNED_CF_ACCOUNT_ID = 'acct-cli-test-001'
 const PINNED_CF_TOKEN_ID = 'cf-tok-cli-deploy-001'
-const TEST_GH_READ_TOKEN = 'gh-ro-cli-test-token-0123456789abcdef'
+const FIXTURE_CF_WORKER_EDITOR_GROUP_ID = '11223344556677889900aabbccddeeff'
+const FIXTURE_CF_WORKER_RESOURCE_KEY = 'com.cloudflare.edge.worker.script.rblvnt-agents'
+const PINNED_RUNNER_APP_ID = '6434820'
+const PINNED_RUNNER_INSTALLATION_ID = '198588985'
+const PINNED_READER_APP_ID = '6434857'
+const PINNED_READER_INSTALLATION_ID = '198590164'
 const TEST_CF_DEPLOY_TOKEN = 'cf-cli-deploy-token-0123456789abcdef'
 const TEST_CF_POLICY_VERIFIER_TOKEN = 'cf-cli-ro-policy-verifier-9876543210fedcba'
 const TEST_LAB_AUDIT_TOKEN = 'lab-cli-audit-token-0123456789abcdef'
@@ -70,8 +75,13 @@ const SAMPLE_ARTIFACT_DIGEST = computeWorkerBundleDigest({
   modules: SAMPLE_MODULES_SAFE,
 })
 
-// Ephemeral RSA keypair generated at test runtime — zero static key material in repo.
+// Ephemeral distinct RSA keypairs generated at test runtime — zero static key material in repo.
 const { privateKey: TEST_APP_PRIVATE_KEY_PEM } = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+})
+const { privateKey: TEST_READER_PRIVATE_KEY_PEM } = generateKeyPairSync('rsa', {
   modulusLength: 2048,
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' },
@@ -247,12 +257,20 @@ async function startLauncherMockProviders(overrides = {}) {
       base: { ref: 'main', sha: BASE_SHA },
     },
     ghInstallation: {
-      id: 12345678,
-      app_id: 987654,
+      id: Number(PINNED_RUNNER_INSTALLATION_ID),
+      app_id: Number(PINNED_RUNNER_APP_ID),
       account: { login: 'rebelventures' },
       suspended_at: null,
       repository_selection: 'selected',
       permissions: { contents: 'write', pull_requests: 'write', checks: 'read', metadata: 'read' },
+    },
+    ghReaderInstallation: {
+      id: Number(PINNED_READER_INSTALLATION_ID),
+      app_id: Number(PINNED_READER_APP_ID),
+      account: { login: 'rebelventures' },
+      suspended_at: null,
+      repository_selection: 'selected',
+      permissions: { actions: 'read', checks: 'read', contents: 'read', metadata: 'read', pull_requests: 'read' },
     },
     branchHeads: {
       main: BASE_SHA,
@@ -276,6 +294,8 @@ async function startLauncherMockProviders(overrides = {}) {
     cfProbeCalls: [],
     mintedTokens: [],
     revokedTokens: [],
+    mintedReaderTokens: [],
+    revokedReaderTokens: [],
     workerUploads: [],
     workerDeployments: [],
     mergeCalls: [],
@@ -318,22 +338,31 @@ async function startLauncherMockProviders(overrides = {}) {
 
     // --- GitHub Mock Routes ---
     if (m === 'GET' && p.match(/^\/gh\/app\/installations\/[^/]+$/)) {
+      const instId = p.split('/').pop()
       state.ghInstallationChecks += 1
+      if (instId === PINNED_READER_INSTALLATION_ID) return send(200, state.ghReaderInstallation)
       return send(200, state.ghInstallation)
     }
     if (m === 'POST' && p.startsWith('/gh/app/installations/') && p.endsWith('/access_tokens')) {
-      const tok = `inst_tok_${randomUUID().replace(/-/g, '')}`
-      state.mintedTokens.push(tok)
+      const instId = p.split('/')[4]
+      const isReader = instId === PINNED_READER_INSTALLATION_ID
+      const tok = `${isReader ? 'ghs_rdr_' : 'ghs_mrg_'}${randomUUID().replace(/-/g, '')}`
+      if (isReader) state.mintedReaderTokens.push(tok)
+      else state.mintedTokens.push(tok)
       return send(201, {
         token: tok,
         expires_at: ghTokenExpiryIso,
         repository_selection: 'selected',
         repositories: [{ full_name: 'rebelventures/rblvnt' }],
-        permissions: { contents: 'write', pull_requests: 'write', checks: 'read', metadata: 'read' },
+        permissions: isReader
+          ? { actions: 'read', checks: 'read', contents: 'read', metadata: 'read', pull_requests: 'read' }
+          : { contents: 'write', pull_requests: 'write', checks: 'read', metadata: 'read' },
       })
     }
     if (m === 'DELETE' && p === '/gh/installation/token') {
-      state.revokedTokens.push(req.headers.authorization)
+      const auth = String(req.headers.authorization || '')
+      if (auth.includes('ghs_rdr_')) state.revokedReaderTokens.push(auth)
+      else state.revokedTokens.push(auth)
       return send(204, '')
     }
     if (m === 'GET' && p === '/gh/repos/rebelventures/rblvnt/pulls/48') {
@@ -432,9 +461,26 @@ async function startLauncherMockProviders(overrides = {}) {
 
     // --- Cloudflare Mock Routes ---
     if (m === 'GET' && p === '/cf/user/tokens/verify') {
+      return send(401, { success: false, errors: [{ code: 1000, message: 'Account-owned tokens must use /accounts/{id}/tokens/verify' }] })
+    }
+    if (m === 'GET' && p === `/cf/accounts/${PINNED_CF_ACCOUNT_ID}/tokens/verify`) {
       return send(200, {
         success: true,
         result: { id: PINNED_CF_TOKEN_ID, status: 'active', expires_on: cfTokenExpiryIso },
+      })
+    }
+    if (m === 'GET' && p === `/cf/accounts/${PINNED_CF_ACCOUNT_ID}/tokens/permission_groups`) {
+      if (req.headers.authorization !== `Bearer ${TEST_CF_POLICY_VERIFIER_TOKEN}`) {
+        return send(403, { success: false, errors: [{ message: 'Separate verifier token required' }] })
+      }
+      return send(200, {
+        success: true,
+        result: [{
+          id: FIXTURE_CF_WORKER_EDITOR_GROUP_ID,
+          name: 'Individual Workers Editor',
+          scopes: ['com.cloudflare.edge.worker.script'],
+          is_selectable: true,
+        }],
       })
     }
     if (m === 'GET' && p === `/cf/accounts/${PINNED_CF_ACCOUNT_ID}/tokens/${PINNED_CF_TOKEN_ID}`) {
@@ -453,10 +499,10 @@ async function startLauncherMockProviders(overrides = {}) {
               effect: 'allow',
               resources: {
                 [`com.cloudflare.api.account.${PINNED_CF_ACCOUNT_ID}`]: {
-                  [`com.cloudflare.edge.account.${PINNED_CF_ACCOUNT_ID}.worker.rblvnt-agents`]: '*',
+                  [FIXTURE_CF_WORKER_RESOURCE_KEY]: '*',
                 },
               },
-              permission_groups: [{ id: 'perm-1', name: 'Workers Scripts Write' }],
+              permission_groups: [{ id: FIXTURE_CF_WORKER_EDITOR_GROUP_ID, name: 'Individual Workers Editor' }],
             },
           ],
         },
@@ -539,7 +585,17 @@ async function startLauncherMockProviders(overrides = {}) {
   return { baseUrl, state, close: () => closeServer(server) }
 }
 
+function writeKeyFiles(dir) {
+  fs.mkdirSync(dir, { recursive: true })
+  const runnerKeyFile = path.join(dir, 'runner-app.pem')
+  const readerKeyFile = path.join(dir, 'reader-app.pem')
+  if (!fs.existsSync(runnerKeyFile)) fs.writeFileSync(runnerKeyFile, TEST_APP_PRIVATE_KEY_PEM, { mode: 0o600 })
+  if (!fs.existsSync(readerKeyFile)) fs.writeFileSync(readerKeyFile, TEST_READER_PRIVATE_KEY_PEM, { mode: 0o600 })
+  return { runnerKeyFile, readerKeyFile }
+}
+
 function buildEnabledEnv({ dbPath, codeRoot, manifestSha256, mockBaseUrl, overrides = {} }) {
+  const { runnerKeyFile, readerKeyFile } = writeKeyFiles(path.dirname(dbPath))
   return {
     PATH: process.env.PATH || '',
     RELEASE_DISPATCHER_ENABLED: 'true',
@@ -550,13 +606,17 @@ function buildEnabledEnv({ dbPath, codeRoot, manifestSha256, mockBaseUrl, overri
     RELEASE_TRUSTED_COMMIT_SHA: PINNED_RUNNER_COMMIT,
     RELEASE_TRUSTED_MANIFEST_SHA256: manifestSha256,
     RELEASE_STATE_DB_PATH: dbPath,
-    RELEASE_GITHUB_APP_ID: '987654',
-    RELEASE_GITHUB_INSTALLATION_ID: '12345678',
-    RELEASE_GITHUB_PRIVATE_KEY_PEM: TEST_APP_PRIVATE_KEY_PEM,
-    RELEASE_GITHUB_READ_TOKEN: TEST_GH_READ_TOKEN,
+    RELEASE_GITHUB_APP_ID: PINNED_RUNNER_APP_ID,
+    RELEASE_GITHUB_INSTALLATION_ID: PINNED_RUNNER_INSTALLATION_ID,
+    RELEASE_GITHUB_PRIVATE_KEY_FILE: runnerKeyFile,
+    RELEASE_GITHUB_READER_APP_ID: PINNED_READER_APP_ID,
+    RELEASE_GITHUB_READER_INSTALLATION_ID: PINNED_READER_INSTALLATION_ID,
+    RELEASE_GITHUB_READER_PRIVATE_KEY_FILE: readerKeyFile,
     RELEASE_GITHUB_API_BASE: `${mockBaseUrl}/gh`,
     RELEASE_CLOUDFLARE_ACCOUNT_ID: PINNED_CF_ACCOUNT_ID,
     RELEASE_CLOUDFLARE_TOKEN_ID: PINNED_CF_TOKEN_ID,
+    RELEASE_CLOUDFLARE_WORKER_EDITOR_PERMISSION_GROUP_ID: FIXTURE_CF_WORKER_EDITOR_GROUP_ID,
+    RELEASE_CLOUDFLARE_WORKER_RESOURCE_KEY: FIXTURE_CF_WORKER_RESOURCE_KEY,
     RELEASE_CLOUDFLARE_API_TOKEN: TEST_CF_DEPLOY_TOKEN,
     RELEASE_CLOUDFLARE_POLICY_VERIFIER_TOKEN: TEST_CF_POLICY_VERIFIER_TOKEN,
     RELEASE_CLOUDFLARE_API_BASE: `${mockBaseUrl}/cf`,
@@ -806,13 +866,15 @@ test('#311/#490 enabled CLI fails closed BEFORE binding on missing, shared, inva
       err => err.code === 'SHARED_CREDENTIAL' && !err.message.includes(TEST_CF_DEPLOY_TOKEN)
     )
 
-    // 4. Malformed RSA private key rejected fail-closed
+    // 4. Malformed RSA private key file rejected fail-closed
+    const badKeyPath = path.join(dir, 'bad-key.pem')
+    fs.writeFileSync(badKeyPath, 'not-a-valid-key', { mode: 0o600 })
     const badKeyEnv = buildEnabledEnv({
       dbPath,
       codeRoot: CODE_ROOT,
       manifestSha256: manifest.manifestSha256,
       mockBaseUrl: 'http://127.0.0.1:18788',
-      overrides: { RELEASE_GITHUB_PRIVATE_KEY_PEM: 'not-a-valid-key' },
+      overrides: { RELEASE_GITHUB_PRIVATE_KEY_FILE: badKeyPath },
     })
     await assert.rejects(
       () => startReleaseRunnerCli({ env: badKeyEnv, argv: [], stdout: sink }),
@@ -1063,6 +1125,8 @@ test('#311/#490/#518 isolated OS child process from staged 7-file pinned root ac
       const manifest = computeTrustedCodeManifest(stagedScripts, stagedRoot)
       const pemPath = path.join(dir, 'gh-app.pem')
       fs.writeFileSync(pemPath, TEST_APP_PRIVATE_KEY_PEM, { mode: 0o600 })
+      const readerPemPath = path.join(dir, 'gh-reader.pem')
+      fs.writeFileSync(readerPemPath, TEST_READER_PRIVATE_KEY_PEM, { mode: 0o600 })
 
       const dbPath = path.join(dir, 'child-enabled.sqlite')
       const idStore = new ReleaseIdentityStore(dbPath)
@@ -1075,8 +1139,8 @@ test('#311/#490/#518 isolated OS child process from staged 7-file pinned root ac
         manifestSha256: manifest.manifestSha256,
         mockBaseUrl: mock.baseUrl,
         overrides: {
-          RELEASE_GITHUB_PRIVATE_KEY_PEM: '',
           RELEASE_GITHUB_PRIVATE_KEY_FILE: pemPath,
+          RELEASE_GITHUB_READER_PRIVATE_KEY_FILE: readerPemPath,
         },
       })
 
