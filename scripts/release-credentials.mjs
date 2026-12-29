@@ -1132,6 +1132,8 @@ export class GitHubReaderTokenProvider {
     this._activeSecrets = new Set([this.privateKeyPem])
     this._current = null
     this._unrevokedLeases = new Set()
+    this._pendingCleanupLeases = new Set()
+    this._cleanupFailed = false
     this._refreshPromise = null
     this._closed = false
     this._stats = { mints: 0, revocations: 0, revocationFailures: 0, coalescedWaits: 0 }
@@ -1175,10 +1177,24 @@ export class GitHubReaderTokenProvider {
     const sanitized = new Error(safeMsg)
     sanitized.code = err?.code || fallbackCode
     if (typeof err?.failedRevocations === 'number') sanitized.failedRevocations = err.failedRevocations
+    if (typeof err?.unrevokedCount === 'number') sanitized.unrevokedCount = err.unrevokedCount
     if (typeof err?.supersededRevoked === 'boolean') sanitized.supersededRevoked = err.supersededRevoked
     if (typeof err?.replacementRevoked === 'boolean') sanitized.replacementRevoked = err.replacementRevoked
     if (typeof err?.cleanupError === 'string') sanitized.cleanupError = this.redact(err.cleanupError)
     return sanitized
+  }
+
+  _assertCleanupNotBlocked() {
+    if (this._cleanupFailed || this._pendingCleanupLeases.size > 0) {
+      const err = new Error(
+        this.redact(
+          `GitHub Reader token provider is latched failed with ${this._unrevokedLeases.size} unrevoked token(s); confirm cleanup via close() and create a fresh provider instance`
+        )
+      )
+      err.code = 'CREDENTIAL_REVOKE_FAILED'
+      err.unrevokedCount = this._unrevokedLeases.size
+      throw err
+    }
   }
 
   async _tryRevokeLease(lease) {
@@ -1204,15 +1220,20 @@ export class GitHubReaderTokenProvider {
       if (ok) {
         lease.revoked = true
         this._unrevokedLeases.delete(lease)
+        this._pendingCleanupLeases.delete(lease)
         this._stats.revocations += 1
         return { ok: true, status: revRes.status }
       }
+      this._cleanupFailed = true
+      this._pendingCleanupLeases.add(lease)
       this._stats.revocationFailures += 1
       const err = new Error(`GitHub Reader token revocation failed with HTTP ${revRes.status}`)
       err.code = 'CREDENTIAL_REVOKE_FAILED'
       err.httpStatus = revRes.status
       return { ok: false, status: revRes.status, error: this._sanitizeError(err, 'CREDENTIAL_REVOKE_FAILED') }
     } catch (err) {
+      this._cleanupFailed = true
+      this._pendingCleanupLeases.add(lease)
       this._stats.revocationFailures += 1
       const wrapped = new Error(`GitHub Reader token revocation failed: ${this.redact(err?.message || String(err))}`)
       wrapped.code = 'CREDENTIAL_REVOKE_FAILED'
@@ -1228,6 +1249,7 @@ export class GitHubReaderTokenProvider {
 
   async _mintAndVerifyLease(repo) {
     check(!this._closed, 'GitHub Reader token provider is closed', 'CREDENTIAL_PROVIDER_CLOSED')
+    this._assertCleanupNotBlocked()
     const repoName = repo.split('/')[1]
     const nowMs = Date.parse(this.now())
     check(Number.isFinite(nowMs), 'Invalid clock timestamp in Reader token provider', 'INVALID_TIME')
@@ -1406,6 +1428,8 @@ export class GitHubReaderTokenProvider {
     const nowMs = Date.parse(this.now())
     check(Number.isFinite(nowMs), 'Invalid clock timestamp in Reader token provider', 'INVALID_TIME')
 
+    this._assertCleanupNotBlocked()
+
     if (this._current && !this._current.revoked && (this._current.expiresAtMs - nowMs) > this.refreshLeadMs) {
       return this._current.token
     }
@@ -1474,6 +1498,7 @@ export class GitHubReaderTokenProvider {
     return {
       ...this._stats,
       closed: this._closed,
+      cleanupBlocked: this._cleanupFailed || this._pendingCleanupLeases.size > 0,
       hasActiveToken: Boolean(this._current && !this._current.revoked),
       unrevokedCount: this._unrevokedLeases.size,
       activeExpiresAt: this._current?.expiresAt || null,
