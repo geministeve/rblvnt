@@ -304,11 +304,13 @@ export function validateVerifiedCloudflarePermissionGroup({
     `Independent Cloudflare permission_groups entry name must be "${REQUIRED_CF_INDIVIDUAL_WORKER_EDITOR_NAME}" (got ${name || '<empty>'})`,
     'EXCESSIVE_PRIVILEGE'
   )
-  check(
-    verifiedPermissionGroup.is_selectable !== false,
-    'Independent Cloudflare permission_groups entry is not selectable',
-    'UNVERIFIED_CREDENTIAL_POLICY'
-  )
+  // Note (#582): Cloudflare defines is_selectable as whether the CALLER can select
+  // this permission group when creating a token. A read-only policy verifier should
+  // not hold token-creation authority, so is_selectable is treated as informational
+  // while exact ID/name/sole-scope and independent deploy policy checks remain mandatory.
+  const isSelectable = typeof verifiedPermissionGroup.is_selectable === 'boolean'
+    ? verifiedPermissionGroup.is_selectable
+    : null
   const scopes = verifiedPermissionGroup.scopes
   check(
     Array.isArray(scopes) && scopes.length === 1 && typeof scopes[0] === 'string',
@@ -331,7 +333,49 @@ export function validateVerifiedCloudflarePermissionGroup({
     `Independent Cloudflare permission_groups scope "${liveScope}" does not match pinned Worker resource scope "${expectedScopePrefix}"`,
     'CREDENTIAL_POLICY_MISMATCH'
   )
-  return { id, name, scope: liveScope }
+  return { id, name, scope: liveScope, isSelectable }
+}
+
+/**
+ * Validates canonical Worker metadata returned by
+ * GET /accounts/{accountId}/workers/workers/{workerName}
+ * (https://developers.cloudflare.com/api/workers/methods/get/).
+ * Enforces exact target Worker name AND canonical opaque Worker ID without
+ * relying on /workers/scripts/{workerName}/settings returning tag or id.
+ */
+export function validateCanonicalCloudflareWorkerMetadata({
+  metadataResult,
+  expectedWorkerName,
+  contextLabel = 'Cloudflare Worker metadata',
+}) {
+  check(
+    metadataResult && typeof metadataResult === 'object' && !Array.isArray(metadataResult),
+    `${contextLabel} payload missing`,
+    'UNVERIFIED_CREDENTIAL_POLICY'
+  )
+  const liveName = typeof metadataResult.name === 'string' ? metadataResult.name.trim() : ''
+  check(
+    liveName.length > 0,
+    `${contextLabel} for ${expectedWorkerName} missing canonical name`,
+    'UNVERIFIED_CREDENTIAL_POLICY'
+  )
+  check(
+    liveName === expectedWorkerName,
+    `${contextLabel} target name mismatch: expected "${expectedWorkerName}", got "${liveName}"`,
+    'EXCESSIVE_PRIVILEGE'
+  )
+  const liveId = typeof metadataResult.id === 'string' ? metadataResult.id.trim() : ''
+  check(
+    liveId.length > 0,
+    `${contextLabel} for ${expectedWorkerName} missing canonical id`,
+    'UNVERIFIED_CREDENTIAL_POLICY'
+  )
+  check(
+    OPAQUE_CF_WORKER_ID_RE.test(liveId),
+    `${contextLabel} for ${expectedWorkerName} returned malformed canonical id: ${liveId}`,
+    'UNVERIFIED_CREDENTIAL_POLICY'
+  )
+  return { id: liveId, name: liveName }
 }
 
 /**
@@ -827,10 +871,12 @@ export class ScopedCredentialBroker {
    * 3. Independent permission_groups catalog lookup via separate read-only
    *    cloudflarePolicyVerifierToken:
    *    GET /accounts/{accountId}/tokens/permission_groups -> proves pinned
-   *    permissionGroupId is selectable "Individual Workers Editor" with strictly
-   *    the verified individual-Worker scope.
+   *    permissionGroupId is "Individual Workers Editor" with strictly the
+   *    verified individual-Worker scope (is_selectable is informational for a
+   *    read-only verifier).
    * 4. Independent token policy inspection via separate cloudflarePolicyVerifierToken:
-   *    GET /accounts/{accountId}/tokens/{tokenId} (plus live Worker tag/ID
+   *    GET /accounts/{accountId}/tokens/{tokenId} (plus canonical
+   *    GET /accounts/{accountId}/workers/workers/{workerName} name + id
    *    verification when an opaque Worker ID is configured) -> verifies strictly
    *    1 allow policy nested under the pinned account, bound solely to existing
    *    rblvnt-agents and exact pinned Individual Workers Editor permission group.
@@ -959,12 +1005,13 @@ export class ScopedCredentialBroker {
     const policyJson = parseJsonSafe(policyText)
     check(policyJson?.success === true && policyJson?.result, 'Independent Cloudflare token policy response invalid', 'UNVERIFIED_CREDENTIAL_POLICY')
 
-    // 4. If an opaque 32-hex/UUID Worker ID is pinned, independently verify live Worker tag/ID
-    //    for rblvnt-agents using the separate read-only verifier token BEFORE policy acceptance.
+    // 4. If an opaque 32-hex/UUID Worker ID is pinned, independently verify canonical
+    //    live Worker metadata (name + id) via GET /accounts/{accountId}/workers/workers/{workerName}
+    //    using the separate read-only verifier token BEFORE policy acceptance.
     let verifiedTargetWorkerId = null
     if (pinned.targetKind === 'pending_live_worker_id') {
       const targetMetaUrl = this._assertAllowedUrl(
-        `${this.cloudflareApiBase}/accounts/${encodeURIComponent(this.cloudflareAccountId)}/workers/scripts/${encodeURIComponent(workerName)}/settings`
+        `${this.cloudflareApiBase}/accounts/${encodeURIComponent(this.cloudflareAccountId)}/workers/workers/${encodeURIComponent(workerName)}`
       )
       const metaRes = await this.fetchImpl(targetMetaUrl, {
         method: 'GET',
@@ -973,15 +1020,19 @@ export class ScopedCredentialBroker {
         headers: verifierHeaders,
       })
       const metaText = await readResponseText(metaRes)
-      check(metaRes.ok, `Independent live Worker metadata lookup failed for ${workerName} (HTTP ${metaRes.status})`, 'UNVERIFIED_CREDENTIAL_POLICY')
+      check(metaRes.ok, `Independent canonical Worker metadata lookup failed for ${workerName} (HTTP ${metaRes.status})`, 'UNVERIFIED_CREDENTIAL_POLICY')
       const metaJson = parseJsonSafe(metaText)
-      const liveWorkerId = String(metaJson?.result?.tag || metaJson?.result?.id || '').trim()
       check(
-        metaJson?.success === true && liveWorkerId.length > 0,
-        `Independent live Worker metadata for ${workerName} missing canonical tag/id required to verify opaque resource key`,
+        metaJson?.success === true && metaJson?.result,
+        `Independent canonical Worker metadata response invalid for ${workerName}`,
         'UNVERIFIED_CREDENTIAL_POLICY'
       )
-      verifiedTargetWorkerId = liveWorkerId
+      const canonicalWorker = validateCanonicalCloudflareWorkerMetadata({
+        metadataResult: metaJson.result,
+        expectedWorkerName: workerName,
+        contextLabel: 'Independent canonical Worker metadata',
+      })
+      verifiedTargetWorkerId = canonicalWorker.id
     }
 
     assertCloudflarePolicyBinding({
@@ -1017,7 +1068,8 @@ export class ScopedCredentialBroker {
       deniedCapabilities.push(probe.name)
     }
 
-    // 6. Positive target-script settings probe confirming least-privilege Worker reachability & $0 settings
+    // 6. Positive target-script settings probe confirming least-privilege Worker reachability & $0 settings,
+    //    plus canonical Worker metadata identity cross-check when an opaque Worker ID is pinned.
     const settingsUrl = this._assertAllowedUrl(
       `${this.cloudflareApiBase}/accounts/${encodeURIComponent(this.cloudflareAccountId)}/workers/scripts/${encodeURIComponent(workerName)}/settings`
     )
@@ -1032,12 +1084,48 @@ export class ScopedCredentialBroker {
     const settingsJson = parseJsonSafe(settingsText)
     check(settingsJson?.success === true && settingsJson?.result, 'Cloudflare target Worker settings payload invalid', 'CREDENTIAL_SCOPE_MISMATCH')
     if (verifiedTargetWorkerId) {
-      const deploySeenWorkerId = String(settingsJson.result.tag || settingsJson.result.id || '').trim()
+      // Live /workers/scripts/{name}/settings may omit both tag and id (#582); verify
+      // canonical identity via GET /accounts/{accountId}/workers/workers/{workerName}
+      // with the deploy token, and reject any conflicting optional tag/id on settings.
+      const deployMetaUrl = this._assertAllowedUrl(
+        `${this.cloudflareApiBase}/accounts/${encodeURIComponent(this.cloudflareAccountId)}/workers/workers/${encodeURIComponent(workerName)}`
+      )
+      const deployMetaRes = await this.fetchImpl(deployMetaUrl, {
+        method: 'GET',
+        redirect: 'error',
+        signal: AbortSignal.timeout(this.timeoutMs),
+        headers: authHeaders,
+      })
+      const deployMetaText = await readResponseText(deployMetaRes)
       check(
-        deploySeenWorkerId.toLowerCase() === verifiedTargetWorkerId.toLowerCase(),
-        `Deploy-token target Worker tag/id mismatch for ${workerName}`,
+        deployMetaRes.ok,
+        `Deploy-token canonical Worker metadata lookup failed for ${workerName} (HTTP ${deployMetaRes.status})`,
+        'CREDENTIAL_SCOPE_MISMATCH'
+      )
+      const deployMetaJson = parseJsonSafe(deployMetaText)
+      check(
+        deployMetaJson?.success === true && deployMetaJson?.result,
+        `Deploy-token canonical Worker metadata response invalid for ${workerName}`,
+        'UNVERIFIED_CREDENTIAL_POLICY'
+      )
+      const deployCanonical = validateCanonicalCloudflareWorkerMetadata({
+        metadataResult: deployMetaJson.result,
+        expectedWorkerName: workerName,
+        contextLabel: 'Deploy-token canonical Worker metadata',
+      })
+      check(
+        deployCanonical.id.toLowerCase() === verifiedTargetWorkerId.toLowerCase(),
+        `Deploy-token canonical Worker id mismatch for ${workerName}`,
         'CREDENTIAL_POLICY_MISMATCH'
       )
+      const settingsOptionalId = String(settingsJson.result.tag || settingsJson.result.id || '').trim()
+      if (settingsOptionalId.length > 0) {
+        check(
+          settingsOptionalId.toLowerCase() === verifiedTargetWorkerId.toLowerCase(),
+          `Deploy-token target Worker settings tag/id conflicts with canonical Worker id for ${workerName}`,
+          'CREDENTIAL_POLICY_MISMATCH'
+        )
+      }
     }
     check(settingsJson.result.logpush !== true, 'Target Worker has logpush enabled (billing guard violation)', 'BILLING_GUARD_FAILED')
     for (const b of settingsJson.result.bindings || []) {
