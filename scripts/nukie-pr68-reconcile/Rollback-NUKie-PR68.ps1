@@ -229,8 +229,10 @@ $res = Invoke-ManualBackupRestore `
         Disable-ScheduledTask -TaskName $TaskName -ErrorAction Stop | Out-Null
         $after = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
         $afterXml = [xml](Export-ScheduledTask -TaskName $TaskName)
-        if ($after.State -ne 'Disabled' -or $afterXml.Task.Settings.Enabled -ne 'false') {
-            throw "Post-rollback task verification failed: State=$($after.State) Enabled=$($afterXml.Task.Settings.Enabled)"
+        $afterEnabledNode = $afterXml.Task.SelectSingleNode("*[local-name()='Settings']/*[local-name()='Enabled']")
+        $afterEnabled = if ($null -ne $afterEnabledNode) { [string]$afterEnabledNode.InnerText } else { '' }
+        if ($after.State.ToString() -cne 'Disabled' -or $afterEnabled -cne 'false') {
+            throw "Post-rollback task verification failed: State=$($after.State) Enabled='$afterEnabled'"
         }
     }
 

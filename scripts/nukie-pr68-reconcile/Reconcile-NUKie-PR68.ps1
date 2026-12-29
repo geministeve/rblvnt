@@ -157,6 +157,53 @@ function Assert-ProtectedAuditTokenAcl {
     }
 }
 
+function Resolve-IdentityToSid {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$Identity,
+        [scriptblock]$ResolveSid = $null
+    )
+    $trimmed = if ($null -ne $Identity) { $Identity.Trim() } else { '' }
+    if ([string]::IsNullOrWhiteSpace($trimmed)) {
+        throw 'Task principal validation failed: principal identity is empty or missing.'
+    }
+    if ($null -ne $ResolveSid) {
+        $resolved = & $ResolveSid $trimmed
+        if ($null -eq $resolved -or -not ($resolved -is [string]) -or ($resolved.Trim() -notmatch '^S-1-[0-9-]+$')) {
+            throw "Task principal validation failed: identity '$trimmed' could not be resolved to a valid SID."
+        }
+        return $resolved.Trim().ToUpperInvariant()
+    }
+    if ($trimmed -match '^S-1-[0-9-]+$') {
+        try {
+            $sidObj = New-Object System.Security.Principal.SecurityIdentifier($trimmed)
+            $ntAcct = $sidObj.Translate([System.Security.Principal.NTAccount])
+            if ($null -eq $ntAcct -or [string]::IsNullOrWhiteSpace($ntAcct.Value)) {
+                throw "SID '$trimmed' did not translate to a Windows account."
+            }
+            $roundTrip = $ntAcct.Translate([System.Security.Principal.SecurityIdentifier])
+            if ($null -eq $roundTrip -or ($roundTrip.Value -cne $sidObj.Value)) {
+                throw "SID '$trimmed' failed reverse-to-forward identity round-trip verification."
+            }
+            return $sidObj.Value.ToUpperInvariant()
+        } catch {
+            throw "Task principal validation failed: unknown or unresolvable SID '$trimmed' ($($_.Exception.Message))."
+        }
+    }
+    try {
+        $candidate = if ($trimmed -match '\\') { $trimmed } else { "$env:COMPUTERNAME\$trimmed" }
+        $ntObj = New-Object System.Security.Principal.NTAccount($candidate)
+        $sidObj = $ntObj.Translate([System.Security.Principal.SecurityIdentifier])
+        if ($null -eq $sidObj -or [string]::IsNullOrWhiteSpace($sidObj.Value)) {
+            throw "Account '$candidate' did not translate to a SID."
+        }
+        return $sidObj.Value.ToUpperInvariant()
+    } catch {
+        throw "Task principal validation failed: unknown or unresolvable Windows account '$trimmed' ($($_.Exception.Message))."
+    }
+}
+
 function Assert-LeastPrivilegeRunLevel {
     param(
         [Parameter(Mandatory = $true)]
@@ -198,16 +245,78 @@ function Assert-LeastPrivilegeRunLevel {
     }
 }
 
+function Assert-ExpectedTaskPrincipal {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Xml.XmlElement]$PrincipalNode,
+        [AllowEmptyString()]
+        [string]$LiveUserId = '',
+        [AllowEmptyString()]
+        [string]$LiveLogonType = '',
+        [AllowEmptyString()]
+        [string]$LiveRunLevel = '',
+        [string]$ExpectedUser = 'rblvnt-runner',
+        [scriptblock]$ResolveSid = $null
+    )
+    $userNodes  = @($PrincipalNode.SelectNodes("*[local-name()='UserId']"))
+    $logonNodes = @($PrincipalNode.SelectNodes("*[local-name()='LogonType']"))
+    if ($userNodes.Count -ne 1) {
+        throw "Task principal validation failed: expected exactly 1 <UserId> element, found $($userNodes.Count)."
+    }
+    if ($logonNodes.Count -ne 1) {
+        throw "Task principal validation failed: expected exactly 1 <LogonType> element, found $($logonNodes.Count)."
+    }
+    $xmlUserId    = [string]$userNodes[0].InnerText
+    $xmlLogonType = [string]$logonNodes[0].InnerText
+
+    $expectedSid = Resolve-IdentityToSid -Identity $ExpectedUser -ResolveSid $ResolveSid
+    $xmlSid      = Resolve-IdentityToSid -Identity $xmlUserId -ResolveSid $ResolveSid
+    if ($xmlSid -cne $expectedSid) {
+        throw "Task principal validation failed: XML UserId '$xmlUserId' (SID $xmlSid) does not match expected runner '$ExpectedUser' (SID $expectedSid)."
+    }
+    $liveSid = Resolve-IdentityToSid -Identity $LiveUserId -ResolveSid $ResolveSid
+    if ($liveSid -cne $expectedSid) {
+        throw "Task principal validation failed: live Principal.UserId '$LiveUserId' (SID $liveSid) does not match expected runner '$ExpectedUser' (SID $expectedSid)."
+    }
+
+    if ($xmlLogonType -cne 'S4U') {
+        throw "Task principal validation failed: XML LogonType='$xmlLogonType' (expected 'S4U')."
+    }
+    $liveLogonTrimmed = if ($null -ne $LiveLogonType) { $LiveLogonType.Trim() } else { '' }
+    if ($liveLogonTrimmed -cne 'S4U') {
+        throw "Task principal validation failed: live Principal.LogonType='$liveLogonTrimmed' (expected 'S4U')."
+    }
+
+    $runLevelCheck = Assert-LeastPrivilegeRunLevel -PrincipalNode $PrincipalNode -LiveRunLevel $LiveRunLevel
+
+    return [pscustomobject]@{
+        ok           = $true
+        expectedSid  = $expectedSid
+        xmlUserId    = $xmlUserId
+        liveUserId   = $LiveUserId.Trim()
+        logonType    = 'S4U'
+        runLevel     = $runLevelCheck.effective
+        xmlRunLevel  = $runLevelCheck.xmlRunLevel
+        liveRunLevel = $runLevelCheck.liveRunLevel
+    }
+}
+
 function Assert-ExactDisabledRunnerTaskXml {
     param(
         [Parameter(Mandatory = $true)]
         [string]$TaskXml,
         [string]$TaskState = '',
+        [AllowEmptyString()]
+        [string]$TaskUserId = '',
+        [AllowEmptyString()]
+        [string]$TaskLogonType = '',
+        [AllowEmptyString()]
         [string]$TaskRunLevel = '',
         [string]$ExpectedNodeExe = 'C:\Program Files\RBLVNT-Node24\node.exe',
         [string]$ExpectedLauncherPath = 'C:\opt\rblvnt-release-runner\disabled.cjs',
         [string]$ExpectedStateDbPath = 'C:\ProgramData\rblvnt-release-runner\state.sqlite',
-        [string]$ExpectedUser = 'rblvnt-runner'
+        [string]$ExpectedUser = 'rblvnt-runner',
+        [scriptblock]$ResolveSid = $null
     )
     if ([string]::IsNullOrWhiteSpace($TaskXml)) {
         throw 'Task XML validation failed: XML is empty.'
@@ -239,18 +348,13 @@ function Assert-ExactDisabledRunnerTaskXml {
     if ($principalNodes.Count -ne 1 -or $principalNodes[0].LocalName -cne 'Principal') {
         throw "Task principal validation failed: expected exactly 1 <Principal> element, found $($principalNodes.Count)."
     }
-    $pNode         = $principalNodes[0]
-    $userNode      = $pNode.SelectSingleNode("*[local-name()='UserId']")
-    $logonTypeNode = $pNode.SelectSingleNode("*[local-name()='LogonType']")
-    $userId        = if ($null -ne $userNode) { [string]$userNode.InnerText } else { '' }
-    $logonType     = if ($null -ne $logonTypeNode) { [string]$logonTypeNode.InnerText } else { '' }
-    if ($userId -notmatch "(^|\\)$([regex]::Escape($ExpectedUser))$") {
-        throw "Task principal validation failed: UserId='$userId' (expected '$ExpectedUser')."
-    }
-    if ($logonType -cne 'S4U') {
-        throw "Task principal validation failed: LogonType='$logonType' (expected 'S4U')."
-    }
-    $runLevelCheck = Assert-LeastPrivilegeRunLevel -PrincipalNode $pNode -LiveRunLevel $TaskRunLevel
+    $principalCheck = Assert-ExpectedTaskPrincipal `
+        -PrincipalNode $principalNodes[0] `
+        -LiveUserId $TaskUserId `
+        -LiveLogonType $TaskLogonType `
+        -LiveRunLevel $TaskRunLevel `
+        -ExpectedUser $ExpectedUser `
+        -ResolveSid $ResolveSid
 
     $actionsNode = $doc.Task.SelectSingleNode("*[local-name()='Actions']")
     if ($null -eq $actionsNode) {
@@ -290,11 +394,12 @@ function Assert-ExactDisabledRunnerTaskXml {
     return [pscustomobject]@{
         ok           = $true
         enabled      = $false
-        userId       = $userId
-        logonType    = $logonType
-        runLevel     = $runLevelCheck.effective
-        xmlRunLevel  = $runLevelCheck.xmlRunLevel
-        liveRunLevel = $runLevelCheck.liveRunLevel
+        userId       = $principalCheck.liveUserId
+        principalSid = $principalCheck.expectedSid
+        logonType    = $principalCheck.logonType
+        runLevel     = $principalCheck.runLevel
+        xmlRunLevel  = $principalCheck.xmlRunLevel
+        liveRunLevel = $principalCheck.liveRunLevel
         actionCount  = 1
         command      = $cmd
         arguments    = $args
@@ -418,20 +523,21 @@ if ($prePrincipalNodes.Count -ne 1 -or $prePrincipalNodes[0].LocalName -cne 'Pri
     throw "Refusing update: $TaskName must have exactly 1 <Principal> element (found $($prePrincipalNodes.Count))."
 }
 $prePrincipalNode = $prePrincipalNodes[0]
-$preUserNode      = $prePrincipalNode.SelectSingleNode("*[local-name()='UserId']")
-$preLogonNode     = $prePrincipalNode.SelectSingleNode("*[local-name()='LogonType']")
-$principalUser    = if ($null -ne $preUserNode) { [string]$preUserNode.InnerText } else { '' }
-$logonType        = if ($null -ne $preLogonNode) { [string]$preLogonNode.InnerText } else { '' }
+$liveUserId       = if ($null -ne $task.Principal -and $null -ne $task.Principal.PSObject.Properties['UserId'] -and $null -ne $task.Principal.UserId) {
+    [string]$task.Principal.UserId
+} else { '' }
+$liveLogonType    = if ($null -ne $task.Principal -and $null -ne $task.Principal.PSObject.Properties['LogonType'] -and $null -ne $task.Principal.LogonType) {
+    [string]$task.Principal.LogonType
+} else { '' }
 $liveRunLevel     = if ($null -ne $task.Principal -and $null -ne $task.Principal.PSObject.Properties['RunLevel'] -and $null -ne $task.Principal.RunLevel) {
     [string]$task.Principal.RunLevel
 } else { '' }
-if ($principalUser -notmatch "(^|\\)$([regex]::Escape($ExpectedUser))$") {
-    throw "Unexpected task principal UserId: $principalUser"
-}
-if ($logonType -cne 'S4U') {
-    throw "Unexpected task security posture: LogonType='$logonType' (expected S4U)"
-}
-$preRunLevelCheck = Assert-LeastPrivilegeRunLevel -PrincipalNode $prePrincipalNode -LiveRunLevel $liveRunLevel
+$prePrincipalCheck = Assert-ExpectedTaskPrincipal `
+    -PrincipalNode $prePrincipalNode `
+    -LiveUserId $liveUserId `
+    -LiveLogonType $liveLogonType `
+    -LiveRunLevel $liveRunLevel `
+    -ExpectedUser $ExpectedUser
 $preActionsNode = $xmlDoc.Task.SelectSingleNode("*[local-name()='Actions']")
 $preActionNodes = @(if ($null -ne $preActionsNode) {
     $preActionsNode.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element }
@@ -446,7 +552,7 @@ $preWorkDirNode = $preExecNode.SelectSingleNode("*[local-name()='WorkingDirector
 $origCommand    = if ($null -ne $preCmdNode) { [string]$preCmdNode.InnerText } else { '' }
 $origArgs       = if ($null -ne $preArgsNode) { [string]$preArgsNode.InnerText } else { '' }
 $origWorkDir    = if ($null -ne $preWorkDirNode) { [string]$preWorkDirNode.InnerText } else { '' }
-Write-Output "OK  Task $TaskName pre-flight: State=Disabled Enabled=false User=$principalUser LogonType=$logonType RunLevel=$($preRunLevelCheck.effective)"
+Write-Output "OK  Task $TaskName pre-flight: State=Disabled Enabled=false User=$($prePrincipalCheck.liveUserId) (SID=$($prePrincipalCheck.expectedSid)) LogonType=$($prePrincipalCheck.logonType) RunLevel=$($prePrincipalCheck.runLevel)"
 Write-Output "    Current Command : $origCommand"
 Write-Output "    Current Args    : $origArgs"
 Write-Output "    Current WorkDir : $origWorkDir"
@@ -523,14 +629,34 @@ try {
     }
     Write-Output "OK  Installed $LauncherPath (SHA256=$installedHash)"
 
-    # 2. Update ONLY the task Exec Arguments (disabled.js -> disabled.cjs), preserving S4U, LeastPrivilege, UserId, Disabled
+    # 2. Update ONLY the task Exec Arguments (disabled.js -> disabled.cjs), preserving S4U, LeastPrivilege, UserId, Disabled (StrictMode-safe)
     [xml]$updatedXml = $taskXmlBefore
     $newArgs = "`"$LauncherPath`" `"$StateDbPath`""
-    $updatedXml.Task.Actions.Exec.Command   = $NodeExe
-    $updatedXml.Task.Actions.Exec.Arguments = $newArgs
-    $updatedXml.Task.Settings.Enabled       = 'false'
-    if ($origWorkDir -and (-not (Test-Path -LiteralPath $origWorkDir -PathType Container))) {
-        $updatedXml.Task.Actions.Exec.WorkingDirectory = $CodeRoot
+    $uExecNode = $updatedXml.Task.SelectSingleNode("*[local-name()='Actions']/*[local-name()='Exec']")
+    if ($null -eq $uExecNode) { throw 'Failed to locate <Exec> action node in task XML.' }
+    $uCmdNode = $uExecNode.SelectSingleNode("*[local-name()='Command']")
+    if ($null -eq $uCmdNode) {
+        $uCmdNode = $updatedXml.CreateElement('Command', $uExecNode.NamespaceURI)
+        [void]$uExecNode.AppendChild($uCmdNode)
+    }
+    $uCmdNode.InnerText = $NodeExe
+    $uArgsNode = $uExecNode.SelectSingleNode("*[local-name()='Arguments']")
+    if ($null -eq $uArgsNode) {
+        $uArgsNode = $updatedXml.CreateElement('Arguments', $uExecNode.NamespaceURI)
+        [void]$uExecNode.AppendChild($uArgsNode)
+    }
+    $uArgsNode.InnerText = $newArgs
+    $uSettingsNode = $updatedXml.Task.SelectSingleNode("*[local-name()='Settings']")
+    if ($null -eq $uSettingsNode) { throw 'Failed to locate <Settings> node in task XML.' }
+    $uEnabledNode = $uSettingsNode.SelectSingleNode("*[local-name()='Enabled']")
+    if ($null -eq $uEnabledNode) {
+        $uEnabledNode = $updatedXml.CreateElement('Enabled', $uSettingsNode.NamespaceURI)
+        [void]$uSettingsNode.AppendChild($uEnabledNode)
+    }
+    $uEnabledNode.InnerText = 'false'
+    $uWorkDirNode = $uExecNode.SelectSingleNode("*[local-name()='WorkingDirectory']")
+    if ($null -ne $uWorkDirNode -and $origWorkDir -and (-not (Test-Path -LiteralPath $origWorkDir -PathType Container))) {
+        $uWorkDirNode.InnerText = $CodeRoot
     }
 
     $updatedXmlText = $updatedXml.OuterXml
@@ -541,8 +667,14 @@ try {
     Register-ScheduledTask -TaskName $TaskName -Xml $updatedXmlText -Force | Out-Null
     Disable-ScheduledTask -TaskName $TaskName | Out-Null
 
-    # 3. Post-Update Verification (exact action count, executable, arguments, security posture, disabled state)
+    # 3. Post-Update Verification (exact action count, executable, arguments, SID principal, S4U/Limited, disabled state)
     $postTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    $postUserId = if ($null -ne $postTask.Principal -and $null -ne $postTask.Principal.PSObject.Properties['UserId'] -and $null -ne $postTask.Principal.UserId) {
+        [string]$postTask.Principal.UserId
+    } else { '' }
+    $postLogonType = if ($null -ne $postTask.Principal -and $null -ne $postTask.Principal.PSObject.Properties['LogonType'] -and $null -ne $postTask.Principal.LogonType) {
+        [string]$postTask.Principal.LogonType
+    } else { '' }
     $postRunLevel = if ($null -ne $postTask.Principal -and $null -ne $postTask.Principal.PSObject.Properties['RunLevel'] -and $null -ne $postTask.Principal.RunLevel) {
         [string]$postTask.Principal.RunLevel
     } else { '' }
@@ -550,6 +682,8 @@ try {
     $taskCheck = Assert-ExactDisabledRunnerTaskXml `
         -TaskXml $verifyXml `
         -TaskState $postTask.State.ToString() `
+        -TaskUserId $postUserId `
+        -TaskLogonType $postLogonType `
         -TaskRunLevel $postRunLevel `
         -ExpectedNodeExe $NodeExe `
         -ExpectedLauncherPath $LauncherPath `
