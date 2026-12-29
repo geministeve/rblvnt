@@ -12,6 +12,8 @@ import {
   FORBIDDEN_CF_LEGACY_PERMISSION_GROUP_IDS,
   VERIFIED_CF_WORKER_RESOURCE_SCOPES,
   validatePinnedCloudflareWorkerSchema,
+  validateVerifiedCloudflarePermissionGroup,
+  validateCanonicalCloudflareWorkerMetadata,
   assertCloudflarePolicyBinding,
 } from './release-credentials.mjs'
 import { computeTrustedCodeManifest } from './release-runner.mjs'
@@ -138,6 +140,12 @@ function createMockCfFetch(opts = {}) {
     settingsStatus = 200,
     verifierSettingsStatus = null,
     verifierSettingsBody = null,
+    workerMetaStatus = 404,
+    workerMetaBody = { success: false, errors: [{ message: 'Canonical Worker metadata not mocked' }] },
+    verifierWorkerMetaStatus = null,
+    verifierWorkerMetaBody = null,
+    deployWorkerMetaStatus = null,
+    deployWorkerMetaBody = null,
     settingsBody = {
       success: true,
       result: {
@@ -189,6 +197,15 @@ function createMockCfFetch(opts = {}) {
       const cap = probeMap[pathname]
       const status = probeStatuses[cap] ?? 403
       return makeJsonRes(status, { success: status === 200 })
+    }
+    if (pathname === `/client/v4/accounts/${ACCOUNT_ID}/workers/workers/rblvnt-agents`) {
+      if (auth === `Bearer ${VERIFIER_TOKEN}`) {
+        return makeJsonRes(verifierWorkerMetaStatus ?? workerMetaStatus, verifierWorkerMetaBody ?? workerMetaBody)
+      }
+      if (auth === `Bearer ${DEPLOY_TOKEN}`) {
+        return makeJsonRes(deployWorkerMetaStatus ?? workerMetaStatus, deployWorkerMetaBody ?? workerMetaBody)
+      }
+      return makeJsonRes(401, { success: false })
     }
     if (pathname === `/client/v4/accounts/${ACCOUNT_ID}/workers/scripts/rblvnt-agents/settings`) {
       if (auth === `Bearer ${VERIFIER_TOKEN}` && (verifierSettingsStatus !== null || verifierSettingsBody !== null)) {
@@ -610,7 +627,7 @@ test('#564 regression: rejects wrong-target and unknown-schema keys even when pi
     { label: 'live catalog maps pinned ID to broad com.cloudflare.api.account scope', opts: { permissionGroupsBody: { success: true, result: [makeVerifiedPermissionGroup({ scopes: ['com.cloudflare.api.account'] })] } }, code: 'EXCESSIVE_PRIVILEGE' },
     { label: 'live catalog maps pinned ID to unknown com.cloudflare.unknown.worker scope', opts: { permissionGroupsBody: { success: true, result: [makeVerifiedPermissionGroup({ scopes: ['com.cloudflare.unknown.worker'] })] } }, code: 'UNVERIFIED_CREDENTIAL_POLICY' },
     { label: 'live catalog maps pinned ID to broad Workers Editor role name', opts: { permissionGroupsBody: { success: true, result: [makeVerifiedPermissionGroup({ name: 'Workers Editor' })] } }, code: 'EXCESSIVE_PRIVILEGE' },
-    { label: 'live catalog marks group non-selectable', opts: { permissionGroupsBody: { success: true, result: [makeVerifiedPermissionGroup({ is_selectable: false })] } }, code: 'UNVERIFIED_CREDENTIAL_POLICY' },
+    { label: 'live catalog returns multiple scopes including broad scope', opts: { permissionGroupsBody: { success: true, result: [makeVerifiedPermissionGroup({ scopes: ['com.cloudflare.edge.worker.script', 'com.cloudflare.api.account'] })] } }, code: 'UNVERIFIED_CREDENTIAL_POLICY' },
   ]) {
     const { fetchImpl } = createMockCfFetch(tc.opts)
     const broker = createBroker({ fetchImpl })
@@ -621,7 +638,7 @@ test('#564 regression: rejects wrong-target and unknown-schema keys even when pi
     )
   }
 
-  // 5. Opaque 32-hex Worker ID requires independent live Worker tag/ID verification binding to rblvnt-agents
+  // 5. Opaque 32-hex Worker ID requires canonical GET /accounts/{id}/workers/workers/rblvnt-agents verification
   const liveTag = '0123456789abcdef0123456789abcdef'
   const otherTag = 'fedcba9876543210fedcba9876543210'
   const opaqueKey = `com.cloudflare.edge.worker.script.${liveTag}`
@@ -641,7 +658,7 @@ test('#564 regression: rejects wrong-target and unknown-schema keys even when pi
     err => err.code === 'UNVERIFIED_CREDENTIAL_POLICY'
   )
 
-  // 5b. Broker with opaque key when live Worker metadata omits tag/id -> UNVERIFIED_CREDENTIAL_POLICY
+  // 5b. Broker with opaque key when canonical Worker metadata endpoint is missing/404 -> UNVERIFIED_CREDENTIAL_POLICY
   {
     const { fetchImpl } = createMockCfFetch({
       policyDetail: { success: true, result: basePolicyResult(opaqueKey) },
@@ -656,11 +673,12 @@ test('#564 regression: rejects wrong-target and unknown-schema keys even when pi
     )
   }
 
-  // 5c. Broker with opaque key when live Worker metadata returns DIFFERENT tag -> EXCESSIVE_PRIVILEGE
+  // 5c. Broker with opaque key when canonical Worker metadata returns DIFFERENT id -> EXCESSIVE_PRIVILEGE
   {
     const { fetchImpl } = createMockCfFetch({
       policyDetail: { success: true, result: basePolicyResult(opaqueKey) },
-      settingsBody: { success: true, result: { tag: otherTag, logpush: false, bindings: [] } },
+      workerMetaStatus: 200,
+      workerMetaBody: { success: true, result: { id: otherTag, name: 'rblvnt-agents' } },
     })
     const broker = createBroker({
       fetchImpl,
@@ -672,11 +690,13 @@ test('#564 regression: rejects wrong-target and unknown-schema keys even when pi
     )
   }
 
-  // 5d. Broker with opaque key when live Worker metadata independently confirms exact matching tag -> PASSES (12 GETs)
+  // 5d. Broker with opaque key when canonical Worker metadata independently & deploy-side confirms exact name + id (even with no tag/id on /settings!) -> PASSES (13 GETs)
   {
     const { fetchImpl, calls } = createMockCfFetch({
       policyDetail: { success: true, result: basePolicyResult(opaqueKey) },
-      settingsBody: { success: true, result: { tag: liveTag, logpush: false, bindings: [] } },
+      workerMetaStatus: 200,
+      workerMetaBody: { success: true, result: { id: liveTag, name: 'rblvnt-agents' } },
+      settingsBody: { success: true, result: { logpush: false, bindings: [{ type: 'd1', name: 'OBS' }] } },
     })
     const broker = createBroker({
       fetchImpl,
@@ -684,7 +704,203 @@ test('#564 regression: rejects wrong-target and unknown-schema keys even when pi
     })
     const res = await broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' })
     assert.equal(res.policyVerified, true)
-    assert.equal(calls.length, 12)
+    assert.equal(calls.length, 13)
+    const canonicalCalls = calls.filter(c => c.pathname === `/client/v4/accounts/${ACCOUNT_ID}/workers/workers/rblvnt-agents`)
+    assert.equal(canonicalCalls.length, 2, 'Must verify canonical Worker metadata with both verifier token and deploy token')
+    assert.equal(canonicalCalls[0].auth, `Bearer ${VERIFIER_TOKEN}`)
+    assert.equal(canonicalCalls[1].auth, `Bearer ${DEPLOY_TOKEN}`)
+  }
+})
+
+test('#582 regression: accepts live read-only is_selectable=false catalog + canonical /workers/workers/{name} identity when /settings omits tag/id, and rejects conflicting/missing/wrong-target metadata', async () => {
+  const liveEditorGroupId = '7e79ec33834341f28dd431ab73884400'
+  const liveWorkerId = 'ae7640e3767a4aa786c34e044e047eda'
+  const otherWorkerId = '11112222333344445555666677778888'
+  const liveOpaqueKey = `com.cloudflare.edge.worker.script.${liveWorkerId}`
+
+  const livePolicyDetail = makeValidPolicyDetail({
+    policies: [{
+      effect: 'allow',
+      resources: {
+        [`com.cloudflare.api.account.${ACCOUNT_ID}`]: {
+          [liveOpaqueKey]: '*',
+        },
+      },
+      permission_groups: [{ id: liveEditorGroupId, name: REQUIRED_CF_INDIVIDUAL_WORKER_EDITOR_NAME }],
+    }],
+  })
+  const livePolicyPin = makePolicy({
+    cloudflareWorkerEditorPermissionGroupId: liveEditorGroupId,
+    cloudflareWorkerResourceKey: liveOpaqueKey,
+  })
+  const liveReadOnlyPermGroup = makeVerifiedPermissionGroup({
+    id: liveEditorGroupId,
+    is_selectable: false,
+  })
+
+  // 1. Direct unit check: is_selectable=false is informational when ID/name/sole-scope match
+  const validatedGroup = validateVerifiedCloudflarePermissionGroup({
+    verifiedPermissionGroup: liveReadOnlyPermGroup,
+    expectedPermissionGroupId: liveEditorGroupId,
+    expectedScopePrefix: 'com.cloudflare.edge.worker.script',
+  })
+  assert.equal(validatedGroup.id, liveEditorGroupId)
+  assert.equal(validatedGroup.name, REQUIRED_CF_INDIVIDUAL_WORKER_EDITOR_NAME)
+  assert.equal(validatedGroup.scope, 'com.cloudflare.edge.worker.script')
+  assert.equal(validatedGroup.isSelectable, false)
+
+  // 2. Direct unit check: canonical Worker metadata rejects missing id, missing name, malformed id, or wrong target name
+  assert.throws(
+    () => validateCanonicalCloudflareWorkerMetadata({ metadataResult: { name: 'rblvnt-agents' }, expectedWorkerName: 'rblvnt-agents' }),
+    err => err.code === 'UNVERIFIED_CREDENTIAL_POLICY'
+  )
+  assert.throws(
+    () => validateCanonicalCloudflareWorkerMetadata({ metadataResult: { id: liveWorkerId }, expectedWorkerName: 'rblvnt-agents' }),
+    err => err.code === 'UNVERIFIED_CREDENTIAL_POLICY'
+  )
+  assert.throws(
+    () => validateCanonicalCloudflareWorkerMetadata({ metadataResult: { id: 'not-a-valid-worker-id', name: 'rblvnt-agents' }, expectedWorkerName: 'rblvnt-agents' }),
+    err => err.code === 'UNVERIFIED_CREDENTIAL_POLICY'
+  )
+  assert.throws(
+    () => validateCanonicalCloudflareWorkerMetadata({ metadataResult: { id: liveWorkerId, name: 'other-worker' }, expectedWorkerName: 'rblvnt-agents' }),
+    err => err.code === 'EXCESSIVE_PRIVILEGE'
+  )
+
+  // 3. Combined live Cloudflare shape (#581/#582): is_selectable=false + /settings with neither tag nor id + /workers/workers/rblvnt-agents returning { id, name } -> PASSES
+  {
+    const { fetchImpl, calls } = createMockCfFetch({
+      permissionGroupsBody: { success: true, result: [liveReadOnlyPermGroup] },
+      policyDetail: livePolicyDetail,
+      workerMetaStatus: 200,
+      workerMetaBody: { success: true, result: { id: liveWorkerId, name: 'rblvnt-agents' } },
+      settingsBody: {
+        success: true,
+        result: {
+          logpush: false,
+          bindings: [
+            { type: 'd1', name: 'OBS' },
+            { type: 'ai', name: 'AI' },
+          ],
+        },
+      },
+    })
+    const broker = createBroker({ fetchImpl, credentialPolicy: livePolicyPin })
+    const res = await broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' })
+    assert.equal(res.policyVerified, true)
+    assert.equal(res.verifiedPermissionGroupId, liveEditorGroupId)
+    assert.equal(res.verifiedWorkerScope, 'com.cloudflare.edge.worker.script')
+    assert.equal(calls.length, 13)
+    assert.equal(calls.filter(c => c.pathname === '/client/v4/user/tokens/verify').length, 0)
+  }
+
+  // 4. Negative controls preserved even with live shapes:
+  const liveNegativeCases = [
+    {
+      label: 'is_selectable=false with wrong role name still rejected',
+      opts: {
+        permissionGroupsBody: { success: true, result: [makeVerifiedPermissionGroup({ id: liveEditorGroupId, name: 'Workers Editor', is_selectable: false })] },
+        workerMetaStatus: 200,
+        workerMetaBody: { success: true, result: { id: liveWorkerId, name: 'rblvnt-agents' } },
+      },
+      code: 'EXCESSIVE_PRIVILEGE',
+    },
+    {
+      label: 'verifier canonical metadata missing id',
+      opts: {
+        permissionGroupsBody: { success: true, result: [liveReadOnlyPermGroup] },
+        workerMetaStatus: 200,
+        verifierWorkerMetaBody: { success: true, result: { name: 'rblvnt-agents' } },
+        deployWorkerMetaBody: { success: true, result: { id: liveWorkerId, name: 'rblvnt-agents' } },
+      },
+      code: 'UNVERIFIED_CREDENTIAL_POLICY',
+    },
+    {
+      label: 'verifier canonical metadata wrong target name even with matching id',
+      opts: {
+        permissionGroupsBody: { success: true, result: [liveReadOnlyPermGroup] },
+        workerMetaStatus: 200,
+        verifierWorkerMetaBody: { success: true, result: { id: liveWorkerId, name: 'other-worker' } },
+        deployWorkerMetaBody: { success: true, result: { id: liveWorkerId, name: 'rblvnt-agents' } },
+      },
+      code: 'EXCESSIVE_PRIVILEGE',
+    },
+    {
+      label: 'deploy canonical metadata HTTP 403 / inaccessible',
+      opts: {
+        permissionGroupsBody: { success: true, result: [liveReadOnlyPermGroup] },
+        verifierWorkerMetaStatus: 200,
+        verifierWorkerMetaBody: { success: true, result: { id: liveWorkerId, name: 'rblvnt-agents' } },
+        deployWorkerMetaStatus: 403,
+        deployWorkerMetaBody: { success: false },
+      },
+      code: 'CREDENTIAL_SCOPE_MISMATCH',
+    },
+    {
+      label: 'deploy canonical metadata returns conflicting Worker id',
+      opts: {
+        permissionGroupsBody: { success: true, result: [liveReadOnlyPermGroup] },
+        verifierWorkerMetaStatus: 200,
+        verifierWorkerMetaBody: { success: true, result: { id: liveWorkerId, name: 'rblvnt-agents' } },
+        deployWorkerMetaStatus: 200,
+        deployWorkerMetaBody: { success: true, result: { id: otherWorkerId, name: 'rblvnt-agents' } },
+      },
+      code: 'CREDENTIAL_POLICY_MISMATCH',
+    },
+    {
+      label: 'deploy canonical metadata returns wrong target Worker name',
+      opts: {
+        permissionGroupsBody: { success: true, result: [liveReadOnlyPermGroup] },
+        verifierWorkerMetaStatus: 200,
+        verifierWorkerMetaBody: { success: true, result: { id: liveWorkerId, name: 'rblvnt-agents' } },
+        deployWorkerMetaStatus: 200,
+        deployWorkerMetaBody: { success: true, result: { id: liveWorkerId, name: 'unrelated-worker' } },
+      },
+      code: 'EXCESSIVE_PRIVILEGE',
+    },
+    {
+      label: 'optional settings tag conflicts with verified canonical Worker id',
+      opts: {
+        permissionGroupsBody: { success: true, result: [liveReadOnlyPermGroup] },
+        workerMetaStatus: 200,
+        workerMetaBody: { success: true, result: { id: liveWorkerId, name: 'rblvnt-agents' } },
+        settingsBody: { success: true, result: { tag: otherWorkerId, logpush: false, bindings: [] } },
+      },
+      code: 'CREDENTIAL_POLICY_MISMATCH',
+    },
+    {
+      label: 'settings billing guard (logpush=true) still fails closed after canonical identity passes',
+      opts: {
+        permissionGroupsBody: { success: true, result: [liveReadOnlyPermGroup] },
+        workerMetaStatus: 200,
+        workerMetaBody: { success: true, result: { id: liveWorkerId, name: 'rblvnt-agents' } },
+        settingsBody: { success: true, result: { logpush: true, bindings: [] } },
+      },
+      code: 'BILLING_GUARD_FAILED',
+    },
+    {
+      label: 'settings billing guard (forbidden paid binding) still fails closed after canonical identity passes',
+      opts: {
+        permissionGroupsBody: { success: true, result: [liveReadOnlyPermGroup] },
+        workerMetaStatus: 200,
+        workerMetaBody: { success: true, result: { id: liveWorkerId, name: 'rblvnt-agents' } },
+        settingsBody: { success: true, result: { logpush: false, bindings: [{ type: 'r2_bucket', name: 'PAID' }] } },
+      },
+      code: 'BILLING_GUARD_FAILED',
+    },
+  ]
+
+  for (const tc of liveNegativeCases) {
+    const { fetchImpl } = createMockCfFetch({
+      policyDetail: livePolicyDetail,
+      ...tc.opts,
+    })
+    const broker = createBroker({ fetchImpl, credentialPolicy: livePolicyPin })
+    await assert.rejects(
+      () => broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' }),
+      err => err.code === tc.code,
+      `Expected ${tc.code} for #582 negative case: ${tc.label}`
+    )
   }
 })
 
