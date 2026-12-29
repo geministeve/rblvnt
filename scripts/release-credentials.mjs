@@ -379,6 +379,25 @@ export function validateCanonicalCloudflareWorkerMetadata({
 }
 
 /**
+ * Strictly validates a Cloudflare GET /zones?per_page=1 HTTP 200 payload
+ * indicating zero visible zones (#588). This is NOT standalone proof of denied
+ * permissions and may ONLY be accepted after independent exact Individual
+ * Workers Editor policy and target validation have already succeeded.
+ */
+export function isStrictEmptyCloudflareZonesResponse(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false
+  if (body.success !== true) return false
+  if (!Array.isArray(body.errors) || body.errors.length !== 0) return false
+  if (!Array.isArray(body.result) || body.result.length !== 0) return false
+  const info = body.result_info
+  if (!info || typeof info !== 'object' || Array.isArray(info)) return false
+  if (typeof info.count !== 'number' || info.count !== 0) return false
+  if (typeof info.total_count !== 'number' || info.total_count !== 0) return false
+  if (info.total_pages !== undefined && (typeof info.total_pages !== 'number' || info.total_pages !== 0)) return false
+  return true
+}
+
+/**
  * Validates that a Cloudflare Account API token policy object strictly binds
  * the token to ONLY the single pinned existing Worker (rblvnt-agents) on the
  * single pinned account, backed by independent provider permission_groups
@@ -881,7 +900,10 @@ export class ScopedCredentialBroker {
    *    1 allow policy nested under the pinned account, bound solely to existing
    *    rblvnt-agents and exact pinned Individual Workers Editor permission group.
    * 5. Seven live negative-capability probes with deploy token confirming HTTP
-   *    401/403 on Billing, DNS/Zones, D1 Admin, Account Tokens, R2, KV, Queues.
+   *    401/403 on Billing, D1 Admin, Account Tokens, R2, KV, Queues, and either
+   *    HTTP 401/403 OR (strictly after independent Editor policy + target
+   *    validation succeed) HTTP 200 strict zero-zone empty response on dns_zones
+   *    recorded distinctly from explicit 401/403 denials.
    * 6. Positive target-script /settings probe confirming $0 settings.
    */
   async acquireCloudflareDeployToken({ workerName, scope }) {
@@ -1047,9 +1069,12 @@ export class ScopedCredentialBroker {
       verifiedTargetWorkerId,
       allowedPermissionGroups: policy.allowedCfPermissionGroups || ALLOWED_CF_PERMISSION_GROUPS,
     })
+    const independentPolicyValidated = true
 
     // 5. Real effective-scope negative capability probes with the deploy token
     const deniedCapabilities = []
+    const noVisibleResourcesCapabilities = []
+    const capabilityProbeOutcomes = {}
     for (const probe of FORBIDDEN_CF_PROBE_PATHS) {
       const probeUrl = this._assertAllowedUrl(`${this.cloudflareApiBase}${probe.path(this.cloudflareAccountId)}`)
       const probeRes = await this.fetchImpl(probeUrl, {
@@ -1059,13 +1084,36 @@ export class ScopedCredentialBroker {
         headers: authHeaders,
       })
       // Always drain response body so HTTP/1.1 keep-alive connections are returned cleanly to the pool.
-      await readResponseText(probeRes)
+      const probeText = await readResponseText(probeRes)
+      if (probeRes.status === 401 || probeRes.status === 403) {
+        deniedCapabilities.push(probe.name)
+        capabilityProbeOutcomes[probe.name] = { outcome: 'denied', httpStatus: probeRes.status }
+        continue
+      }
+      if (independentPolicyValidated && probe.name === 'dns_zones' && probeRes.status === 200) {
+        const probeJson = parseJsonSafe(probeText)
+        check(
+          isStrictEmptyCloudflareZonesResponse(probeJson),
+          'Cloudflare deploy token dns_zones probe returned HTTP 200 without strict zero-zone empty response (nonempty, contradictory, missing, malformed, or error payload)',
+          'EXCESSIVE_PRIVILEGE'
+        )
+        // Distinct from explicit 401/403 denial; never treated alone as proof of denied permissions.
+        noVisibleResourcesCapabilities.push(probe.name)
+        capabilityProbeOutcomes[probe.name] = {
+          outcome: 'no_zones_visible',
+          httpStatus: 200,
+          resultLength: 0,
+          count: 0,
+          totalCount: 0,
+          errorsLength: 0,
+        }
+        continue
+      }
       check(
-        probeRes.status === 401 || probeRes.status === 403,
+        false,
         `Cloudflare deploy token unexpectedly permitted or failed to deny forbidden capability "${probe.name}" (HTTP ${probeRes.status})`,
         'EXCESSIVE_PRIVILEGE'
       )
-      deniedCapabilities.push(probe.name)
     }
 
     // 6. Positive target-script settings probe confirming least-privilege Worker reachability & $0 settings,
@@ -1141,6 +1189,8 @@ export class ScopedCredentialBroker {
       verifiedPermissionGroupId: pinned.permissionGroupId,
       verifiedWorkerScope: pinned.scopePrefix,
       verifiedDeniedCapabilities: deniedCapabilities,
+      verifiedNoVisibleResources: noVisibleResourcesCapabilities,
+      capabilityProbeOutcomes,
     }
   }
 
