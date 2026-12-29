@@ -157,6 +157,110 @@ function Assert-ProtectedAuditTokenAcl {
     }
 }
 
+function Assert-ExactDisabledRunnerTaskXml {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$TaskXml,
+        [string]$TaskState = '',
+        [string]$ExpectedNodeExe = 'C:\Program Files\RBLVNT-Node24\node.exe',
+        [string]$ExpectedLauncherPath = 'C:\opt\rblvnt-release-runner\disabled.cjs',
+        [string]$ExpectedStateDbPath = 'C:\ProgramData\rblvnt-release-runner\state.sqlite',
+        [string]$ExpectedUser = 'rblvnt-runner'
+    )
+    if ([string]::IsNullOrWhiteSpace($TaskXml)) {
+        throw 'Task XML validation failed: XML is empty.'
+    }
+    if ($TaskXml -match 'RELEASE_LAB_AUDIT_TOKEN\s*=|RELEASE_CLOUDFLARE_|PRIVATE_KEY|Bearer\s') {
+        throw 'Security guard triggered: inline secret-like string detected in scheduled task XML.'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TaskState) -and ($TaskState -cne 'Disabled')) {
+        throw "Task state validation failed: State='$TaskState' (expected 'Disabled')."
+    }
+
+    [xml]$doc = $TaskXml
+    if ($null -eq $doc.Task) {
+        throw 'Task XML validation failed: missing root <Task> element.'
+    }
+
+    $settingsNode = $doc.Task.SelectSingleNode("*[local-name()='Settings']")
+    $enabledNode  = if ($null -ne $settingsNode) { $settingsNode.SelectSingleNode("*[local-name()='Enabled']") } else { $null }
+    $enabled      = if ($null -ne $enabledNode) { [string]$enabledNode.InnerText } else { '' }
+    if ($enabled -cne 'false') {
+        throw "Task disabled-state validation failed: Settings.Enabled='$enabled' (expected 'false')."
+    }
+
+    $principalsNode = $doc.Task.SelectSingleNode("*[local-name()='Principals']")
+    if ($null -eq $principalsNode) {
+        throw 'Task XML validation failed: missing <Principals>.'
+    }
+    $principalNodes = @($principalsNode.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })
+    if ($principalNodes.Count -ne 1 -or $principalNodes[0].LocalName -cne 'Principal') {
+        throw "Task principal validation failed: expected exactly 1 <Principal> element, found $($principalNodes.Count)."
+    }
+    $pNode         = $principalNodes[0]
+    $userNode      = $pNode.SelectSingleNode("*[local-name()='UserId']")
+    $logonTypeNode = $pNode.SelectSingleNode("*[local-name()='LogonType']")
+    $runLevelNode  = $pNode.SelectSingleNode("*[local-name()='RunLevel']")
+    $userId        = if ($null -ne $userNode) { [string]$userNode.InnerText } else { '' }
+    $logonType     = if ($null -ne $logonTypeNode) { [string]$logonTypeNode.InnerText } else { '' }
+    $runLevel      = if ($null -ne $runLevelNode) { [string]$runLevelNode.InnerText } else { '' }
+    if ($userId -notmatch "(^|\\)$([regex]::Escape($ExpectedUser))$") {
+        throw "Task principal validation failed: UserId='$userId' (expected '$ExpectedUser')."
+    }
+    if ($logonType -cne 'S4U') {
+        throw "Task principal validation failed: LogonType='$logonType' (expected 'S4U')."
+    }
+    if ($runLevel -cne 'LeastPrivilege') {
+        throw "Task principal validation failed: RunLevel='$runLevel' (expected 'LeastPrivilege')."
+    }
+
+    $actionsNode = $doc.Task.SelectSingleNode("*[local-name()='Actions']")
+    if ($null -eq $actionsNode) {
+        throw 'Task XML validation failed: missing <Actions>.'
+    }
+    $actionNodes = @($actionsNode.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })
+    if ($actionNodes.Count -ne 1) {
+        throw "Task action validation failed: expected exactly 1 action, found $($actionNodes.Count)."
+    }
+    if ($actionNodes[0].LocalName -cne 'Exec') {
+        throw "Task action validation failed: expected single <Exec> action, found <$($actionNodes[0].LocalName)>."
+    }
+
+    $execNode = $actionNodes[0]
+    $cmdNodes  = @($execNode.SelectNodes("*[local-name()='Command']"))
+    $argsNodes = @($execNode.SelectNodes("*[local-name()='Arguments']"))
+    if ($cmdNodes.Count -ne 1) {
+        throw "Task executable validation failed: expected exactly 1 <Command>, found $($cmdNodes.Count)."
+    }
+    if ($argsNodes.Count -ne 1) {
+        throw "Task arguments validation failed: expected exactly 1 <Arguments>, found $($argsNodes.Count)."
+    }
+    $cmd  = [string]$cmdNodes[0].InnerText
+    $args = [string]$argsNodes[0].InnerText
+
+    $expectedQuotedNode = "`"$ExpectedNodeExe`""
+    if ($cmd -ine $ExpectedNodeExe -and $cmd -ine $expectedQuotedNode) {
+        throw "Task executable validation failed: Command='$cmd' (expected exact '$ExpectedNodeExe')."
+    }
+
+    $expectedQuotedArgs   = "`"$ExpectedLauncherPath`" `"$ExpectedStateDbPath`""
+    $expectedUnquotedArgs = "$ExpectedLauncherPath $ExpectedStateDbPath"
+    if ($args -ine $expectedQuotedArgs -and $args -ine $expectedUnquotedArgs) {
+        throw "Task arguments validation failed: Arguments='$args' (expected exact '$expectedQuotedArgs')."
+    }
+
+    return [pscustomobject]@{
+        ok          = $true
+        enabled     = $false
+        userId      = $userId
+        logonType   = $logonType
+        runLevel    = $runLevel
+        actionCount = 1
+        command     = $cmd
+        arguments   = $args
+    }
+}
+
 function Restore-LauncherFromBackupState {
     param(
         [Parameter(Mandatory = $true)]
@@ -269,6 +373,13 @@ if ($principalUser -notmatch "(^|\\)$ExpectedUser$") {
 if ($logonType -ne 'S4U' -or $runLevel -ne 'LeastPrivilege') {
     throw "Unexpected task security posture: LogonType=$logonType RunLevel=$runLevel"
 }
+$preActionsNode = $xmlDoc.Task.SelectSingleNode("*[local-name()='Actions']")
+$preActionNodes = if ($null -ne $preActionsNode) {
+    @($preActionsNode.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })
+} else { @() }
+if ($preActionNodes.Count -ne 1 -or $preActionNodes[0].LocalName -cne 'Exec') {
+    throw "Refusing update: $TaskName must have exactly 1 <Exec> action before reconciliation (found $($preActionNodes.Count))."
+}
 $origCommand = $xmlDoc.Task.Actions.Exec.Command
 $origArgs    = $xmlDoc.Task.Actions.Exec.Arguments
 $origWorkDir = $xmlDoc.Task.Actions.Exec.WorkingDirectory
@@ -367,14 +478,16 @@ try {
     Register-ScheduledTask -TaskName $TaskName -Xml $updatedXmlText -Force | Out-Null
     Disable-ScheduledTask -TaskName $TaskName | Out-Null
 
-    # 3. Post-Update Verification
+    # 3. Post-Update Verification (exact action count, executable, arguments, security posture, disabled state)
+    $postTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
     $verifyXml = Export-ScheduledTask -TaskName $TaskName
-    [xml]$vDoc = $verifyXml
-    if ($vDoc.Task.Settings.Enabled -ne 'false') { throw 'Post-check failed: Task is not disabled!' }
-    if ($vDoc.Task.Principals.Principal.LogonType -ne 'S4U') { throw 'Post-check failed: LogonType != S4U' }
-    if ($vDoc.Task.Principals.Principal.RunLevel -ne 'LeastPrivilege') { throw 'Post-check failed: RunLevel != LeastPrivilege' }
-    if ($vDoc.Task.Principals.Principal.UserId -notmatch "(^|\\)$ExpectedUser$") { throw 'Post-check failed: UserId mismatch' }
-    if ($vDoc.Task.Actions.Exec.Arguments -notlike '*disabled.cjs*') { throw 'Post-check failed: Arguments do not reference disabled.cjs' }
+    $taskCheck = Assert-ExactDisabledRunnerTaskXml `
+        -TaskXml $verifyXml `
+        -TaskState $postTask.State.ToString() `
+        -ExpectedNodeExe $NodeExe `
+        -ExpectedLauncherPath $LauncherPath `
+        -ExpectedStateDbPath $StateDbPath `
+        -ExpectedUser $ExpectedUser
 
     # Run launcher --check-config (verifies all 7 pins, Manifest6, R_OK on audit token file, and disabled=false)
     $checkJson = (& $NodeExe $LauncherPath $StateDbPath --check-config) | Out-String
@@ -387,8 +500,9 @@ try {
     }
 
     Write-Output "OK  Post-update validation PASSED:"
-    Write-Output "    Task State   : Disabled (S4U / LeastPrivilege / $ExpectedUser)"
-    Write-Output "    Task Args    : $($vDoc.Task.Actions.Exec.Arguments)"
+    Write-Output "    Task State   : Disabled (S4U / LeastPrivilege / $($taskCheck.userId) / Actions=$($taskCheck.actionCount))"
+    Write-Output "    Task Exec    : $($taskCheck.command)"
+    Write-Output "    Task Args    : $($taskCheck.arguments)"
     Write-Output "    Check-Config : $($checkJson.Trim())"
     Write-Output "    Backup Dir   : $BackupDir"
     Write-Output "=== RECONCILIATION COMPLETE -- Runner remains DISABLED (#420 HOLD intact) ==="

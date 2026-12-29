@@ -4,6 +4,10 @@ Manual rollback script for NUKie PR #68 launcher & scheduled task reconciliation
 
 .DESCRIPTION
 Restores the exact original state recorded in backup-manifest.json:
+- Enforces the fixed, approved launcher destination C:\opt\rblvnt-release-runner\disabled.cjs and
+  rejects mismatched manifest destinations before any filesystem mutation.
+- Validates launcherExistedBefore as an actual Boolean and constrains backup filenames to their
+  exact expected locations within BackupDir (RBLVNT-Disabled-Runner.xml and disabled.cjs.bak).
 - Verifies backup-manifest.json and backup file SHA-256 integrity before mutating anything.
 - If launcherExistedBefore=true: restores disabled.cjs.bak, verifies restored SHA-256, and locks (RX) ACL.
 - If launcherExistedBefore=false: removes newly installed disabled.cjs and verifies it is absent.
@@ -19,58 +23,158 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $CodeRoot     = 'C:\opt\rblvnt-release-runner'
-$LauncherPath = Join-Path $CodeRoot 'disabled.cjs'
+$LauncherPath = 'C:\opt\rblvnt-release-runner\disabled.cjs'
 $TaskName     = 'RBLVNT-Disabled-Runner'
 $ExpectedUser = 'rblvnt-runner'
 $utf8NoBom    = New-Object System.Text.UTF8Encoding($false)
+
+function Resolve-ConstrainedBackupFile {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$BackupRoot,
+        [Parameter(Mandatory = $true)]
+        [string]$ManifestValue,
+        [Parameter(Mandatory = $true)]
+        [string]$ExpectedFileName,
+        [Parameter(Mandatory = $true)]
+        [string]$FieldName
+    )
+    if ($ManifestValue -cne $ExpectedFileName) {
+        throw "Backup manifest invalid: '$FieldName' must be exact '$ExpectedFileName' (got '$ManifestValue')."
+    }
+    if ($ManifestValue.IndexOfAny([char[]]@('\', '/', ':')) -ge 0 -or $ManifestValue -match '\.\.') {
+        throw "Backup manifest invalid: '$FieldName' contains prohibited path characters."
+    }
+    $resolved = [System.IO.Path]::GetFullPath((Join-Path $BackupRoot $ExpectedFileName))
+    $parentDir = [System.IO.Path]::GetDirectoryName($resolved).TrimEnd('\')
+    if ($parentDir -ine $BackupRoot -or [System.IO.Path]::GetFileName($resolved) -cne $ExpectedFileName) {
+        throw "Backup manifest invalid: resolved path for '$FieldName' escapes backup directory."
+    }
+    if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+        throw "Expected backup file not found: $resolved"
+    }
+    $item = Get-Item -LiteralPath $resolved -Force
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing backup file '$resolved': reparse points/symlinks are prohibited."
+    }
+    return $resolved
+}
 
 function Invoke-ManualBackupRestore {
     param(
         [Parameter(Mandatory = $true)]
         [string]$BackupDir,
-        [string]$DefaultLauncherPath = 'C:\opt\rblvnt-release-runner\disabled.cjs',
+        [string]$ApprovedLauncherPath = 'C:\opt\rblvnt-release-runner\disabled.cjs',
+        [string]$ExpectedTaskName = 'RBLVNT-Disabled-Runner',
         [string]$RunnerAccount = 'rblvnt-runner',
         [switch]$SkipAclLock,
         [scriptblock]$ApplyTaskXml = $null
     )
-    $manifestPath = Join-Path $BackupDir 'backup-manifest.json'
+    if ([string]::IsNullOrWhiteSpace($BackupDir) -or -not (Test-Path -LiteralPath $BackupDir -PathType Container)) {
+        throw "Backup directory not found: $BackupDir"
+    }
+    $backupRoot = [System.IO.Path]::GetFullPath($BackupDir).TrimEnd('\')
+    $manifestPath = [System.IO.Path]::GetFullPath((Join-Path $backupRoot 'backup-manifest.json'))
+    if ([System.IO.Path]::GetDirectoryName($manifestPath).TrimEnd('\') -ine $backupRoot) {
+        throw 'Backup manifest path escaped backup directory.'
+    }
     if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
         throw "Backup manifest missing: $manifestPath (cannot safely determine prior launcher existence)"
     }
+    $manifestItem = Get-Item -LiteralPath $manifestPath -Force
+    if (($manifestItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing backup manifest '$manifestPath': reparse points/symlinks are prohibited."
+    }
+
     $manifest = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-    if ($null -eq $manifest.PSObject.Properties['launcherExistedBefore']) {
-        throw "Backup manifest invalid: missing boolean 'launcherExistedBefore'"
+    if ($null -eq $manifest) {
+        throw 'Backup manifest invalid: empty JSON.'
     }
-    $existedBefore = [bool]$manifest.launcherExistedBefore
-    $targetLauncher = if ($manifest.launcherPath) { [string]$manifest.launcherPath } else { $DefaultLauncherPath }
-    $taskXmlFile = if ($manifest.taskXmlBackupFile) { [string]$manifest.taskXmlBackupFile } else { 'RBLVNT-Disabled-Runner.xml' }
-    $bakTaskXml = Join-Path $BackupDir $taskXmlFile
 
-    if (-not (Test-Path -LiteralPath $bakTaskXml -PathType Leaf)) {
-        throw "Backup task XML not found: $bakTaskXml"
+    # 1. Validate launcherExistedBefore is an actual JSON Boolean (never string/int truthiness)
+    $existedProp = $manifest.PSObject.Properties['launcherExistedBefore']
+    if ($null -eq $existedProp -or -not ($existedProp.Value -is [bool])) {
+        throw "Backup manifest invalid: 'launcherExistedBefore' must be an actual Boolean (true/false)."
     }
-    if ([string]::IsNullOrWhiteSpace([string]$manifest.taskXmlBackupSha256)) {
-        throw 'Backup manifest missing taskXmlBackupSha256.'
+    $existedBefore = [bool]$existedProp.Value
+
+    # 2. Validate taskName if present
+    $taskNameProp = $manifest.PSObject.Properties['taskName']
+    if ($null -ne $taskNameProp -and $null -ne $taskNameProp.Value) {
+        if (-not ($taskNameProp.Value -is [string]) -or ($taskNameProp.Value -cne $ExpectedTaskName)) {
+            throw "Backup manifest invalid: taskName='$($taskNameProp.Value)' (expected '$ExpectedTaskName')."
+        }
     }
+
+    # 3. Enforce fixed, approved launcher destination (reject mismatched/relative/missing destinations BEFORE mutation)
+    $canonicalApproved = [System.IO.Path]::GetFullPath($ApprovedLauncherPath)
+    $lpProp = $manifest.PSObject.Properties['launcherPath']
+    if ($null -eq $lpProp -or -not ($lpProp.Value -is [string]) -or [string]::IsNullOrWhiteSpace($lpProp.Value)) {
+        throw "Backup manifest invalid: missing required string 'launcherPath' (expected '$canonicalApproved')."
+    }
+    $manifestLauncher = $lpProp.Value
+    if ($manifestLauncher -match '\.\.' -or $manifestLauncher -ine $canonicalApproved -or
+        [System.IO.Path]::GetFullPath($manifestLauncher) -ine $canonicalApproved) {
+        throw "Backup manifest destination mismatch: '$manifestLauncher' is not the approved destination '$canonicalApproved'."
+    }
+    $targetLauncher = $canonicalApproved
+
+    # 4. Constrain task XML backup file strictly to BackupDir\RBLVNT-Disabled-Runner.xml and verify SHA-256
+    $taskXmlFileProp = $manifest.PSObject.Properties['taskXmlBackupFile']
+    if ($null -eq $taskXmlFileProp -or -not ($taskXmlFileProp.Value -is [string])) {
+        throw "Backup manifest invalid: missing required string 'taskXmlBackupFile'."
+    }
+    $bakTaskXml = Resolve-ConstrainedBackupFile `
+        -BackupRoot $backupRoot `
+        -ManifestValue $taskXmlFileProp.Value `
+        -ExpectedFileName 'RBLVNT-Disabled-Runner.xml' `
+        -FieldName 'taskXmlBackupFile'
+
+    $taskXmlShaProp = $manifest.PSObject.Properties['taskXmlBackupSha256']
+    if ($null -eq $taskXmlShaProp -or -not ($taskXmlShaProp.Value -is [string]) -or ($taskXmlShaProp.Value.Trim() -notmatch '^[0-9a-fA-F]{64}$')) {
+        throw 'Backup manifest invalid: taskXmlBackupSha256 must be a 64-character hex SHA-256.'
+    }
+    $expectedXmlSha = $taskXmlShaProp.Value.Trim().ToLowerInvariant()
     $actualXmlSha = (Get-FileHash -LiteralPath $bakTaskXml -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actualXmlSha -ne ([string]$manifest.taskXmlBackupSha256).ToLowerInvariant()) {
-        throw "Backup task XML SHA-256 mismatch (expected $($manifest.taskXmlBackupSha256), got $actualXmlSha)"
+    if ($actualXmlSha -ne $expectedXmlSha) {
+        throw "Backup task XML SHA-256 mismatch (expected $expectedXmlSha, got $actualXmlSha)"
     }
 
+    # 5. Validate launcher backup file & SHA-256 strictly BEFORE any filesystem or task mutation
+    $bakLauncher = $null
+    $actualBakSha = $null
+    $launcherFileProp = $manifest.PSObject.Properties['launcherBackupFile']
+    $launcherShaProp  = $manifest.PSObject.Properties['launcherBackupSha256']
+    if ($existedBefore) {
+        if ($null -eq $launcherFileProp -or -not ($launcherFileProp.Value -is [string])) {
+            throw "Backup manifest invalid: missing required string 'launcherBackupFile' for launcherExistedBefore=true."
+        }
+        $bakLauncher = Resolve-ConstrainedBackupFile `
+            -BackupRoot $backupRoot `
+            -ManifestValue $launcherFileProp.Value `
+            -ExpectedFileName 'disabled.cjs.bak' `
+            -FieldName 'launcherBackupFile'
+
+        if ($null -eq $launcherShaProp -or -not ($launcherShaProp.Value -is [string]) -or ($launcherShaProp.Value.Trim() -notmatch '^[0-9a-fA-F]{64}$')) {
+            throw 'Backup manifest invalid: launcherBackupSha256 must be a 64-character hex SHA-256 for launcherExistedBefore=true.'
+        }
+        $expectedBakSha = $launcherShaProp.Value.Trim().ToLowerInvariant()
+        $actualBakSha = (Get-FileHash -LiteralPath $bakLauncher -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualBakSha -ne $expectedBakSha) {
+            throw "Backup launcher SHA-256 mismatch (expected $expectedBakSha, got $actualBakSha)"
+        }
+    } else {
+        if ($null -ne $launcherFileProp -and $null -ne $launcherFileProp.Value) {
+            throw "Backup manifest invalid: 'launcherBackupFile' must be null when launcherExistedBefore=false."
+        }
+        if ($null -ne $launcherShaProp -and $null -ne $launcherShaProp.Value) {
+            throw "Backup manifest invalid: 'launcherBackupSha256' must be null when launcherExistedBefore=false."
+        }
+    }
+
+    # All manifest, destination, containment, and SHA-256 checks passed; perform rollback mutation
     $launcherAction = ''
     if ($existedBefore) {
-        $bakLauncherFile = if ($manifest.launcherBackupFile) { [string]$manifest.launcherBackupFile } else { 'disabled.cjs.bak' }
-        $bakLauncher = Join-Path $BackupDir $bakLauncherFile
-        if (-not (Test-Path -LiteralPath $bakLauncher -PathType Leaf)) {
-            throw "Backup launcher missing despite launcherExistedBefore=true: $bakLauncher"
-        }
-        if ([string]::IsNullOrWhiteSpace([string]$manifest.launcherBackupSha256)) {
-            throw 'Backup manifest missing launcherBackupSha256 despite launcherExistedBefore=true.'
-        }
-        $actualBakSha = (Get-FileHash -LiteralPath $bakLauncher -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($actualBakSha -ne ([string]$manifest.launcherBackupSha256).ToLowerInvariant()) {
-            throw "Backup launcher SHA-256 mismatch (expected $($manifest.launcherBackupSha256), got $actualBakSha)"
-        }
         Copy-Item -LiteralPath $bakLauncher -Destination $targetLauncher -Force
         if (-not $SkipAclLock.IsPresent) {
             & icacls $targetLauncher /inheritance:r /grant:r 'Administrators:(F)' 'SYSTEM:(F)' "${RunnerAccount}:(RX)" | Out-Null
@@ -112,7 +216,8 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 $res = Invoke-ManualBackupRestore `
     -BackupDir $BackupDir `
-    -DefaultLauncherPath $LauncherPath `
+    -ApprovedLauncherPath $LauncherPath `
+    -ExpectedTaskName $TaskName `
     -RunnerAccount $ExpectedUser `
     -ApplyTaskXml {
         param($xmlText)

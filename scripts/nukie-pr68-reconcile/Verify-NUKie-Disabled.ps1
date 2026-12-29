@@ -164,25 +164,191 @@ function Assert-ProtectedAuditTokenAcl {
     }
 }
 
+function Assert-ExactDisabledRunnerTaskXml {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$TaskXml,
+        [string]$TaskState = '',
+        [string]$ExpectedNodeExe = 'C:\Program Files\RBLVNT-Node24\node.exe',
+        [string]$ExpectedLauncherPath = 'C:\opt\rblvnt-release-runner\disabled.cjs',
+        [string]$ExpectedStateDbPath = 'C:\ProgramData\rblvnt-release-runner\state.sqlite',
+        [string]$ExpectedUser = 'rblvnt-runner'
+    )
+    if ([string]::IsNullOrWhiteSpace($TaskXml)) {
+        throw 'Task XML validation failed: XML is empty.'
+    }
+    if ($TaskXml -match 'RELEASE_LAB_AUDIT_TOKEN\s*=|RELEASE_CLOUDFLARE_|PRIVATE_KEY|Bearer\s') {
+        throw 'Security guard triggered: inline secret-like string detected in scheduled task XML.'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TaskState) -and ($TaskState -cne 'Disabled')) {
+        throw "Task state validation failed: State='$TaskState' (expected 'Disabled')."
+    }
+
+    [xml]$doc = $TaskXml
+    if ($null -eq $doc.Task) {
+        throw 'Task XML validation failed: missing root <Task> element.'
+    }
+
+    $settingsNode = $doc.Task.SelectSingleNode("*[local-name()='Settings']")
+    $enabledNode  = if ($null -ne $settingsNode) { $settingsNode.SelectSingleNode("*[local-name()='Enabled']") } else { $null }
+    $enabled      = if ($null -ne $enabledNode) { [string]$enabledNode.InnerText } else { '' }
+    if ($enabled -cne 'false') {
+        throw "Task disabled-state validation failed: Settings.Enabled='$enabled' (expected 'false')."
+    }
+
+    $principalsNode = $doc.Task.SelectSingleNode("*[local-name()='Principals']")
+    if ($null -eq $principalsNode) {
+        throw 'Task XML validation failed: missing <Principals>.'
+    }
+    $principalNodes = @($principalsNode.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })
+    if ($principalNodes.Count -ne 1 -or $principalNodes[0].LocalName -cne 'Principal') {
+        throw "Task principal validation failed: expected exactly 1 <Principal> element, found $($principalNodes.Count)."
+    }
+    $pNode         = $principalNodes[0]
+    $userNode      = $pNode.SelectSingleNode("*[local-name()='UserId']")
+    $logonTypeNode = $pNode.SelectSingleNode("*[local-name()='LogonType']")
+    $runLevelNode  = $pNode.SelectSingleNode("*[local-name()='RunLevel']")
+    $userId        = if ($null -ne $userNode) { [string]$userNode.InnerText } else { '' }
+    $logonType     = if ($null -ne $logonTypeNode) { [string]$logonTypeNode.InnerText } else { '' }
+    $runLevel      = if ($null -ne $runLevelNode) { [string]$runLevelNode.InnerText } else { '' }
+    if ($userId -notmatch "(^|\\)$([regex]::Escape($ExpectedUser))$") {
+        throw "Task principal validation failed: UserId='$userId' (expected '$ExpectedUser')."
+    }
+    if ($logonType -cne 'S4U') {
+        throw "Task principal validation failed: LogonType='$logonType' (expected 'S4U')."
+    }
+    if ($runLevel -cne 'LeastPrivilege') {
+        throw "Task principal validation failed: RunLevel='$runLevel' (expected 'LeastPrivilege')."
+    }
+
+    $actionsNode = $doc.Task.SelectSingleNode("*[local-name()='Actions']")
+    if ($null -eq $actionsNode) {
+        throw 'Task XML validation failed: missing <Actions>.'
+    }
+    $actionNodes = @($actionsNode.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })
+    if ($actionNodes.Count -ne 1) {
+        throw "Task action validation failed: expected exactly 1 action, found $($actionNodes.Count)."
+    }
+    if ($actionNodes[0].LocalName -cne 'Exec') {
+        throw "Task action validation failed: expected single <Exec> action, found <$($actionNodes[0].LocalName)>."
+    }
+
+    $execNode = $actionNodes[0]
+    $cmdNodes  = @($execNode.SelectNodes("*[local-name()='Command']"))
+    $argsNodes = @($execNode.SelectNodes("*[local-name()='Arguments']"))
+    if ($cmdNodes.Count -ne 1) {
+        throw "Task executable validation failed: expected exactly 1 <Command>, found $($cmdNodes.Count)."
+    }
+    if ($argsNodes.Count -ne 1) {
+        throw "Task arguments validation failed: expected exactly 1 <Arguments>, found $($argsNodes.Count)."
+    }
+    $cmd  = [string]$cmdNodes[0].InnerText
+    $args = [string]$argsNodes[0].InnerText
+
+    $expectedQuotedNode = "`"$ExpectedNodeExe`""
+    if ($cmd -ine $ExpectedNodeExe -and $cmd -ine $expectedQuotedNode) {
+        throw "Task executable validation failed: Command='$cmd' (expected exact '$ExpectedNodeExe')."
+    }
+
+    $expectedQuotedArgs   = "`"$ExpectedLauncherPath`" `"$ExpectedStateDbPath`""
+    $expectedUnquotedArgs = "$ExpectedLauncherPath $ExpectedStateDbPath"
+    if ($args -ine $expectedQuotedArgs -and $args -ine $expectedUnquotedArgs) {
+        throw "Task arguments validation failed: Arguments='$args' (expected exact '$expectedQuotedArgs')."
+    }
+
+    return [pscustomobject]@{
+        ok          = $true
+        enabled     = $false
+        userId      = $userId
+        logonType   = $logonType
+        runLevel    = $runLevel
+        actionCount = 1
+        command     = $cmd
+        arguments   = $args
+    }
+}
+
 function Test-LoopbackPortClosed {
-    param([int]$Port = 8788)
-    $listening = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
-    if ($listening.Count -gt 0) {
+    param(
+        [int]$Port = 8788,
+        [int]$ConnectTimeoutMs = 3500,
+        [scriptblock]$GetActiveListeners = $null,
+        [scriptblock]$ProbeConnect = $null
+    )
+    if ($Port -lt 1 -or $Port -gt 65535 -or $ConnectTimeoutMs -lt 1) {
         return $false
     }
-    $tcp = New-Object System.Net.Sockets.TcpClient
+
+    # Step 1: Authoritative OS TCP listener query; any exception or null/inconclusive result fails closed.
     try {
-        $ar = $tcp.BeginConnect('127.0.0.1', $Port, $null, $null)
-        $connected = $ar.AsyncWaitHandle.WaitOne(400, $false) -and $tcp.Connected
-        if ($connected) {
-            try { $tcp.EndConnect($ar) } catch { }
+        $listeners = if ($null -ne $GetActiveListeners) {
+            & $GetActiveListeners
+        } else {
+            [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+        }
+    } catch {
+        return $false
+    }
+    if ($null -eq $listeners) {
+        return $false
+    }
+    foreach ($ep in @($listeners)) {
+        if ($null -eq $ep) { return $false }
+        $epPort = if ($ep.PSObject.Properties['Port']) {
+            $ep.Port
+        } elseif ($ep.PSObject.Properties['LocalPort']) {
+            $ep.LocalPort
+        } else {
             return $false
         }
-        return $true
+        if ([int]$epPort -eq $Port) {
+            return $false
+        }
+    }
+
+    # Step 2: Active loopback TCP connect probe requiring POSITIVE confirmation of closure
+    # (SocketError.ConnectionRefused within $ConnectTimeoutMs). Timeouts, successful connects,
+    # other socket errors, and unexpected exceptions all fail closed ($false).
+    if ($null -ne $ProbeConnect) {
+        try {
+            $probe = & $ProbeConnect $Port $ConnectTimeoutMs
+            if ($null -eq $probe) { return $false }
+            $pTimedOut = ($probe.PSObject.Properties['timedOut'] -and ($probe.timedOut -eq $true))
+            $pConnected = ($probe.PSObject.Properties['connected'] -and ($probe.connected -eq $true))
+            $pRefused = ($probe.PSObject.Properties['connectionRefused'] -and ($probe.connectionRefused -eq $true))
+            if ($pTimedOut -or $pConnected) { return $false }
+            return $pRefused
+        } catch {
+            return $false
+        }
+    }
+
+    $tcp = $null
+    try {
+        $tcp = New-Object System.Net.Sockets.TcpClient
+        $ar = $tcp.BeginConnect('127.0.0.1', $Port, $null, $null)
+        $signaled = $ar.AsyncWaitHandle.WaitOne($ConnectTimeoutMs, $false)
+        if (-not $signaled) {
+            return $false
+        }
+        try {
+            $tcp.EndConnect($ar)
+            return $false
+        } catch {
+            $ex = $_.Exception
+            while ($null -ne $ex.InnerException) { $ex = $ex.InnerException }
+            if (($ex -is [System.Net.Sockets.SocketException]) -and
+                ($ex.SocketErrorCode -eq [System.Net.Sockets.SocketError]::ConnectionRefused)) {
+                return $true
+            }
+            return $false
+        }
     } catch {
-        return $true
+        return $false
     } finally {
-        $tcp.Dispose()
+        if ($null -ne $tcp) {
+            try { $tcp.Dispose() } catch { }
+        }
     }
 }
 
@@ -247,7 +413,7 @@ function Invoke-FailClosedS4uCleanup {
         $errors.Add('Cleanup verification failed: scheduled task is not confirmed Disabled (Settings.Enabled=false).')
     }
     if (-not $portClosedOk) {
-        $errors.Add('Cleanup verification failed: loopback port 127.0.0.1:8788 is still open/listening.')
+        $errors.Add('Cleanup verification failed: loopback port 127.0.0.1:8788 could not be positively confirmed closed.')
     }
 
     return [pscustomobject]@{
@@ -315,36 +481,28 @@ if (-not ($checkObj.ok -eq $true -and $checkObj.enabled -eq $false -and $checkOb
 }
 Write-Output "PASS --check-config: $($checkJson.Trim())"
 
-Write-Output '=== 3. Scheduled Task Security Posture ==='
+Write-Output '=== 3. Exact Scheduled Task Security & Action Validation ==='
+$liveTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
 $taskXml = Export-ScheduledTask -TaskName $TaskName
-[xml]$doc = $taskXml
-$enabled   = $doc.Task.Settings.Enabled
-$userId    = $doc.Task.Principals.Principal.UserId
-$logonType = $doc.Task.Principals.Principal.LogonType
-$runLevel  = $doc.Task.Principals.Principal.RunLevel
-$cmd       = $doc.Task.Actions.Exec.Command
-$args      = $doc.Task.Actions.Exec.Arguments
-if ($enabled -ne 'false' -or $logonType -ne 'S4U' -or $runLevel -ne 'LeastPrivilege' -or $userId -notmatch "(^|\\)$ExpectedUser$") {
-    throw "Task security posture mismatch: Enabled=$enabled User=$userId Logon=$logonType Level=$runLevel"
-}
-if ($args -notlike '*disabled.cjs*') {
-    throw "Task arguments do not point to disabled.cjs: $args"
-}
-if ($taskXml -match 'RELEASE_LAB_AUDIT_TOKEN\s*=|Bearer\s|PRIVATE_KEY') {
-    throw 'Inline secret detected in task XML!'
-}
-Write-Output "PASS Task XML: Enabled=$enabled User=$userId LogonType=$logonType RunLevel=$runLevel"
-Write-Output "     Exec: $cmd $args"
+$taskCheck = Assert-ExactDisabledRunnerTaskXml `
+    -TaskXml $taskXml `
+    -TaskState $liveTask.State.ToString() `
+    -ExpectedNodeExe $NodeExe `
+    -ExpectedLauncherPath $LauncherPath `
+    -ExpectedStateDbPath $StateDbPath `
+    -ExpectedUser $ExpectedUser
+Write-Output "PASS Task XML: State=Disabled Enabled=false User=$($taskCheck.userId) LogonType=$($taskCheck.logonType) RunLevel=$($taskCheck.runLevel) Actions=$($taskCheck.actionCount)"
+Write-Output "     Exec: $($taskCheck.command) $($taskCheck.arguments)"
 
 Write-Output '=== 4. Audit Credential File ACL Proof (Consistent Fail-Closed Verification) ==='
 $aclResult = Assert-ProtectedAuditTokenAcl -Path $AuditTokenPath -RunnerAccount $ExpectedUser
 Write-Output "PASS Audit token ACL: protected=$($aclResult.protected), approved principals only, zero Deny rules, $ExpectedUser Read-only (size=$($aclResult.sizeBytes) bytes; contents never read)"
 
-Write-Output '=== 5. Port 127.0.0.1:8788 Idle Check ==='
+Write-Output '=== 5. Port 127.0.0.1:8788 Idle Check (Fail-Closed Positive Closure Confirmation) ==='
 if (-not (Test-LoopbackPortClosed -Port 8788)) {
-    throw 'Unexpected listener already active on 127.0.0.1:8788!'
+    throw 'Port 127.0.0.1:8788 could not be positively confirmed closed (listener active, timeout, or inconclusive check)!'
 }
-Write-Output 'PASS Port 127.0.0.1:8788 is closed (runner idle)'
+Write-Output 'PASS Port 127.0.0.1:8788 positively confirmed closed (zero listeners + ConnectionRefused)'
 
 if (-not $S4uAuthorized) {
     Write-Output "=== READ-ONLY VERIFICATION PASSED (task untouched; S4U drill requires -RunS4uDrill -AuthorizeS4uDrill '$RequiredS4uAuthToken') ==="
@@ -357,6 +515,17 @@ $principal = New-Object Security.Principal.WindowsPrincipal($id)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Authorized S4U drill requires an elevated Administrator session.'
 }
+
+# Re-confirm exact scheduled-task action/executable/arguments/security posture immediately before S4U drill
+$preDrillTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+$preDrillXml = Export-ScheduledTask -TaskName $TaskName
+[void](Assert-ExactDisabledRunnerTaskXml `
+    -TaskXml $preDrillXml `
+    -TaskState $preDrillTask.State.ToString() `
+    -ExpectedNodeExe $NodeExe `
+    -ExpectedLauncherPath $LauncherPath `
+    -ExpectedStateDbPath $StateDbPath `
+    -ExpectedUser $ExpectedUser)
 
 Write-Output '=== 6. Explicitly Authorized 2-Cycle Disabled S4U Drill (#548 parity, RELEASE_DISPATCHER_ENABLED=false) ==='
 for ($cycle = 1; $cycle -le 2; $cycle++) {
