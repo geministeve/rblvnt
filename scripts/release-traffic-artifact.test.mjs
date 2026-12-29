@@ -284,6 +284,20 @@ async function startTrafficMock(overrides = {}) {
         result: { id: PINNED_CF_TOKEN_ID, status: 'active', not_before: '2026-12-01T00:00:00Z', expires_on: '2027-02-15T00:00:00Z' },
       })
     }
+    if (m === 'GET' && p === `/cf/accounts/${PINNED_CF_ACCOUNT_ID}/tokens/permission_groups`) {
+      if (req.headers.authorization !== `Bearer ${TEST_CF_POLICY_VERIFIER_TOKEN}`) {
+        return send(403, { success: false })
+      }
+      return send(200, {
+        success: true,
+        result: [{
+          id: FIXTURE_CF_WORKER_EDITOR_GROUP_ID,
+          name: 'Individual Workers Editor',
+          scopes: ['com.cloudflare.edge.worker.script'],
+          is_selectable: true,
+        }],
+      })
+    }
     if (m === 'GET' && p === `/cf/accounts/${PINNED_CF_ACCOUNT_ID}/tokens/${PINNED_CF_TOKEN_ID}`) {
       if (req.headers.authorization !== `Bearer ${TEST_CF_POLICY_VERIFIER_TOKEN}`) {
         return send(403, { success: false })
