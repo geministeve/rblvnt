@@ -13,10 +13,17 @@ Covers:
    - Multi-failure single-pass collection (9+ simultaneous security, compatibility, prerequisite,
      and permission failures all collected together in one diagnostic run).
    - Real CLI subprocess execution of Diagnose-NUKie-PR68.ps1 validating human summary + JSON block.
-3. Launcher-only reconciliation & mutation-tracked rollback (Reconcile-NUKie-PR68.ps1 & Rollback-NUKie-PR68.ps1):
-   - Compliant task: DryRun, successful launcher-only install, automatic launcher rollback (both
-     existedBefore=true and existedBefore=false), and manual rollback all execute with ZERO
-     scheduled-task mutation calls.
+3. Launcher-only reconciliation & atomic mutation-tracked rollback (Reconcile-NUKie-PR68.ps1 & Rollback-NUKie-PR68.ps1):
+   - Compliant task: DryRun, successful launcher-only install, automatic launcher rollback,
+     and manual rollback all execute with ZERO scheduled-task mutation calls.
+   - Failure-injection durability matrix (not_attempted / attempted / completed / indeterminate):
+     1) Failure before replacement (0 restore writes, 0 task mutations).
+     2) Replacement failure with original launcher intact (0 restore writes, 0 task mutations).
+     3) Failed initial installation with no previous launcher (0 restore writes, 0 task mutations).
+     4) Successful replacement followed by validation failure (restores original / removes new).
+     5) Manifest persistence failure after replacement (live auto-rollback + post-crash manual rollback).
+     6) Unexpected launcher state (unknown hash or unexpected missing file) stops and reports
+        MANUAL INTERVENTION REQUIRED without overwriting or deleting target.
    - Noncompliant task (disabled.js, wrong WorkingDirectory, elevated RunLevel): stops fail-closed,
      reports discrepancy, and makes ZERO launcher, backup, or scheduled-task mutations.
    - Strict Boolean validation of launcherModified / taskModified and skip-when-unmodified rollback.
@@ -119,11 +126,28 @@ try {
         Invoke-Expression (Get-Fn $asts['Diagnose'] $fnName)
     }
     # Load Reconcile production helpers + launcher-only reconciliation entrypoint
-    foreach ($fnName in @('Assert-ValidSha256','Assert-ProtectedAuditTokenAcl','Resolve-IdentityToSid','Assert-LeastPrivilegeRunLevel','Assert-ExpectedTaskPrincipal','Assert-ExactDisabledRunnerTaskXml','Restore-LauncherFromBackupState','Invoke-LauncherOnlyReconciliation')) {
+    foreach ($fnName in @('Assert-ValidSha256','Assert-ProtectedAuditTokenAcl','Resolve-IdentityToSid','Assert-LeastPrivilegeRunLevel','Assert-ExpectedTaskPrincipal','Assert-ExactDisabledRunnerTaskXml','Resolve-LauncherRollbackDecision','Restore-LauncherFromBackupState','Invoke-LauncherOnlyReconciliation')) {
         Invoke-Expression (Get-Fn $asts['Reconcile'] $fnName)
+    }
+    # Wrap Restore-LauncherFromBackupState to count actual launcher restore/remove mutations while preserving real behavior
+    $realRestoreText = (Get-Fn $asts['Reconcile'] 'Restore-LauncherFromBackupState') -replace 'function Restore-LauncherFromBackupState', 'function Invoke-RealRestoreLauncherFromBackupState'
+    Invoke-Expression $realRestoreText
+    $script:launcherRestoreCalls = 0
+    function Restore-LauncherFromBackupState {
+        param(
+            [Parameter(Mandatory = $true)][string]$LauncherPath,
+            [Parameter(Mandatory = $true)][bool]$ExistedBefore,
+            [string]$BackupLauncherPath = '',
+            [string]$ExpectedBackupSha256 = '',
+            [string]$RunnerAccount = 'rblvnt-runner',
+            [switch]$SkipAclLock
+        )
+        $script:launcherRestoreCalls++
+        return (Invoke-RealRestoreLauncherFromBackupState -LauncherPath $LauncherPath -ExistedBefore $ExistedBefore -BackupLauncherPath $BackupLauncherPath -ExpectedBackupSha256 $ExpectedBackupSha256 -RunnerAccount $RunnerAccount -SkipAclLock:$SkipAclLock)
     }
     # Load rollback + verify helpers for fail-fast preservation checks
     Invoke-Expression (Get-Fn $asts['Rollback'] 'Resolve-ConstrainedBackupFile')
+    Invoke-Expression (Get-Fn $asts['Rollback'] 'Resolve-ManualLauncherRollbackDecision')
     Invoke-Expression (Get-Fn $asts['Rollback'] 'Invoke-ManualBackupRestore')
     Invoke-Expression (Get-Fn $asts['Verify'] 'Test-LoopbackPortClosed')
 
@@ -264,7 +288,7 @@ try {
     Assert-True ($script:taskMutationCalls -eq 0) 'Reconcile live install performed 0 scheduled-task mutation calls on compliant task'
     Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $recLauncher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $approvedLauncherSha) 'Reconcile live install wrote exact approved disabled.cjs SHA-256'
     $instManifest = [System.IO.File]::ReadAllText((Join-Path $instRes.backupDir 'backup-manifest.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-    Assert-True ($instManifest.schemaVersion -eq 2 -and $instManifest.reconciliationScope -eq 'launcher-only' -and ($instManifest.launcherModified -is [bool]) -and $instManifest.launcherModified -and ($instManifest.taskModified -is [bool]) -and (-not $instManifest.taskModified)) 'Backup manifest schema v2 records launcherModified=True and taskModified=False as strict Booleans'
+    Assert-True ($instManifest.schemaVersion -eq 2 -and $instManifest.reconciliationScope -eq 'launcher-only' -and $instManifest.launcherMutationState -eq 'completed' -and ($instManifest.launcherModified -is [bool]) -and $instManifest.launcherModified -and ($instManifest.taskModified -is [bool]) -and (-not $instManifest.taskModified)) 'Backup manifest schema v2 records launcherMutationState=completed, launcherModified=True, taskModified=False'
 
     # 3B.3 Manual rollback on launcher-only backup manifest: restores launcher, 0 task mutation calls
     $manualApplyTaskCalls = 0
@@ -276,28 +300,182 @@ try {
     Assert-True ($manualApplyTaskCalls -eq 0 -and $manualVerifyRoCalls -eq 1) "Manual rollback invoked 0 task mutations and 1 read-only task check (apply=$manualApplyTaskCalls, ro=$manualVerifyRoCalls)"
     Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $recLauncher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $origLauncherSha) 'Manual rollback restored exact original launcher SHA-256'
 
-    # 3B.4 Compliant task + Automatic launcher rollback on post-install --check-config failure (existedBefore=true): 0 task mutation calls
+    # 3B.4 Case 4: Successful replacement followed by validation failure (existedBefore=true): restores original, 0 task mutations
     $failCheckOverrides = $recBaseOverrides.Clone()
     $failCheckOverrides['RunCheckConfig'] = { param($n,$l,$d) [pscustomobject]@{ exitCode = 1; output = '{"ok":false,"error":"simulated_postcheck_failure"}' } }
     $script:taskMutationCalls = 0
+    $script:launcherRestoreCalls = 0
     Assert-Throws {
         Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
             -CodeRoot $recCodeRoot -LauncherPath $recLauncher -AuditTokenPath $mockTokenFile -HostOverrides $failCheckOverrides
-    } 'simulated_postcheck_failure' 'Reconcile automatic rollback rethrows primary post-install failure'
-    Assert-True ($script:taskMutationCalls -eq 0) 'Automatic launcher rollback (existedBefore=true) performed 0 scheduled-task mutation calls'
-    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $recLauncher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $origLauncherSha) 'Automatic launcher rollback restored exact original launcher bytes'
+    } 'simulated_postcheck_failure' 'Case 4a: Reconcile automatic rollback rethrows primary post-install failure'
+    Assert-True ($script:taskMutationCalls -eq 0 -and $script:launcherRestoreCalls -eq 1) "Case 4a: Automatic rollback invoked 1 launcher restore and 0 task mutations (restore=$($script:launcherRestoreCalls), task=$($script:taskMutationCalls))"
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $recLauncher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $origLauncherSha) 'Case 4a: Automatic launcher rollback restored exact original launcher bytes'
 
-    # 3B.5 Compliant task + Automatic launcher rollback when launcher did NOT previously exist: removes new launcher, 0 task mutation calls
+    # 3B.5 Case 4b: Successful initial install followed by validation failure (existedBefore=false): removes new launcher, 0 task mutations
     $freshCodeRoot = Join-Path $tmpRoot 'rec_fresh\rblvnt-release-runner'
     New-Item -ItemType Directory -Path $freshCodeRoot -Force | Out-Null
     $freshLauncher = Join-Path $freshCodeRoot 'disabled.cjs'
     $script:taskMutationCalls = 0
+    $script:launcherRestoreCalls = 0
     Assert-Throws {
         Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
             -CodeRoot $freshCodeRoot -LauncherPath $freshLauncher -AuditTokenPath $mockTokenFile -HostOverrides $failCheckOverrides
-    } 'simulated_postcheck_failure' 'Reconcile automatic rollback (existedBefore=false) rethrows primary failure'
-    Assert-True ($script:taskMutationCalls -eq 0) 'Automatic launcher rollback (existedBefore=false) performed 0 scheduled-task mutation calls'
-    Assert-True (-not (Test-Path -LiteralPath $freshLauncher)) 'Automatic launcher rollback removed newly installed launcher when none existed before'
+    } 'simulated_postcheck_failure' 'Case 4b: Reconcile automatic rollback (existedBefore=false) rethrows primary failure'
+    Assert-True ($script:taskMutationCalls -eq 0 -and $script:launcherRestoreCalls -eq 1) "Case 4b: Automatic rollback invoked 1 launcher removal and 0 task mutations (restore=$($script:launcherRestoreCalls), task=$($script:taskMutationCalls))"
+    Assert-True (-not (Test-Path -LiteralPath $freshLauncher)) 'Case 4b: Automatic launcher rollback removed newly installed launcher when none existed before'
+
+    # --- 3C. Failure-Injection Durability Matrix (Cases 1, 2, 3, 5, 6) ---
+
+    # Case 1: Failure BEFORE replacement (staging fails; launcherMutationState=not_attempted) -> 0 restore writes, 0 task mutations
+    $fi1Root = Join-Path $tmpRoot 'fi1_pre_replace\rblvnt-release-runner'
+    New-Item -ItemType Directory -Path $fi1Root -Force | Out-Null
+    $fi1Launcher = Join-Path $fi1Root 'disabled.cjs'
+    [System.IO.File]::WriteAllText($fi1Launcher, $origLauncherContent, $utf8NoBom)
+    $fi1Overrides = $recBaseOverrides.Clone()
+    $fi1Overrides['WriteStagingFile'] = { param($sp,$b) throw 'simulated_pre_replace_staging_error' }
+    $script:taskMutationCalls = 0; $script:launcherRestoreCalls = 0
+    Assert-Throws {
+        Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+            -CodeRoot $fi1Root -LauncherPath $fi1Launcher -AuditTokenPath $mockTokenFile -HostOverrides $fi1Overrides
+    } 'simulated_pre_replace_staging_error' 'Case 1: Failure before replacement rethrows staging error'
+    Assert-True ($script:launcherRestoreCalls -eq 0 -and $script:taskMutationCalls -eq 0) "Case 1: Failure before replacement performed 0 launcher restores and 0 task mutations (restore=$($script:launcherRestoreCalls), task=$($script:taskMutationCalls))"
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $fi1Launcher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $origLauncherSha) 'Case 1: Original launcher remained untouched'
+    $fi1BakDir = (Get-ChildItem -LiteralPath $fi1Root -Directory -Filter 'backup-launcher-pr68-*' | Select-Object -First 1).FullName
+    $fi1Man = [System.IO.File]::ReadAllText((Join-Path $fi1BakDir 'backup-manifest.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-True ($fi1Man.launcherMutationState -eq 'not_attempted' -and (-not $fi1Man.launcherModified) -and (-not $fi1Man.taskModified)) 'Case 1: Manifest records launcherMutationState=not_attempted and launcherModified=False'
+    $fi1ManRbTask = 0
+    $fi1ManRb = Invoke-ManualBackupRestore -BackupDir $fi1BakDir -ApprovedLauncherPath $fi1Launcher -SkipAclLock -ApplyTaskXml { param($x) $script:fi1ManRbTask++ }
+    Assert-True ($fi1ManRb.launcherAction -eq 'skipped_not_modified' -and $fi1ManRb.taskAction -eq 'skipped_not_modified' -and $fi1ManRbTask -eq 0) 'Case 1: Manual rollback on not_attempted manifest skips both launcher and task'
+
+    # Case 2: Replacement failure with original launcher intact -> indeterminate verified intact -> 0 restore writes, 0 task mutations
+    $fi2Root = Join-Path $tmpRoot 'fi2_replace_intact\rblvnt-release-runner'
+    New-Item -ItemType Directory -Path $fi2Root -Force | Out-Null
+    $fi2Launcher = Join-Path $fi2Root 'disabled.cjs'
+    [System.IO.File]::WriteAllText($fi2Launcher, $origLauncherContent, $utf8NoBom)
+    $fi2Overrides = $recBaseOverrides.Clone()
+    $fi2Overrides['ReplaceLauncher'] = { param($sp,$lp,$pt,$ex) throw 'simulated_replace_sharing_violation' }
+    $script:taskMutationCalls = 0; $script:launcherRestoreCalls = 0
+    Assert-Throws {
+        Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+            -CodeRoot $fi2Root -LauncherPath $fi2Launcher -AuditTokenPath $mockTokenFile -HostOverrides $fi2Overrides
+    } 'simulated_replace_sharing_violation' 'Case 2: Replacement failure with intact original rethrows replacement error'
+    Assert-True ($script:launcherRestoreCalls -eq 0 -and $script:taskMutationCalls -eq 0) "Case 2: Replacement failure with intact original performed 0 unnecessary restores and 0 task mutations (restore=$($script:launcherRestoreCalls), task=$($script:taskMutationCalls))"
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $fi2Launcher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $origLauncherSha) 'Case 2: Original launcher SHA-256 confirmed intact'
+    $fi2BakDir = (Get-ChildItem -LiteralPath $fi2Root -Directory -Filter 'backup-launcher-pr68-*' | Select-Object -First 1).FullName
+    $fi2Man = [System.IO.File]::ReadAllText((Join-Path $fi2BakDir 'backup-manifest.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-True ($fi2Man.launcherMutationState -eq 'indeterminate' -and (-not $fi2Man.launcherModified) -and (-not $fi2Man.taskModified)) 'Case 2: Manifest records launcherMutationState=indeterminate and launcherModified=False'
+    $fi2ManRbTask = 0
+    $fi2ManRb = Invoke-ManualBackupRestore -BackupDir $fi2BakDir -ApprovedLauncherPath $fi2Launcher -SkipAclLock -ApplyTaskXml { param($x) $script:fi2ManRbTask++ }
+    Assert-True ($fi2ManRb.launcherAction -eq 'skipped_original_intact' -and $fi2ManRb.taskAction -eq 'skipped_not_modified' -and $fi2ManRbTask -eq 0) 'Case 2: Manual rollback on indeterminate manifest verifies original intact and skips write'
+
+    # Case 3: Failed initial installation with NO previous launcher -> absent verified -> 0 restore/remove writes, 0 task mutations
+    $fi3Root = Join-Path $tmpRoot 'fi3_init_fail\rblvnt-release-runner'
+    New-Item -ItemType Directory -Path $fi3Root -Force | Out-Null
+    $fi3Launcher = Join-Path $fi3Root 'disabled.cjs'
+    $fi3Overrides = $recBaseOverrides.Clone()
+    $fi3Overrides['ReplaceLauncher'] = { param($sp,$lp,$pt,$ex) throw 'simulated_initial_move_failure' }
+    $script:taskMutationCalls = 0; $script:launcherRestoreCalls = 0
+    Assert-Throws {
+        Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+            -CodeRoot $fi3Root -LauncherPath $fi3Launcher -AuditTokenPath $mockTokenFile -HostOverrides $fi3Overrides
+    } 'simulated_initial_move_failure' 'Case 3: Failed initial install rethrows move error'
+    Assert-True ($script:launcherRestoreCalls -eq 0 -and $script:taskMutationCalls -eq 0 -and (-not (Test-Path -LiteralPath $fi3Launcher))) "Case 3: Failed initial install performed 0 restore writes, 0 task mutations, target absent (restore=$($script:launcherRestoreCalls))"
+    $fi3BakDir = (Get-ChildItem -LiteralPath $fi3Root -Directory -Filter 'backup-launcher-pr68-*' | Select-Object -First 1).FullName
+    $fi3ManRbTask = 0
+    $fi3ManRb = Invoke-ManualBackupRestore -BackupDir $fi3BakDir -ApprovedLauncherPath $fi3Launcher -SkipAclLock -ApplyTaskXml { param($x) $script:fi3ManRbTask++ }
+    Assert-True ($fi3ManRb.launcherAction -eq 'skipped_already_absent' -and $fi3ManRb.taskAction -eq 'skipped_not_modified' -and $fi3ManRbTask -eq 0) 'Case 3: Manual rollback on failed initial install confirms absent and skips mutation'
+
+    # Case 5: Manifest persistence failure AFTER replacement (live auto-rollback + post-crash manual recovery)
+    $fi5Root = Join-Path $tmpRoot 'fi5_manifest_fail\rblvnt-release-runner'
+    New-Item -ItemType Directory -Path $fi5Root -Force | Out-Null
+    $fi5Launcher = Join-Path $fi5Root 'disabled.cjs'
+    [System.IO.File]::WriteAllText($fi5Launcher, $origLauncherContent, $utf8NoBom)
+    $fi5Overrides = $recBaseOverrides.Clone()
+    $fi5Overrides['WriteManifest'] = {
+        param($mp,$mo,$stage)
+        if ($stage -eq 'completed') { throw 'simulated_manifest_persist_failure_after_replace' }
+        [System.IO.File]::WriteAllText($mp, ($mo | ConvertTo-Json -Depth 4), $utf8NoBom)
+    }
+    $script:taskMutationCalls = 0; $script:launcherRestoreCalls = 0
+    Assert-Throws {
+        Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+            -CodeRoot $fi5Root -LauncherPath $fi5Launcher -AuditTokenPath $mockTokenFile -HostOverrides $fi5Overrides
+    } 'simulated_manifest_persist_failure_after_replace' 'Case 5a: Manifest persistence failure after replacement rethrows error'
+    Assert-True ($script:launcherRestoreCalls -eq 1 -and $script:taskMutationCalls -eq 0) "Case 5a: Live auto-rollback restored launcher despite manifest persistence failure with 0 task mutations (restore=$($script:launcherRestoreCalls), task=$($script:taskMutationCalls))"
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $fi5Launcher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $origLauncherSha) 'Case 5a: Original launcher restored cleanly after manifest persistence failure'
+    $fi5BakDir = (Get-ChildItem -LiteralPath $fi5Root -Directory -Filter 'backup-launcher-pr68-*' | Select-Object -First 1).FullName
+    $fi5ManDisk = [System.IO.File]::ReadAllText((Join-Path $fi5BakDir 'backup-manifest.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-True ($fi5ManDisk.launcherMutationState -eq 'attempted' -and (-not $fi5ManDisk.launcherModified)) 'Case 5a: On-disk manifest preserved pre-replace attempted state for crash recovery'
+
+    # Case 5b: Crash recovery via manual Rollback-NUKie-PR68.ps1 when process died between File.Replace and manifest persist
+    Copy-Item -LiteralPath $launcherPath -Destination $fi5Launcher -Force
+    $fi5CrashTaskCalls = 0
+    $fi5CrashRb = Invoke-ManualBackupRestore -BackupDir $fi5BakDir -ApprovedLauncherPath $fi5Launcher -SkipAclLock -ApplyTaskXml { param($x) $script:fi5CrashTaskCalls++ }
+    Assert-True ($fi5CrashRb.ok -and $fi5CrashRb.launcherMutationState -eq 'attempted' -and $fi5CrashRb.launcherAction -eq "restored:$origLauncherSha" -and $fi5CrashRb.taskAction -eq 'skipped_not_modified' -and $fi5CrashTaskCalls -eq 0) 'Case 5b: Crash-recovery manual rollback detected approved launcher under attempted manifest and restored original with 0 task mutations'
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $fi5Launcher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $origLauncherSha) 'Case 5b: Crash-recovery manual rollback restored exact original SHA-256'
+
+    # Case 6: Unexpected launcher states requiring MANUAL INTERVENTION (unknown hash & unexpected missing) -> stop WITHOUT overwriting!
+    $fi6Root = Join-Path $tmpRoot 'fi6_unexpected\rblvnt-release-runner'
+    New-Item -ItemType Directory -Path $fi6Root -Force | Out-Null
+    $fi6Launcher = Join-Path $fi6Root 'disabled.cjs'
+    [System.IO.File]::WriteAllText($fi6Launcher, $origLauncherContent, $utf8NoBom)
+    $corruptContent = '// unexpected third-party or corrupted launcher content'
+    $fi6Overrides = $recBaseOverrides.Clone()
+    $fi6Overrides['ReplaceLauncher'] = {
+        param($sp,$lp,$pt,$ex)
+        [System.IO.File]::WriteAllText($lp, $corruptContent, $utf8NoBom)
+        throw 'simulated_ambiguous_replace_corruption'
+    }
+    $script:taskMutationCalls = 0; $script:launcherRestoreCalls = 0
+    Assert-Throws {
+        Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+            -CodeRoot $fi6Root -LauncherPath $fi6Launcher -AuditTokenPath $mockTokenFile -HostOverrides $fi6Overrides
+    } 'MANUAL INTERVENTION REQUIRED.*matches neither original.*nor approved' 'Case 6a: Unexpected launcher hash stops and reports MANUAL INTERVENTION REQUIRED'
+    Assert-True ($script:launcherRestoreCalls -eq 0 -and $script:taskMutationCalls -eq 0) "Case 6a: Unexpected launcher hash performed 0 overwrite restores and 0 task mutations (restore=$($script:launcherRestoreCalls), task=$($script:taskMutationCalls))"
+    $corruptSha = (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $fi6Launcher -Algorithm SHA256).Hash.ToLowerInvariant()
+    Assert-True ([System.IO.File]::ReadAllText($fi6Launcher, [System.Text.Encoding]::UTF8) -ceq $corruptContent) 'Case 6a: Unexpected launcher file was NOT overwritten during auto-rollback'
+    $fi6BakDir = (Get-ChildItem -LiteralPath $fi6Root -Directory -Filter 'backup-launcher-pr68-*' | Select-Object -First 1).FullName
+    $fi6ManTaskCalls = 0
+    Assert-Throws {
+        Invoke-ManualBackupRestore -BackupDir $fi6BakDir -ApprovedLauncherPath $fi6Launcher -SkipAclLock -ApplyTaskXml { param($x) $script:fi6ManTaskCalls++ }
+    } 'MANUAL INTERVENTION REQUIRED.*matches neither original.*nor approved' 'Case 6b: Manual rollback also refuses to overwrite unexpected launcher hash'
+    Assert-True ($fi6ManTaskCalls -eq 0 -and ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $fi6Launcher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $corruptSha)) 'Case 6b: Manual rollback preserved unexpected launcher file and performed 0 task mutations'
+
+    # Case 6c: Unexpected missing target when existedBefore=true -> stop WITHOUT blind overwrite
+    $fi6MissRoot = Join-Path $tmpRoot 'fi6_missing\rblvnt-release-runner'
+    New-Item -ItemType Directory -Path $fi6MissRoot -Force | Out-Null
+    $fi6MissLauncher = Join-Path $fi6MissRoot 'disabled.cjs'
+    [System.IO.File]::WriteAllText($fi6MissLauncher, $origLauncherContent, $utf8NoBom)
+    $fi6MissOverrides = $recBaseOverrides.Clone()
+    $fi6MissOverrides['ReplaceLauncher'] = {
+        param($sp,$lp,$pt,$ex)
+        Remove-Item -LiteralPath $lp -Force
+        throw 'simulated_ambiguous_replace_target_missing'
+    }
+    $script:taskMutationCalls = 0; $script:launcherRestoreCalls = 0
+    Assert-Throws {
+        Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+            -CodeRoot $fi6MissRoot -LauncherPath $fi6MissLauncher -AuditTokenPath $mockTokenFile -HostOverrides $fi6MissOverrides
+    } 'MANUAL INTERVENTION REQUIRED.*missing' 'Case 6c: Unexpected missing launcher stops and reports MANUAL INTERVENTION REQUIRED'
+    Assert-True ($script:launcherRestoreCalls -eq 0 -and $script:taskMutationCalls -eq 0 -and (-not (Test-Path -LiteralPath $fi6MissLauncher))) 'Case 6c: Unexpected missing launcher performed 0 blind restores and 0 task mutations'
+
+    # Case 6d: Unexpected unknown file when existedBefore=false -> manual rollback refuses to delete it
+    $fi6UnkNewRoot = Join-Path $tmpRoot 'fi6_unk_new\rblvnt-release-runner'
+    New-Item -ItemType Directory -Path $fi6UnkNewRoot -Force | Out-Null
+    $fi6UnkNewLauncher = Join-Path $fi6UnkNewRoot 'disabled.cjs'
+    $fi6UnkNewOverrides = $recBaseOverrides.Clone()
+    $fi6UnkNewOverrides['ReplaceLauncher'] = {
+        param($sp,$lp,$pt,$ex)
+        [System.IO.File]::WriteAllText($lp, $corruptContent, $utf8NoBom)
+        throw 'simulated_ambiguous_initial_install_unknown_file'
+    }
+    $script:taskMutationCalls = 0; $script:launcherRestoreCalls = 0
+    Assert-Throws {
+        Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+            -CodeRoot $fi6UnkNewRoot -LauncherPath $fi6UnkNewLauncher -AuditTokenPath $mockTokenFile -HostOverrides $fi6UnkNewOverrides
+    } 'MANUAL INTERVENTION REQUIRED.*unknown SHA-256' 'Case 6d: Unexpected unknown file on initial install stops and reports MANUAL INTERVENTION REQUIRED'
+    Assert-True ($script:launcherRestoreCalls -eq 0 -and $script:taskMutationCalls -eq 0 -and (Test-Path -LiteralPath $fi6UnkNewLauncher)) 'Case 6d: Unexpected unknown file was NOT deleted and performed 0 task mutations'
 
     # 3B.6 Noncompliant task (disabled.js, wrong WorkingDirectory, elevated RunLevel): stops fail-closed with 0 launcher/backup/task mutations
     $ncCodeRoot = Join-Path $tmpRoot 'rec_noncomp\rblvnt-release-runner'

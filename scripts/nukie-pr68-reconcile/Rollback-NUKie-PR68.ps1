@@ -6,15 +6,19 @@ Manual rollback script for NUKie PR #68 launcher & scheduled task reconciliation
 Restores ONLY components recorded as actually modified in backup-manifest.json:
 - Enforces the fixed, approved launcher destination C:\opt\rblvnt-release-runner\disabled.cjs and
   rejects mismatched manifest destinations before any filesystem mutation.
-- Validates launcherExistedBefore, launcherModified, and taskModified as actual Booleans and
-  constrains backup filenames to their exact expected locations within BackupDir
+- Validates launcherExistedBefore, launcherModified, taskModified (actual Booleans), and
+  launcherMutationState (not_attempted | attempted | completed | indeterminate) and constrains
+  backup filenames to their exact expected locations within BackupDir
   (RBLVNT-Disabled-Runner.xml and disabled.cjs.bak).
 - Verifies backup-manifest.json and backup file SHA-256 integrity before mutating anything.
-- If launcherModified=true and launcherExistedBefore=true: restores disabled.cjs.bak, verifies
-  restored SHA-256, and locks (RX) ACL.
-- If launcherModified=true and launcherExistedBefore=false: removes newly installed disabled.cjs
-  and verifies it is absent.
-- If launcherModified=false: skips launcher filesystem mutation.
+- For attempted, indeterminate, or completed launcher mutations (including crash recovery between
+  replacement and manifest persistence): verifies actual on-disk launcher hash against original
+  and approved SHA-256 hashes before mutating.
+  - Restores/removes ONLY when actual on-disk launcher matches approved SHA-256.
+  - Skips unnecessary writes when original launcher is intact (or still absent when existedBefore=false).
+  - Stops fail-closed and reports MANUAL INTERVENTION REQUIRED without overwriting or deleting
+    unexpected or unverifiable launcher states.
+- If launcherMutationState=not_attempted: skips launcher filesystem mutation.
 - If taskModified=false (launcher-only reconciliation): skips all scheduled-task registration,
   modification, and disabling operations, and performs a read-only Disabled-state verification.
 - If taskModified=true (legacy manifests): restores original RBLVNT-Disabled-Runner.xml, disables
@@ -65,6 +69,133 @@ function Resolve-ConstrainedBackupFile {
         throw "Refusing backup file '$resolved': reparse points/symlinks are prohibited."
     }
     return $resolved
+}
+
+function Resolve-ManualLauncherRollbackDecision {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$LauncherPath,
+        [Parameter(Mandatory = $true)]
+        [bool]$ExistedBefore,
+        [AllowNull()]
+        [string]$OriginalSha256 = $null,
+        [AllowNull()]
+        [string]$ApprovedSha256 = $null,
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('not_attempted', 'attempted', 'completed', 'indeterminate')]
+        [string]$MutationState
+    )
+    if ($MutationState -eq 'not_attempted') {
+        return [pscustomobject]@{
+            decision       = 'skip_not_attempted'
+            requiresAction = $false
+            actualState    = 'not_inspected_not_attempted'
+            actualSha256   = $null
+            detail         = 'Replacement was never attempted; skipping launcher restoration.'
+        }
+    }
+
+    $normOrig = if (-not [string]::IsNullOrWhiteSpace($OriginalSha256)) { $OriginalSha256.Trim().ToLowerInvariant() } else { $null }
+    $normAppr = if (-not [string]::IsNullOrWhiteSpace($ApprovedSha256)) { $ApprovedSha256.Trim().ToLowerInvariant() } else { $null }
+
+    $exists = $false
+    $actualSha = $null
+    try {
+        if (Test-Path -LiteralPath $LauncherPath) {
+            $item = Get-Item -LiteralPath $LauncherPath -Force -ErrorAction Stop
+            if ($item.PSIsContainer) {
+                return [pscustomobject]@{
+                    decision       = 'manual_intervention_required'
+                    requiresAction = $false
+                    actualState    = 'unexpected_directory'
+                    actualSha256   = $null
+                    detail         = "Unexpected launcher state: '$LauncherPath' is a directory. Refusing to overwrite or remove."
+                }
+            }
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                return [pscustomobject]@{
+                    decision       = 'manual_intervention_required'
+                    requiresAction = $false
+                    actualState    = 'unexpected_reparse_point'
+                    actualSha256   = $null
+                    detail         = "Unexpected launcher state: '$LauncherPath' is a reparse point/symlink. Refusing to overwrite or remove."
+                }
+            }
+            $exists = $true
+            $actualSha = (Get-FileHash -LiteralPath $LauncherPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        }
+    } catch {
+        return [pscustomobject]@{
+            decision       = 'manual_intervention_required'
+            requiresAction = $false
+            actualState    = 'unverifiable'
+            actualSha256   = $null
+            detail         = "Unable to verify actual launcher state at '$LauncherPath' ($($_.Exception.Message)). Refusing to overwrite or remove."
+        }
+    }
+
+    if ($ExistedBefore) {
+        if (-not $exists) {
+            return [pscustomobject]@{
+                decision       = 'manual_intervention_required'
+                requiresAction = $false
+                actualState    = 'unexpected_missing'
+                actualSha256   = $null
+                detail         = "Unexpected launcher state: prior launcher existed (SHA256=$normOrig) but '$LauncherPath' is missing (mutationState=$MutationState). Refusing blind overwrite; manual intervention required."
+            }
+        }
+        if ($normOrig -and ($actualSha -ceq $normOrig)) {
+            return [pscustomobject]@{
+                decision       = 'skip_original_intact'
+                requiresAction = $false
+                actualState    = 'original_intact'
+                actualSha256   = $actualSha
+                detail         = "Actual launcher SHA-256 ($actualSha) already matches original backup hash; skipping unnecessary restoration."
+            }
+        }
+        if ($normAppr -and ($actualSha -ceq $normAppr)) {
+            return [pscustomobject]@{
+                decision       = 'restore_from_backup'
+                requiresAction = $true
+                actualState    = 'approved_installed'
+                actualSha256   = $actualSha
+                detail         = "Actual launcher SHA-256 ($actualSha) matches approved PR #68 hash (mutationState=$MutationState); restoring original backup."
+            }
+        }
+        return [pscustomobject]@{
+            decision       = 'manual_intervention_required'
+            requiresAction = $false
+            actualState    = 'unexpected_hash'
+            actualSha256   = $actualSha
+            detail         = "Unexpected launcher state at '$LauncherPath': actual SHA-256=$actualSha matches neither original ($normOrig) nor approved ($normAppr). Refusing to overwrite; manual intervention required."
+        }
+    } else {
+        if (-not $exists) {
+            return [pscustomobject]@{
+                decision       = 'skip_already_absent'
+                requiresAction = $false
+                actualState    = 'absent_as_before'
+                actualSha256   = $null
+                detail         = "No prior launcher existed and '$LauncherPath' is absent; nothing to remove."
+            }
+        }
+        if ($normAppr -and ($actualSha -ceq $normAppr)) {
+            return [pscustomobject]@{
+                decision       = 'remove_new_launcher'
+                requiresAction = $true
+                actualState    = 'approved_installed'
+                actualSha256   = $actualSha
+                detail         = "Actual launcher SHA-256 ($actualSha) matches approved PR #68 hash (no prior launcher existed, mutationState=$MutationState); removing newly installed launcher."
+            }
+        }
+        return [pscustomobject]@{
+            decision       = 'manual_intervention_required'
+            requiresAction = $false
+            actualState    = 'unexpected_hash'
+            actualSha256   = $actualSha
+            detail         = "Unexpected launcher state at '$LauncherPath': no prior launcher existed, but file is present with unknown SHA-256=$actualSha (expected absent or approved $normAppr). Refusing to delete or overwrite; manual intervention required."
+        }
+    }
 }
 
 function Invoke-ManualBackupRestore {
@@ -135,6 +266,20 @@ function Invoke-ManualBackupRestore {
         $taskModified = $true
     }
 
+    $validStates = @('not_attempted', 'attempted', 'completed', 'indeterminate')
+    $mutStateProp = $manifest.PSObject.Properties['launcherMutationState']
+    if ($null -ne $mutStateProp -and $null -ne $mutStateProp.Value) {
+        if (-not ($mutStateProp.Value -is [string]) -or ($validStates -notcontains $mutStateProp.Value)) {
+            throw "Backup manifest invalid: 'launcherMutationState' must be one of: not_attempted, attempted, completed, indeterminate (got '$($mutStateProp.Value)')."
+        }
+        $launcherMutationState = [string]$mutStateProp.Value
+    } else {
+        $launcherMutationState = if ($launcherModified) { 'completed' } else { 'not_attempted' }
+    }
+    if ($launcherModified -and ($launcherMutationState -eq 'not_attempted')) {
+        throw "Backup manifest invalid: contradictory launcherModified=true with launcherMutationState='not_attempted'."
+    }
+
     # 2. Validate taskName if present
     $taskNameProp = $manifest.PSObject.Properties['taskName']
     if ($null -ne $taskNameProp -and $null -ne $taskNameProp.Value) {
@@ -155,6 +300,19 @@ function Invoke-ManualBackupRestore {
         throw "Backup manifest destination mismatch: '$manifestLauncher' is not the approved destination '$canonicalApproved'."
     }
     $targetLauncher = $canonicalApproved
+
+    # 3B. Validate approvedLauncherSha256 (required to verify actual on-disk state whenever mutation was attempted/completed/indeterminate)
+    $approvedShaProp = $manifest.PSObject.Properties['approvedLauncherSha256']
+    $approvedLauncherSha = $null
+    if ($null -ne $approvedShaProp -and $null -ne $approvedShaProp.Value) {
+        if (-not ($approvedShaProp.Value -is [string]) -or ($approvedShaProp.Value.Trim() -notmatch '^[0-9a-fA-F]{64}$')) {
+            throw 'Backup manifest invalid: approvedLauncherSha256 must be a 64-character hex SHA-256.'
+        }
+        $approvedLauncherSha = $approvedShaProp.Value.Trim().ToLowerInvariant()
+    }
+    if ($launcherMutationState -ne 'not_attempted' -and [string]::IsNullOrWhiteSpace($approvedLauncherSha)) {
+        throw "Backup manifest invalid: 'approvedLauncherSha256' is required to verify actual launcher state when launcherMutationState='$launcherMutationState'."
+    }
 
     # 4. Constrain task XML backup file strictly to BackupDir\RBLVNT-Disabled-Runner.xml and verify SHA-256
     $taskXmlFileProp = $manifest.PSObject.Properties['taskXmlBackupFile']
@@ -209,10 +367,25 @@ function Invoke-ManualBackupRestore {
         }
     }
 
-    # All manifest, destination, containment, and SHA-256 checks passed; restore ONLY modified components
-    $launcherAction = 'skipped_not_modified'
-    if ($launcherModified) {
-        if ($existedBefore) {
+    # All manifest, destination, containment, and SHA-256 checks passed; verify actual on-disk state and restore ONLY when necessary
+    $launcherAction = 'skipped_not_attempted'
+    if ($launcherMutationState -eq 'not_attempted') {
+        $launcherAction = 'skipped_not_modified'
+    } else {
+        $decision = Resolve-ManualLauncherRollbackDecision `
+            -LauncherPath $targetLauncher `
+            -ExistedBefore $existedBefore `
+            -OriginalSha256 $actualBakSha `
+            -ApprovedSha256 $approvedLauncherSha `
+            -MutationState $launcherMutationState
+
+        if ($decision.decision -eq 'manual_intervention_required') {
+            throw "MANUAL INTERVENTION REQUIRED: $($decision.detail)"
+        } elseif ($decision.decision -eq 'skip_original_intact') {
+            $launcherAction = 'skipped_original_intact'
+        } elseif ($decision.decision -eq 'skip_already_absent') {
+            $launcherAction = 'skipped_already_absent'
+        } elseif ($decision.decision -eq 'restore_from_backup') {
             Copy-Item -LiteralPath $bakLauncher -Destination $targetLauncher -Force
             if (-not $SkipAclLock.IsPresent) {
                 & icacls $targetLauncher /inheritance:r /grant:r 'Administrators:(F)' 'SYSTEM:(F)' "${RunnerAccount}:(RX)" | Out-Null
@@ -223,7 +396,7 @@ function Invoke-ManualBackupRestore {
                 throw "Restored launcher SHA-256 verification failed ($restoredSha != $actualBakSha)"
             }
             $launcherAction = "restored:$restoredSha"
-        } else {
+        } elseif ($decision.decision -eq 'remove_new_launcher') {
             if (Test-Path -LiteralPath $targetLauncher) {
                 Remove-Item -LiteralPath $targetLauncher -Force
             }
@@ -250,6 +423,7 @@ function Invoke-ManualBackupRestore {
     return [pscustomobject]@{
         ok                    = $true
         launcherExistedBefore = $existedBefore
+        launcherMutationState = $launcherMutationState
         launcherModified      = $launcherModified
         taskModified          = $taskModified
         launcherPath          = $targetLauncher
@@ -296,4 +470,4 @@ $res = Invoke-ManualBackupRestore `
         }
     }
 
-Write-Output "OK  Rollback complete: launcherExistedBefore=$($res.launcherExistedBefore) launcherModified=$($res.launcherModified) launcherAction=$($res.launcherAction) taskModified=$($res.taskModified) taskAction=$($res.taskAction) task=$TaskName (Disabled)"
+Write-Output "OK  Rollback complete: launcherExistedBefore=$($res.launcherExistedBefore) launcherMutationState=$($res.launcherMutationState) launcherModified=$($res.launcherModified) launcherAction=$($res.launcherAction) taskModified=$($res.taskModified) taskAction=$($res.taskAction) task=$TaskName (Disabled)"

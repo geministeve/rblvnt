@@ -18,12 +18,14 @@ launcher-only reconciliation of C:\opt\rblvnt-release-runner\disabled.cjs agains
 - If compliant: skips all scheduled-task registration, modification, and disabling operations.
 - If noncompliant: stops fail-closed and reports the exact discrepancy without attempting any
   scheduled-task or launcher mutation.
-- Tracks actual mutations explicitly (launcherModified, taskModified=false) in backup-manifest.json
-  alongside disabled.cjs.bak (if present) and a read-only RBLVNT-Disabled-Runner.xml snapshot.
+- Tracks actual launcher mutation state explicitly (not_attempted -> attempted -> completed /
+  indeterminate) with launcherModified=true recorded ONLY immediately after confirmed replacement,
+  preserving crash recovery if execution stops between replacement and manifest persistence.
 - Atomically installs disabled.cjs (with read-only RX ACL) and validates post-install integrity,
   read-only task compliance, and --check-config.
-- On any failure, automatic rollback restores ONLY components recorded as actually modified
-  (launcher only; never attempts scheduled-task registration or mutation).
+- On any failure, verifies actual on-disk launcher state against original and approved hashes,
+  restores ONLY when necessary, stops and reports unexpected/unverifiable states without
+  overwriting them, and NEVER attempts scheduled-task registration or mutation.
 - Supports -DryRun for strictly read-only inspection before applying.
 #>
 [CmdletBinding()]
@@ -431,6 +433,133 @@ function Assert-ExactDisabledRunnerTaskXml {
     }
 }
 
+function Resolve-LauncherRollbackDecision {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$LauncherPath,
+        [Parameter(Mandatory = $true)]
+        [bool]$ExistedBefore,
+        [AllowNull()]
+        [string]$OriginalSha256 = $null,
+        [Parameter(Mandatory = $true)]
+        [string]$ApprovedSha256,
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('not_attempted', 'attempted', 'completed', 'indeterminate')]
+        [string]$MutationState
+    )
+    if ($MutationState -eq 'not_attempted') {
+        return [pscustomobject]@{
+            decision       = 'skip_not_attempted'
+            requiresAction = $false
+            actualState    = 'not_inspected_not_attempted'
+            actualSha256   = $null
+            detail         = 'Replacement was never attempted; skipping launcher restoration.'
+        }
+    }
+
+    $normOrig = if (-not [string]::IsNullOrWhiteSpace($OriginalSha256)) { $OriginalSha256.Trim().ToLowerInvariant() } else { $null }
+    $normAppr = $ApprovedSha256.Trim().ToLowerInvariant()
+
+    $exists = $false
+    $actualSha = $null
+    try {
+        if (Test-Path -LiteralPath $LauncherPath) {
+            $item = Get-Item -LiteralPath $LauncherPath -Force -ErrorAction Stop
+            if ($item.PSIsContainer) {
+                return [pscustomobject]@{
+                    decision       = 'manual_intervention_required'
+                    requiresAction = $false
+                    actualState    = 'unexpected_directory'
+                    actualSha256   = $null
+                    detail         = "Unexpected launcher state: '$LauncherPath' is a directory, not a file. Refusing to overwrite or remove."
+                }
+            }
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                return [pscustomobject]@{
+                    decision       = 'manual_intervention_required'
+                    requiresAction = $false
+                    actualState    = 'unexpected_reparse_point'
+                    actualSha256   = $null
+                    detail         = "Unexpected launcher state: '$LauncherPath' is a reparse point/symlink. Refusing to overwrite or remove."
+                }
+            }
+            $exists = $true
+            $actualSha = (Get-FileHash -LiteralPath $LauncherPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        }
+    } catch {
+        return [pscustomobject]@{
+            decision       = 'manual_intervention_required'
+            requiresAction = $false
+            actualState    = 'unverifiable'
+            actualSha256   = $null
+            detail         = "Unable to verify actual launcher state at '$LauncherPath' ($($_.Exception.Message)). Refusing to overwrite or remove."
+        }
+    }
+
+    if ($ExistedBefore) {
+        if (-not $exists) {
+            return [pscustomobject]@{
+                decision       = 'manual_intervention_required'
+                requiresAction = $false
+                actualState    = 'unexpected_missing'
+                actualSha256   = $null
+                detail         = "Unexpected launcher state: prior launcher existed (SHA256=$normOrig) but '$LauncherPath' is now missing after $MutationState mutation. Refusing blind overwrite; manual intervention required."
+            }
+        }
+        if ($normOrig -and ($actualSha -ceq $normOrig)) {
+            return [pscustomobject]@{
+                decision       = 'skip_original_intact'
+                requiresAction = $false
+                actualState    = 'original_intact'
+                actualSha256   = $actualSha
+                detail         = "Actual launcher SHA-256 ($actualSha) matches original pre-reconciliation hash; original launcher is intact. Skipping unnecessary restoration."
+            }
+        }
+        if ($actualSha -ceq $normAppr) {
+            return [pscustomobject]@{
+                decision       = 'restore_from_backup'
+                requiresAction = $true
+                actualState    = 'approved_installed'
+                actualSha256   = $actualSha
+                detail         = "Actual launcher SHA-256 ($actualSha) matches approved PR #68 hash (mutationState=$MutationState); restoring original launcher from backup."
+            }
+        }
+        return [pscustomobject]@{
+            decision       = 'manual_intervention_required'
+            requiresAction = $false
+            actualState    = 'unexpected_hash'
+            actualSha256   = $actualSha
+            detail         = "Unexpected launcher state at '$LauncherPath': actual SHA-256=$actualSha matches neither original ($normOrig) nor approved ($normAppr). Refusing to overwrite; manual intervention required."
+        }
+    } else {
+        if (-not $exists) {
+            return [pscustomobject]@{
+                decision       = 'skip_already_absent'
+                requiresAction = $false
+                actualState    = 'absent_as_before'
+                actualSha256   = $null
+                detail         = "No prior launcher existed and '$LauncherPath' is absent; nothing to remove."
+            }
+        }
+        if ($actualSha -ceq $normAppr) {
+            return [pscustomobject]@{
+                decision       = 'remove_new_launcher'
+                requiresAction = $true
+                actualState    = 'approved_installed'
+                actualSha256   = $actualSha
+                detail         = "Actual launcher SHA-256 ($actualSha) matches approved PR #68 hash (no prior launcher existed, mutationState=$MutationState); removing newly installed launcher."
+            }
+        }
+        return [pscustomobject]@{
+            decision       = 'manual_intervention_required'
+            requiresAction = $false
+            actualState    = 'unexpected_hash'
+            actualSha256   = $actualSha
+            detail         = "Unexpected launcher state at '$LauncherPath': no prior launcher existed, but file is present with unknown SHA-256=$actualSha (expected absent or approved $normAppr). Refusing to delete or overwrite; manual intervention required."
+        }
+    }
+}
+
 function Restore-LauncherFromBackupState {
     param(
         [Parameter(Mandatory = $true)]
@@ -640,14 +769,15 @@ function Invoke-LauncherOnlyReconciliation {
         Write-ReconcileLog '=== DRY RUN COMPLETE -- Task compliant; zero files or scheduled tasks were modified ==='
         if (-not $EmitOutput.IsPresent) {
             return [pscustomobject]@{
-                ok               = $true
-                dryRun           = $true
-                taskCompliant    = $true
-                launcherModified = $false
-                taskModified     = $false
-                backupDir        = $null
-                installedSha256  = $null
-                logs             = $logLines.ToArray()
+                ok                    = $true
+                dryRun                = $true
+                taskCompliant         = $true
+                launcherMutationState = 'not_attempted'
+                launcherModified      = $false
+                taskModified          = $false
+                backupDir             = $null
+                installedSha256       = $null
+                logs                  = $logLines.ToArray()
             }
         }
         return
@@ -676,10 +806,13 @@ function Invoke-LauncherOnlyReconciliation {
     [System.IO.File]::WriteAllText($backupTaskXmlPath, $taskXmlBefore, $utf8NoBom)
     $taskXmlBackupSha256 = (Get-FileHash -LiteralPath $backupTaskXmlPath -Algorithm SHA256).Hash.ToLowerInvariant()
 
-    # Track actual component mutations explicitly; rollback restores ONLY modified components.
+    # Track actual component mutations explicitly; rollback restores ONLY when verified necessary.
+    # launcherMutationState transitions: not_attempted -> attempted (persisted pre-replace for crash recovery)
+    # -> completed (launcherModified=true persisted immediately post-replace) | indeterminate (ambiguous failure).
     $mutations = [ordered]@{
-        launcherModified = $false
-        taskModified     = $false
+        launcherMutationState = 'not_attempted'
+        launcherModified      = $false
+        taskModified          = $false
     }
 
     $backupManifest = [ordered]@{
@@ -693,33 +826,70 @@ function Invoke-LauncherOnlyReconciliation {
         launcherBackupSha256   = $oldLauncherHash
         taskXmlBackupFile      = 'RBLVNT-Disabled-Runner.xml'
         taskXmlBackupSha256    = $taskXmlBackupSha256
+        launcherMutationState  = 'not_attempted'
         launcherModified       = $false
         taskModified           = $false
         approvedCommitSha      = $ExpectedCommit
         approvedLauncherSha256 = $ApprovedLauncherSha256
     }
-    [System.IO.File]::WriteAllText($backupManifestPath, ($backupManifest | ConvertTo-Json -Depth 4), $utf8NoBom)
-    Write-ReconcileLog "OK  Recorded read-only task XML snapshot ($taskXmlBackupSha256) and wrote $backupManifestPath (taskModified=False)"
+
+    function Save-BackupManifest([string]$stageLabel) {
+        if ($HostOverrides.ContainsKey('WriteManifest')) {
+            & $HostOverrides['WriteManifest'] $backupManifestPath $backupManifest $stageLabel
+        } else {
+            [System.IO.File]::WriteAllText($backupManifestPath, ($backupManifest | ConvertTo-Json -Depth 4), $utf8NoBom)
+        }
+    }
+
+    Save-BackupManifest 'not_attempted'
+    Write-ReconcileLog "OK  Recorded read-only task XML snapshot ($taskXmlBackupSha256) and wrote $backupManifestPath (launcherMutationState=not_attempted, launcherModified=False, taskModified=False)"
 
     Write-ReconcileLog '=== Phase 3: Launcher-Only Installation + Validation (Mutation-Tracked Auto-Rollback) ==='
     $stagedPath = "$LauncherPath.staging.$ts"
     $prevTmpPath = "$LauncherPath.prev.$ts"
     try {
-        # 1. Stage & install new disabled.cjs atomically
+        # 1. Stage new disabled.cjs bytes (launcher target NOT yet attempted or modified)
         $launcherBytes = [System.IO.File]::ReadAllBytes($SourceLauncherPath)
-        [System.IO.File]::WriteAllBytes($stagedPath, $launcherBytes)
-
-        # Record launcher mutation before replacing target so any subsequent failure triggers launcher rollback
-        $mutations.launcherModified = $true
-        $backupManifest.launcherModified = $true
-        [System.IO.File]::WriteAllText($backupManifestPath, ($backupManifest | ConvertTo-Json -Depth 4), $utf8NoBom)
-
-        if ($hadExistingLauncher) {
-            [System.IO.File]::Replace($stagedPath, $LauncherPath, $prevTmpPath)
-            Remove-Item -LiteralPath $prevTmpPath -Force -ErrorAction SilentlyContinue
+        if ($HostOverrides.ContainsKey('WriteStagingFile')) {
+            & $HostOverrides['WriteStagingFile'] $stagedPath $launcherBytes
         } else {
-            [System.IO.File]::Move($stagedPath, $LauncherPath)
+            [System.IO.File]::WriteAllBytes($stagedPath, $launcherBytes)
         }
+
+        # 2. Persist 'attempted' (launcherModified STILL false) BEFORE atomic replace/move to preserve
+        #    crash recovery if execution stops between replacement and post-replace manifest persistence.
+        $mutations.launcherMutationState = 'attempted'
+        $backupManifest.launcherMutationState = 'attempted'
+        $backupManifest.launcherModified = $false
+        Save-BackupManifest 'attempted'
+
+        # 3. Perform atomic File.Replace / File.Move; mark 'indeterminate' on any replacement exception
+        try {
+            if ($HostOverrides.ContainsKey('ReplaceLauncher')) {
+                & $HostOverrides['ReplaceLauncher'] $stagedPath $LauncherPath $prevTmpPath ([bool]$hadExistingLauncher)
+            } else {
+                if ($hadExistingLauncher) {
+                    [System.IO.File]::Replace($stagedPath, $LauncherPath, $prevTmpPath)
+                    Remove-Item -LiteralPath $prevTmpPath -Force -ErrorAction SilentlyContinue
+                } else {
+                    [System.IO.File]::Move($stagedPath, $LauncherPath)
+                }
+            }
+        } catch {
+            $mutations.launcherMutationState = 'indeterminate'
+            $mutations.launcherModified = $false
+            $backupManifest.launcherMutationState = 'indeterminate'
+            $backupManifest.launcherModified = $false
+            try { Save-BackupManifest 'indeterminate' } catch { Write-Warning "Unable to persist indeterminate manifest state: $($_.Exception.Message)" }
+            throw
+        }
+
+        # 4. Replacement confirmed succeeded: record completed mutation immediately in runtime & manifest
+        $mutations.launcherMutationState = 'completed'
+        $mutations.launcherModified = $true
+        $backupManifest.launcherMutationState = 'completed'
+        $backupManifest.launcherModified = $true
+        Save-BackupManifest 'completed'
 
         # Lock launcher ACL read-only for rblvnt-runner
         if (-not $skipAclLock) {
@@ -731,7 +901,7 @@ function Invoke-LauncherOnlyReconciliation {
         if ($installedHash -ne $ApprovedLauncherSha256) {
             throw "Installed launcher SHA-256 mismatch ($installedHash != $ApprovedLauncherSha256)"
         }
-        Write-ReconcileLog "OK  Installed $LauncherPath (SHA256=$installedHash)"
+        Write-ReconcileLog "OK  Installed $LauncherPath (SHA256=$installedHash; launcherMutationState=completed, launcherModified=True)"
 
         # 2. Scheduled task intentionally untouched (already verified compliant in Phase 1)
         Write-ReconcileLog "OK  Scheduled task $TaskName untouched (taskModified=False; zero task mutations performed)"
@@ -798,27 +968,40 @@ function Invoke-LauncherOnlyReconciliation {
         Write-ReconcileLog '=== RECONCILIATION COMPLETE -- Runner remains DISABLED (#420 HOLD intact) ==='
         if (-not $EmitOutput.IsPresent) {
             return [pscustomobject]@{
-                ok               = $true
-                dryRun           = $false
-                taskCompliant    = $true
-                launcherModified = $true
-                taskModified     = $false
-                backupDir        = $BackupDir
-                installedSha256  = $installedHash
-                logs             = $logLines.ToArray()
+                ok                    = $true
+                dryRun                = $false
+                taskCompliant         = $true
+                launcherMutationState = $mutations.launcherMutationState
+                launcherModified      = $true
+                taskModified          = $false
+                backupDir             = $BackupDir
+                installedSha256       = $installedHash
+                logs                  = $logLines.ToArray()
             }
         }
         return
     } catch {
         $primaryErr = $_.Exception.Message
         Write-Warning "Launcher installation or validation FAILED: $primaryErr"
-        Write-Warning "Executing MUTATION-TRACKED AUTOMATIC ROLLBACK from $BackupDir (launcherModified=$($mutations.launcherModified), taskModified=$($mutations.taskModified), launcherExistedBefore=$hadExistingLauncher) ..."
+        Write-Warning "Executing MUTATION-TRACKED AUTOMATIC ROLLBACK from $BackupDir (launcherMutationState=$($mutations.launcherMutationState), launcherModified=$($mutations.launcherModified), taskModified=$($mutations.taskModified), launcherExistedBefore=$hadExistingLauncher) ..."
         $rollbackErrors = New-Object System.Collections.Generic.List[string]
+        $manualInterventionErr = $null
         try {
             foreach ($tmp in @($stagedPath, $prevTmpPath)) {
                 if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
             }
-            if ($mutations.launcherModified) {
+            $rbDecision = Resolve-LauncherRollbackDecision `
+                -LauncherPath $LauncherPath `
+                -ExistedBefore ([bool]$hadExistingLauncher) `
+                -OriginalSha256 $oldLauncherHash `
+                -ApprovedSha256 $ApprovedLauncherSha256 `
+                -MutationState $mutations.launcherMutationState
+            Write-Warning "Rollback launcher inspection: decision=$($rbDecision.decision) actualState=$($rbDecision.actualState) -- $($rbDecision.detail)"
+
+            if ($rbDecision.decision -eq 'manual_intervention_required') {
+                $manualInterventionErr = "MANUAL INTERVENTION REQUIRED: $($rbDecision.detail)"
+                $rollbackErrors.Add($manualInterventionErr)
+            } elseif ($rbDecision.requiresAction) {
                 $rbLauncher = Restore-LauncherFromBackupState `
                     -LauncherPath $LauncherPath `
                     -ExistedBefore ([bool]$hadExistingLauncher) `
@@ -828,7 +1011,7 @@ function Invoke-LauncherOnlyReconciliation {
                     -SkipAclLock:$skipAclLock
                 Write-Warning "Rollback launcher action: $($rbLauncher.action)"
             } else {
-                Write-Warning 'Rollback skipped launcher restoration (launcherModified=False).'
+                Write-Warning "Rollback skipped launcher write ($($rbDecision.decision))."
             }
         } catch {
             $rollbackErrors.Add("Launcher rollback failed: $($_.Exception.Message)")
@@ -852,7 +1035,7 @@ function Invoke-LauncherOnlyReconciliation {
         if ($rollbackErrors.Count -gt 0) {
             throw "Update failed ($primaryErr) AND automatic rollback reported errors: $($rollbackErrors -join '; '). Backup preserved at $BackupDir"
         }
-        Write-Warning 'COMPLETE AUTOMATIC ROLLBACK SUCCEEDED (launcher restored; zero task mutations). Task remains disabled.'
+        Write-Warning 'COMPLETE AUTOMATIC ROLLBACK SUCCEEDED (zero task mutations). Task remains disabled.'
         throw
     }
 }

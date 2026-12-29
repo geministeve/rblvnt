@@ -832,6 +832,7 @@ function Invoke-NukieDiagnosticSuite {
             launcherBackupSha256  = if ($simExisted) { ('a' * 64) } else { $null }
             taskXmlBackupFile     = 'RBLVNT-Disabled-Runner.xml'
             taskXmlBackupSha256   = ('b' * 64)
+            launcherMutationState = 'completed'
             launcherModified      = $true
             taskModified          = $false
         } | ConvertTo-Json -Depth 4)
@@ -839,7 +840,8 @@ function Invoke-NukieDiagnosticSuite {
         $boolOk = (
             ($simParsed.PSObject.Properties['launcherExistedBefore'].Value -is [bool]) -and
             ($simParsed.PSObject.Properties['launcherModified'].Value -is [bool]) -and
-            ($simParsed.PSObject.Properties['taskModified'].Value -is [bool])
+            ($simParsed.PSObject.Properties['taskModified'].Value -is [bool]) -and
+            ($simParsed.PSObject.Properties['launcherMutationState'].Value -eq 'completed')
         )
         $diskOk = ($null -eq $freeMb -or $freeMb -ge 50)
         $freeLabel = if ($null -ne $freeMb) { "$freeMb" } else { 'unavailable' }
