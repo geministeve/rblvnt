@@ -908,8 +908,26 @@ test('#564 regression: Reader renewal and close fail closed with sanitized error
       assert.equal(provider.getStats().mints, 2)
       assert.equal(provider.getStats().revocations, 0)
       assert.equal(provider.getStats().hasActiveToken, false, 'Must NOT cache replacement token after unresolved renewal cleanup')
+      assert.equal(provider.getStats().cleanupBlocked, true, 'Provider must latch failed while revocation cleanup is unresolved')
       assert.equal(provider.getStats().unrevokedCount, 2, 'Both T1 and T2 must remain tracked as unrevoked')
       assert.deepEqual(mock.state.readerRevokeAttempts, [t1, t2], 'Must attempt DELETE on superseded T1 AND replacement cleanup on T2')
+
+      // #567 regression: calling getToken() AGAIN before close() while DELETE stays 503 MUST NOT mint T3 or return any token
+      await assert.rejects(
+        () => provider.getToken(),
+        err => (
+          err.code === 'CREDENTIAL_REVOKE_FAILED' &&
+          err.unrevokedCount === 2 &&
+          !err.message.includes(t1) &&
+          !err.message.includes(t2) &&
+          !err.message.includes(READER_KEY_PEM)
+        )
+      )
+      assert.equal(provider.getStats().mints, 2, 'Retry before close() must NOT mint a 3rd token while cleanup is unresolved')
+      assert.equal(mock.state.readerMintedTokens.length, 2, 'Backend must NOT receive a 3rd mint request')
+      assert.equal(provider.getStats().hasActiveToken, false)
+      assert.equal(provider.getStats().unrevokedCount, 2)
+      assert.deepEqual(mock.state.readerRevokeAttempts, [t1, t2])
 
       // close() while DELETE still returns 503 MUST fail closed (NOT silently return closed=true!)
       await assert.rejects(
@@ -933,6 +951,32 @@ test('#564 regression: Reader renewal and close fail closed with sanitized error
       assert.equal(closed.revocations, 2)
       assert.equal(closed.unrevokedCount, 0)
       assert.deepEqual(mock.state.readerRevokedTokens, [t1, t2])
+
+      // Closed latched instance remains unusable; fresh provider instance recovers cleanly after cleanup confirmation
+      await assert.rejects(
+        () => provider.getToken(),
+        err => err.code === 'CREDENTIAL_PROVIDER_CLOSED'
+      )
+      const freshProvider = new GitHubReaderTokenProvider({
+        appId: READER_APP_ID,
+        installationId: READER_INSTALL_ID,
+        privateKeyPem: READER_KEY_PEM,
+        apiBase: `${mock.baseUrl}/gh`,
+        refreshLeadMs: DEFAULT_READER_REFRESH_LEAD_MS,
+        now: () => new Date(clockMs).toISOString(),
+      })
+      try {
+        const t3 = await freshProvider.getToken()
+        assert.ok(t3 && t3 !== t1 && t3 !== t2)
+        assert.equal(freshProvider.getStats().mints, 1)
+        const freshClosed = await freshProvider.close()
+        assert.equal(freshClosed.closed, true)
+        assert.equal(freshClosed.revocations, 1)
+        assert.equal(freshClosed.unrevokedCount, 0)
+        assert.deepEqual(mock.state.readerRevokedTokens, [t1, t2, t3])
+      } finally {
+        await freshProvider.close()
+      }
     } finally {
       mock.state.readerRevokeHttpStatus = 204
       await provider.close()
@@ -966,9 +1010,18 @@ test('#564 regression: Reader renewal and close fail closed with sanitized error
       )
       const t2 = mock.state.readerMintedTokens[1]
       assert.equal(provider.getStats().hasActiveToken, false)
+      assert.equal(provider.getStats().cleanupBlocked, true)
       assert.equal(provider.getStats().revocations, 1)
       assert.equal(provider.getStats().unrevokedCount, 1)
       assert.deepEqual(mock.state.readerRevokedTokens, [t2], 'Replacement T2 must be revoked cleanly when superseded T1 revoke fails')
+
+      // #567 regression: retry getToken() before close() stays blocked even when only T1 remains unrevoked
+      await assert.rejects(
+        () => provider.getToken(),
+        err => err.code === 'CREDENTIAL_REVOKE_FAILED' && err.unrevokedCount === 1 && !err.message.includes(t1)
+      )
+      assert.equal(provider.getStats().mints, 2)
+      assert.equal(mock.state.readerMintedTokens.length, 2)
 
       const closed = await provider.close()
       assert.equal(closed.closed, true)
