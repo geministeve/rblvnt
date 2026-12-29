@@ -14,6 +14,7 @@ import {
   validatePinnedCloudflareWorkerSchema,
   validateVerifiedCloudflarePermissionGroup,
   validateCanonicalCloudflareWorkerMetadata,
+  isStrictEmptyCloudflareZonesResponse,
   assertCloudflarePolicyBinding,
 } from './release-credentials.mjs'
 import { computeTrustedCodeManifest } from './release-runner.mjs'
@@ -137,6 +138,7 @@ function createMockCfFetch(opts = {}) {
     policyStatus = 200,
     policyDetail = makeValidPolicyDetail(),
     probeStatuses = {},
+    probeBodies = {},
     settingsStatus = 200,
     verifierSettingsStatus = null,
     verifierSettingsBody = null,
@@ -196,7 +198,8 @@ function createMockCfFetch(opts = {}) {
     if (probeMap[pathname]) {
       const cap = probeMap[pathname]
       const status = probeStatuses[cap] ?? 403
-      return makeJsonRes(status, { success: status === 200 })
+      const body = Object.hasOwn(probeBodies, cap) ? probeBodies[cap] : { success: status === 200 }
+      return makeJsonRes(status, body)
     }
     if (pathname === `/client/v4/accounts/${ACCOUNT_ID}/workers/workers/rblvnt-agents`) {
       if (auth === `Bearer ${VERIFIER_TOKEN}`) {
@@ -248,6 +251,9 @@ test('#562 Defect 1: uses /accounts/{accountId}/tokens/verify exclusively and NE
     assert.equal(acquired.accountId, ACCOUNT_ID)
     assert.equal(acquired.expiresOn, EXPIRES_24H_ISO)
     assert.equal(acquired.verifiedDeniedCapabilities.length, 7)
+    assert.deepEqual(acquired.verifiedNoVisibleResources, [])
+    assert.equal(acquired.capabilityProbeOutcomes.dns_zones.outcome, 'denied')
+    assert.equal(acquired.capabilityProbeOutcomes.dns_zones.httpStatus, 403)
     assert.equal(calls.length, 11, 'Expected exactly 11 GETs: account verify + permission_groups + policy lookup + 7 negative probes + /settings')
     assert.equal(calls[0].pathname, `/client/v4/accounts/${ACCOUNT_ID}/tokens/verify`)
     assert.equal(calls[1].pathname, `/client/v4/accounts/${ACCOUNT_ID}/tokens/permission_groups`)
@@ -900,6 +906,204 @@ test('#582 regression: accepts live read-only is_selectable=false catalog + cano
       () => broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' }),
       err => err.code === tc.code,
       `Expected ${tc.code} for #582 negative case: ${tc.label}`
+    )
+  }
+})
+
+test('#588 regression: accepts strict empty dns_zones HTTP 200 ONLY after exact Editor policy & target checks, records distinctly from 401/403, preserves 401/403 on other six, and rejects nonempty/contradictory/malformed payloads', async () => {
+  const liveEditorGroupId = '7e79ec33834341f28dd431ab73884400'
+  const liveWorkerId = 'ae7640e3767a4aa786c34e044e047eda'
+  const liveOpaqueKey = `com.cloudflare.edge.worker.script.${liveWorkerId}`
+  const emptyZonesPayload = {
+    success: true,
+    errors: [],
+    messages: [],
+    result: [],
+    result_info: { page: 1, per_page: 1, total_pages: 0, count: 0, total_count: 0 },
+  }
+
+  const livePolicyDetail = makeValidPolicyDetail({
+    policies: [{
+      effect: 'allow',
+      resources: {
+        [`com.cloudflare.api.account.${ACCOUNT_ID}`]: {
+          [liveOpaqueKey]: '*',
+        },
+      },
+      permission_groups: [{ id: liveEditorGroupId, name: REQUIRED_CF_INDIVIDUAL_WORKER_EDITOR_NAME }],
+    }],
+  })
+  const livePolicyPin = makePolicy({
+    cloudflareWorkerEditorPermissionGroupId: liveEditorGroupId,
+    cloudflareWorkerResourceKey: liveOpaqueKey,
+  })
+  const liveReadOnlyPermGroup = makeVerifiedPermissionGroup({
+    id: liveEditorGroupId,
+    is_selectable: false,
+  })
+
+  // 1. Direct unit checks for isStrictEmptyCloudflareZonesResponse
+  assert.equal(isStrictEmptyCloudflareZonesResponse(emptyZonesPayload), true)
+  assert.equal(
+    isStrictEmptyCloudflareZonesResponse({ success: true, errors: [], result: [], result_info: { count: 0, total_count: 0 } }),
+    true
+  )
+  for (const invalid of [
+    null,
+    undefined,
+    [],
+    { success: false, errors: [], result: [], result_info: { count: 0, total_count: 0 } },
+    { success: true, errors: [{ code: 10000, message: 'err' }], result: [], result_info: { count: 0, total_count: 0 } },
+    { success: true, result: [], result_info: { count: 0, total_count: 0 } },
+    { success: true, errors: [], result: [{ id: 'z1' }], result_info: { count: 1, total_count: 1 } },
+    { success: true, errors: [], result: [{ id: 'z1' }], result_info: { count: 0, total_count: 0 } },
+    { success: true, errors: [], result: [], result_info: { count: 1, total_count: 0 } },
+    { success: true, errors: [], result: [], result_info: { count: 0, total_count: 1 } },
+    { success: true, errors: [], result: [], result_info: { count: 0, total_count: 0, total_pages: 1 } },
+    { success: true, errors: [], result: [], result_info: { count: '0', total_count: '0' } },
+    { success: true, errors: [], result: [], result_info: { count: 0 } },
+    { success: true, errors: [], result: [] },
+  ]) {
+    assert.equal(isStrictEmptyCloudflareZonesResponse(invalid), false, `Must reject invalid zones payload: ${JSON.stringify(invalid)}`)
+  }
+
+  // 2. Exact NUKie Scope.cmd receipt (#588):
+  //    Billing 403, dns_zones 200 (strict empty), D1 401, account_tokens 403, R2 403, KV 401, queues 403,
+  //    is_selectable=false catalog, canonical Worker metadata 200 exact match, settings 200 logpush=false.
+  {
+    const { fetchImpl, calls } = createMockCfFetch({
+      permissionGroupsBody: { success: true, result: [liveReadOnlyPermGroup] },
+      policyDetail: livePolicyDetail,
+      workerMetaStatus: 200,
+      workerMetaBody: { success: true, result: { id: liveWorkerId, name: 'rblvnt-agents' } },
+      probeStatuses: {
+        billing: 403,
+        dns_zones: 200,
+        d1_admin: 401,
+        account_tokens: 403,
+        r2_buckets: 403,
+        kv_namespaces: 401,
+        queues: 403,
+      },
+      probeBodies: {
+        dns_zones: emptyZonesPayload,
+      },
+      settingsBody: {
+        success: true,
+        result: {
+          logpush: false,
+          bindings: [
+            { type: 'd1', name: 'OBS' },
+            { type: 'ai', name: 'AI' },
+          ],
+        },
+      },
+    })
+    const broker = createBroker({ fetchImpl, credentialPolicy: livePolicyPin })
+    const res = await broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' })
+    assert.equal(res.policyVerified, true)
+    assert.equal(res.verifiedPermissionGroupId, liveEditorGroupId)
+    assert.equal(res.verifiedWorkerScope, 'com.cloudflare.edge.worker.script')
+    assert.deepEqual(
+      res.verifiedDeniedCapabilities,
+      ['billing', 'd1_admin', 'account_tokens', 'r2_buckets', 'kv_namespaces', 'queues'],
+      'Explicit 401/403 denials must exclude dns_zones HTTP 200 empty-list result'
+    )
+    assert.deepEqual(
+      res.verifiedNoVisibleResources,
+      ['dns_zones'],
+      'dns_zones HTTP 200 strict empty-list must be recorded distinctly from 401/403 denials'
+    )
+    assert.deepEqual(res.capabilityProbeOutcomes.dns_zones, {
+      outcome: 'no_zones_visible',
+      httpStatus: 200,
+      resultLength: 0,
+      count: 0,
+      totalCount: 0,
+      errorsLength: 0,
+    })
+    assert.deepEqual(res.capabilityProbeOutcomes.billing, { outcome: 'denied', httpStatus: 403 })
+    assert.deepEqual(res.capabilityProbeOutcomes.d1_admin, { outcome: 'denied', httpStatus: 401 })
+    assert.deepEqual(res.capabilityProbeOutcomes.kv_namespaces, { outcome: 'denied', httpStatus: 401 })
+    assert.equal(calls.length, 13)
+    assert.equal(calls.filter(c => c.pathname === '/client/v4/user/tokens/verify').length, 0)
+  }
+
+  // 3. Empty dns_zones HTTP 200 MUST NEVER bypass failed independent policy validation
+  {
+    const { fetchImpl, calls } = createMockCfFetch({
+      permissionGroupsBody: { success: true, result: [liveReadOnlyPermGroup] },
+      policyDetail: makeValidPolicyDetail({
+        policies: [{
+          effect: 'allow',
+          resources: { [`com.cloudflare.api.account.${ACCOUNT_ID}`]: '*' },
+          permission_groups: [{ id: LEGACY_WORKERS_SCRIPTS_WRITE_ID, name: 'Workers Scripts Write' }],
+        }],
+      }),
+      workerMetaStatus: 200,
+      workerMetaBody: { success: true, result: { id: liveWorkerId, name: 'rblvnt-agents' } },
+      probeStatuses: { dns_zones: 200 },
+      probeBodies: { dns_zones: emptyZonesPayload },
+    })
+    const broker = createBroker({ fetchImpl, credentialPolicy: livePolicyPin })
+    await assert.rejects(
+      () => broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' }),
+      err => err.code === 'EXCESSIVE_PRIVILEGE'
+    )
+    assert.equal(calls.filter(c => c.pathname === '/client/v4/zones').length, 0, 'Must fail independent policy before probing /zones')
+  }
+
+  // 4. All other 6 forbidden probes MUST preserve strict 401/403 even when returning HTTP 200 with strict empty-list JSON!
+  for (const otherCap of ['billing', 'd1_admin', 'account_tokens', 'r2_buckets', 'kv_namespaces', 'queues']) {
+    const { fetchImpl } = createMockCfFetch({
+      permissionGroupsBody: { success: true, result: [liveReadOnlyPermGroup] },
+      policyDetail: livePolicyDetail,
+      workerMetaStatus: 200,
+      workerMetaBody: { success: true, result: { id: liveWorkerId, name: 'rblvnt-agents' } },
+      probeStatuses: { dns_zones: 200, [otherCap]: 200 },
+      probeBodies: { dns_zones: emptyZonesPayload, [otherCap]: emptyZonesPayload },
+    })
+    const broker = createBroker({ fetchImpl, credentialPolicy: livePolicyPin })
+    await assert.rejects(
+      () => broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' }),
+      err => err.code === 'EXCESSIVE_PRIVILEGE',
+      `Forbidden probe ${otherCap} MUST reject HTTP 200 even with empty-list payload`
+    )
+  }
+
+  // 5. Reject nonempty, contradictory, missing, malformed, error, or non-200/401/403 dns_zones responses
+  const badDnsZoneCases = [
+    { label: 'nonempty zone list (1 zone)', status: 200, body: { success: true, errors: [], result: [{ id: 'zone-1', name: 'rblvnt.com' }], result_info: { count: 1, total_count: 1 } } },
+    { label: 'contradictory nonempty result with zero counts', status: 200, body: { success: true, errors: [], result: [{ id: 'zone-1' }], result_info: { count: 0, total_count: 0 } } },
+    { label: 'contradictory count=1 with empty result', status: 200, body: { success: true, errors: [], result: [], result_info: { count: 1, total_count: 0 } } },
+    { label: 'contradictory total_count=1 with empty result', status: 200, body: { success: true, errors: [], result: [], result_info: { count: 0, total_count: 1 } } },
+    { label: 'contradictory total_pages=1 with zero counts', status: 200, body: { success: true, errors: [], result: [], result_info: { count: 0, total_count: 0, total_pages: 1 } } },
+    { label: 'string counts instead of numeric zero', status: 200, body: { success: true, errors: [], result: [], result_info: { count: '0', total_count: '0' } } },
+    { label: 'missing result_info', status: 200, body: { success: true, errors: [], result: [] } },
+    { label: 'missing total_count in result_info', status: 200, body: { success: true, errors: [], result: [], result_info: { count: 0 } } },
+    { label: 'missing errors array', status: 200, body: { success: true, result: [], result_info: { count: 0, total_count: 0 } } },
+    { label: 'nonempty errors array', status: 200, body: { success: true, errors: [{ code: 10000, message: 'Unexpected error' }], result: [], result_info: { count: 0, total_count: 0 } } },
+    { label: 'success=false on HTTP 200', status: 200, body: { success: false, errors: [], result: [], result_info: { count: 0, total_count: 0 } } },
+    { label: 'malformed non-JSON body', status: 200, body: '<html>unexpected</html>' },
+    { label: 'empty body string', status: 200, body: '' },
+    { label: 'HTTP 500 server error on dns_zones', status: 500, body: emptyZonesPayload },
+    { label: 'HTTP 204 no content on dns_zones', status: 204, body: '' },
+  ]
+
+  for (const tc of badDnsZoneCases) {
+    const { fetchImpl } = createMockCfFetch({
+      permissionGroupsBody: { success: true, result: [liveReadOnlyPermGroup] },
+      policyDetail: livePolicyDetail,
+      workerMetaStatus: 200,
+      workerMetaBody: { success: true, result: { id: liveWorkerId, name: 'rblvnt-agents' } },
+      probeStatuses: { dns_zones: tc.status },
+      probeBodies: { dns_zones: tc.body },
+    })
+    const broker = createBroker({ fetchImpl, credentialPolicy: livePolicyPin })
+    await assert.rejects(
+      () => broker.acquireCloudflareDeployToken({ workerName: 'rblvnt-agents', scope: 'worker_deploy_only' }),
+      err => err.code === 'EXCESSIVE_PRIVILEGE',
+      `Expected EXCESSIVE_PRIVILEGE for bad dns_zones case: ${tc.label}`
     )
   }
 })
