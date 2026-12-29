@@ -226,11 +226,11 @@ function Invoke-NukieDiagnosticSuite {
                 'Resolve-IdentityToSid',
                 'Assert-LeastPrivilegeRunLevel',
                 'Assert-ExpectedTaskPrincipal',
-                'Assert-ExactDisabledRunnerTaskXml',
-                'Test-LoopbackPortClosed'
+                'Assert-ExactDisabledRunnerTaskXml'
             )) {
-                Invoke-Expression (Get-AstFunctionText -Ast $verifyAst -FunctionName $fnName)
+                Invoke-Expression (Get-AstFunctionText -Ast $reconcileAst -FunctionName $fnName)
             }
+            Invoke-Expression (Get-AstFunctionText -Ast $verifyAst -FunctionName 'Test-LoopbackPortClosed')
             Invoke-Expression (Get-AstFunctionText -Ast $rollbackAst -FunctionName 'Resolve-ConstrainedBackupFile')
             $helpersLoaded = $true
         } catch {
@@ -745,75 +745,71 @@ function Invoke-NukieDiagnosticSuite {
             $curCmd = if ($null -ne $cNode) { [string]$cNode.InnerText } else { '<omitted>' }
             $curArg = if ($null -ne $gNode) { [string]$gNode.InnerText } else { '<omitted>' }
             $curWd  = if ($null -ne $wNode) { [string]$wNode.InnerText } else { '<omitted>' }
+            $approvedTaskLauncher = if ($HostOverrides.ContainsKey('ExpectedTaskLauncherPath')) { [string]$HostOverrides['ExpectedTaskLauncherPath'] } else { 'C:\opt\rblvnt-release-runner\disabled.cjs' }
+            $approvedTaskDb       = if ($HostOverrides.ContainsKey('ExpectedTaskStateDbPath')) { [string]$HostOverrides['ExpectedTaskStateDbPath'] } else { 'C:\ProgramData\rblvnt-release-runner\state.sqlite' }
+            $approvedTaskWorkDir  = if ($HostOverrides.ContainsKey('ExpectedTaskWorkingDirectory')) { [string]$HostOverrides['ExpectedTaskWorkingDirectory'] } else { 'C:\opt\rblvnt-release-runner' }
+            $wdNormOk = $true
             $wdNote = if ($curWd -eq '<omitted>' -or [string]::IsNullOrWhiteSpace($curWd)) {
                 'WorkingDirectory omitted (handled safely under StrictMode)'
             } else {
+                $wdNormOk = ($curWd.Trim().Trim('"').TrimEnd('\') -ieq $approvedTaskWorkDir.Trim('"').TrimEnd('\'))
                 $wdOk = $false
                 try { $wdOk = Test-Path -LiteralPath $curWd -PathType Container } catch { $wdOk = $false }
-                "WorkingDirectory='$curWd' (exists=$wdOk)"
+                "WorkingDirectory='$curWd' (approvedMatch=$wdNormOk, exists=$wdOk)"
             }
-            $expectedPostArgs = "`"$InstalledLauncher`" `"$StateDbPath`""
-            $expectedPostArgsUnq = "$InstalledLauncher $StateDbPath"
-            if (($curCmd -ieq $NodeExe -or $curCmd -ieq "`"$NodeExe`"") -and ($curArg -ieq $expectedPostArgs -or $curArg -ieq $expectedPostArgsUnq)) {
+            $expectedPostArgs = "`"$approvedTaskLauncher`" `"$approvedTaskDb`""
+            $expectedPostArgsUnq = "$approvedTaskLauncher $approvedTaskDb"
+            if (($curCmd -ieq $NodeExe -or $curCmd -ieq "`"$NodeExe`"") -and ($curArg -ieq $expectedPostArgs -or $curArg -ieq $expectedPostArgsUnq) -and $wdNormOk) {
                 Add-Check -Id 'task.actions_and_args' -Group 'scheduled_task' -Status 'PASS' -Classification 'OK' `
-                    -Expected "1 <Exec>: $NodeExe $expectedPostArgs" `
+                    -Expected "1 <Exec>: $NodeExe $expectedPostArgs (WorkDir=$approvedTaskWorkDir or omitted)" `
                     -Actual "1 <Exec>: $curCmd $curArg" `
-                    -Detail "$wdNote. Task already points to disabled.cjs."
+                    -Detail "$wdNote. Task is ALREADY COMPLIANT; Reconcile-NUKie-PR68.ps1 will skip all scheduled-task mutations (launcher-only reconciliation)."
             } else {
-                Add-Check -Id 'task.actions_and_args' -Group 'scheduled_task' -Status 'WARN' -Classification 'COMPATIBILITY_DIFFERENCE' `
-                    -Expected "Post-reconcile: $NodeExe $expectedPostArgs" `
+                Add-Check -Id 'task.actions_and_args' -Group 'scheduled_task' -Status 'FAIL' -Classification 'COMPATIBILITY_DIFFERENCE' `
+                    -Expected "Approved: $NodeExe $expectedPostArgs (WorkDir=$approvedTaskWorkDir or omitted)" `
                     -Actual "Current: $curCmd $curArg" `
-                    -Detail "$wdNote. Expected pre-reconciliation mismatch (e.g. disabled.js -> disabled.cjs) to be fixed by Reconcile-NUKie-PR68.ps1."
+                    -Detail "$wdNote. Task is NONCOMPLIANT; Reconcile-NUKie-PR68.ps1 will stop fail-closed without attempting task mutation."
             }
         }
     }
 
-    # --- 17. In-Memory Simulation of XML Reconciliation + Production Post-Check Validation ---
+    # --- 17. Unmodified Task Compliance Validation (Production Assert-ExactDisabledRunnerTaskXml) ---
     if ($null -eq $taskXmlText -or (-not $hasSingleExec) -or (-not $helpersLoaded)) {
-        Add-Check -Id 'sim.xml_reconcile_postcheck' -Group 'simulation' -Status 'BLOCKED' -Classification 'INSUFFICIENT_PERMISSION' `
-            -Expected 'In-memory XML rewrite passes production Assert-ExactDisabledRunnerTaskXml' -Actual 'Blocked' `
+        Add-Check -Id 'task.approved_compliance_check' -Group 'scheduled_task' -Status 'BLOCKED' -Classification 'INSUFFICIENT_PERMISSION' `
+            -Expected 'Unmodified task XML passes production Assert-ExactDisabledRunnerTaskXml (zero task mutation)' -Actual 'Blocked' `
             -Detail 'Requires exported single-<Exec> task XML and loaded production helpers.'
     } else {
         try {
-            [xml]$simXml = $taskXmlText
-            $simNewArgs = "`"$InstalledLauncher`" `"$StateDbPath`""
-            $sExec = $simXml.Task.SelectSingleNode("*[local-name()='Actions']/*[local-name()='Exec']")
-            $sCmd  = $sExec.SelectSingleNode("*[local-name()='Command']")
-            if ($null -eq $sCmd) { $sCmd = $simXml.CreateElement('Command', $sExec.NamespaceURI); [void]$sExec.AppendChild($sCmd) }
-            $sCmd.InnerText = $NodeExe
-            $sArgs = $sExec.SelectSingleNode("*[local-name()='Arguments']")
-            if ($null -eq $sArgs) { $sArgs = $simXml.CreateElement('Arguments', $sExec.NamespaceURI); [void]$sExec.AppendChild($sArgs) }
-            $sArgs.InnerText = $simNewArgs
-            $sSet  = $simXml.Task.SelectSingleNode("*[local-name()='Settings']")
-            $sEn   = $sSet.SelectSingleNode("*[local-name()='Enabled']")
-            if ($null -eq $sEn) { $sEn = $simXml.CreateElement('Enabled', $sSet.NamespaceURI); [void]$sSet.AppendChild($sEn) }
-            $sEn.InnerText = 'false'
-            $simXmlText = $simXml.OuterXml
-
-            $simRes = Assert-ExactDisabledRunnerTaskXml `
-                -TaskXml $simXmlText `
+            $approvedTaskLauncher = if ($HostOverrides.ContainsKey('ExpectedTaskLauncherPath')) { [string]$HostOverrides['ExpectedTaskLauncherPath'] } else { 'C:\opt\rblvnt-release-runner\disabled.cjs' }
+            $approvedTaskDb       = if ($HostOverrides.ContainsKey('ExpectedTaskStateDbPath')) { [string]$HostOverrides['ExpectedTaskStateDbPath'] } else { 'C:\ProgramData\rblvnt-release-runner\state.sqlite' }
+            $approvedTaskWorkDir  = if ($HostOverrides.ContainsKey('ExpectedTaskWorkingDirectory')) { [string]$HostOverrides['ExpectedTaskWorkingDirectory'] } else { 'C:\opt\rblvnt-release-runner' }
+            $compRes = Assert-ExactDisabledRunnerTaskXml `
+                -TaskXml $taskXmlText `
                 -TaskState $liveState `
                 -TaskUserId $liveUserId `
                 -TaskLogonType $liveLogonType `
                 -TaskRunLevel $liveRunLevel `
                 -ExpectedNodeExe $NodeExe `
-                -ExpectedLauncherPath $InstalledLauncher `
-                -ExpectedStateDbPath $StateDbPath `
+                -ExpectedLauncherPath $approvedTaskLauncher `
+                -ExpectedStateDbPath $approvedTaskDb `
                 -ExpectedUser $ExpectedUser `
+                -ExpectedWorkingDirectory $approvedTaskWorkDir `
                 -ResolveSid $resolveSidOverride
 
-            Add-Check -Id 'sim.xml_reconcile_postcheck' -Group 'simulation' -Status 'PASS' -Classification 'OK' `
-                -Expected 'Simulated XML passes production Assert-ExactDisabledRunnerTaskXml' `
-                -Actual "ok=$($simRes.ok), actions=$($simRes.actionCount), runLevel=$($simRes.runLevel), sid=$(Format-SanitizedSid -Value $simRes.principalSid)" `
-                -Detail 'In-memory Phase 3 XML rewrite + post-update validation succeeded (zero disk/task mutations).'
+            Add-Check -Id 'task.approved_compliance_check' -Group 'scheduled_task' -Status 'PASS' -Classification 'OK' `
+                -Expected 'Unmodified task passes production Assert-ExactDisabledRunnerTaskXml' `
+                -Actual "ok=$($compRes.ok), actions=$($compRes.actionCount), runLevel=$($compRes.runLevel), sid=$(Format-SanitizedSid -Value $compRes.principalSid)" `
+                -Detail 'Existing task is compliant as-is; Reconcile-NUKie-PR68.ps1 will perform launcher-only reconciliation with zero scheduled-task mutation.'
         } catch {
-            Add-Check -Id 'sim.xml_reconcile_postcheck' -Group 'simulation' -Status 'FAIL' -Classification 'COMPATIBILITY_DIFFERENCE' `
-                -Expected 'Simulated XML passes Assert-ExactDisabledRunnerTaskXml' -Actual 'SimulationFailed' `
-                -Detail $_.Exception.Message
+            $compErr = $_.Exception.Message
+            $compCls = if ($compErr -match 'Security guard|disabled-state|principal validation|state validation|action validation') { 'SECURITY_VIOLATION' } else { 'COMPATIBILITY_DIFFERENCE' }
+            Add-Check -Id 'task.approved_compliance_check' -Group 'scheduled_task' -Status 'FAIL' -Classification $compCls `
+                -Expected 'Unmodified task passes Assert-ExactDisabledRunnerTaskXml' -Actual 'Noncompliant' `
+                -Detail "Reconcile-NUKie-PR68.ps1 will stop without mutating the task: $compErr"
         }
     }
 
-    # --- 18. In-Memory Backup & Rollback Contract Readiness ---
+    # --- 18. In-Memory Backup & Mutation-Tracking Rollback Contract Readiness ---
     try {
         $freeMb = $null
         $driveName = ([System.IO.Path]::GetPathRoot($CodeRoot)).TrimEnd(':\')
@@ -827,7 +823,8 @@ function Invoke-NukieDiagnosticSuite {
         }
         $simExisted = if ($null -ne $installedLauncherExisted) { [bool]$installedLauncherExisted } else { $false }
         $simManifestJson = ([ordered]@{
-            schemaVersion         = 1
+            schemaVersion         = 2
+            reconciliationScope   = 'launcher-only'
             taskName              = $TaskName
             launcherPath          = $InstalledLauncher
             launcherExistedBefore = $simExisted
@@ -835,17 +832,23 @@ function Invoke-NukieDiagnosticSuite {
             launcherBackupSha256  = if ($simExisted) { ('a' * 64) } else { $null }
             taskXmlBackupFile     = 'RBLVNT-Disabled-Runner.xml'
             taskXmlBackupSha256   = ('b' * 64)
+            launcherModified      = $true
+            taskModified          = $false
         } | ConvertTo-Json -Depth 4)
         $simParsed = $simManifestJson | ConvertFrom-Json
-        $boolOk = ($simParsed.PSObject.Properties['launcherExistedBefore'].Value -is [bool])
+        $boolOk = (
+            ($simParsed.PSObject.Properties['launcherExistedBefore'].Value -is [bool]) -and
+            ($simParsed.PSObject.Properties['launcherModified'].Value -is [bool]) -and
+            ($simParsed.PSObject.Properties['taskModified'].Value -is [bool])
+        )
         $diskOk = ($null -eq $freeMb -or $freeMb -ge 50)
         $freeLabel = if ($null -ne $freeMb) { "$freeMb" } else { 'unavailable' }
         $existedLabel = if ($null -ne $installedLauncherExisted) { "$installedLauncherExisted" } else { 'unknown' }
         if ($boolOk -and $diskOk) {
             Add-Check -Id 'sim.backup_rollback_prereqs' -Group 'simulation' -Status 'PASS' -Classification 'OK' `
-                -Expected 'Backup manifest JSON Boolean contract valid; >=50 MB free disk' `
+                -Expected 'Backup manifest schema v2 Boolean contract valid (taskModified=False); >=50 MB free disk' `
                 -Actual "BooleanValid=$boolOk, FreeMB=$freeLabel, PriorBackups=$($existingBackups.Count), ExistedBefore=$existedLabel" `
-                -Detail 'In-memory backup manifest roundtrip matches Rollback-NUKie-PR68.ps1 constraints (zero files created).'
+                -Detail 'In-memory schema v2 backup manifest roundtrip matches launcher-only Rollback-NUKie-PR68.ps1 constraints (zero files created).'
         } else {
             Add-Check -Id 'sim.backup_rollback_prereqs' -Group 'simulation' -Status 'FAIL' -Classification 'MISSING_PREREQUISITE' `
                 -Expected 'BooleanValid=True, FreeMB>=50' -Actual "BooleanValid=$boolOk, FreeMB=$freeMb" `
@@ -951,10 +954,10 @@ function Invoke-NukieDiagnosticSuite {
         -Expected 'disabled.cjs --check-config returns ok=true, enabled=false, durableState=true, providersConfigured=false' `
         -Actual 'Deferred (read-only diagnostic)' `
         -Detail 'Requires installed disabled.cjs and live CLI execution; verified in Reconcile Phase 3 and Verify-NUKie-Disabled.ps1.'
-    Add-Check -Id 'deferred.atomic_install_and_task_register' -Group 'deferred' -Status 'WARN' -Classification 'DEFERRED_REQUIRES_EXECUTION' `
-        -Expected 'Atomic File.Replace/Move, icacls RX lock, Register-ScheduledTask, Disable-ScheduledTask' `
+    Add-Check -Id 'deferred.atomic_launcher_install' -Group 'deferred' -Status 'WARN' -Classification 'DEFERRED_REQUIRES_EXECUTION' `
+        -Expected 'Atomic launcher-only File.Replace/Move and icacls RX lock (zero scheduled-task mutations)' `
         -Actual 'Deferred (mutating)' `
-        -Detail 'Mutating operations are prohibited in diagnostic mode (#420 HOLD); executed only during authorized Reconcile-NUKie-PR68.ps1.'
+        -Detail 'Mutating operations are prohibited in diagnostic mode (#420 HOLD); executed only during authorized launcher-only Reconcile-NUKie-PR68.ps1.'
     Add-Check -Id 'deferred.s4u_disabled_drill' -Group 'deferred' -Status 'WARN' -Classification 'DEFERRED_REQUIRES_EXECUTION' `
         -Expected '2-cycle S4U disabled drill (/healthz=DISPATCHER_DISABLED, writes=503, fail-closed cleanup)' `
         -Actual 'Deferred (requires separate S4U authorization)' `

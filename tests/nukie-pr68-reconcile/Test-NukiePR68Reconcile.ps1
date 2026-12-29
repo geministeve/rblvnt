@@ -4,16 +4,25 @@ Permanent Windows PowerShell 5.1 StrictMode regression test suite for the NUKie 
 
 .DESCRIPTION
 Covers:
-1. Static AST, pure 7-bit ASCII, and helper-parity verification across all package scripts.
+1. Static AST, pure 7-bit ASCII, unchanged disabled.cjs SHA-256, and static proof that
+   Reconcile-NUKie-PR68.ps1 contains ZERO scheduled-task mutation command invocations.
 2. Complete Diagnose-NUKie-PR68.ps1 execution path under Set-StrictMode -Version Latest:
-   - Representative NUKIE sanitized XML fixture happy path (numeric SID, omitted RunLevel and
-     WorkingDirectory, single Principal and Exec, in-memory XML reconciliation simulation).
-   - Multi-failure single-pass collection: confirms 6+ simultaneous security, compatibility,
-     prerequisite, and permission failures are all reported together in one diagnostic run.
+   - Compliant NUKIE task XML (numeric SID, omitted RunLevel, live Limited, WorkingDirectory,
+     unquoted disabled.cjs + state.sqlite arguments).
+   - Noncompliant sanitized XML fixture (disabled.js) reported as FAIL without recommending task mutation.
+   - Multi-failure single-pass collection (9+ simultaneous security, compatibility, prerequisite,
+     and permission failures all collected together in one diagnostic run).
    - Real CLI subprocess execution of Diagnose-NUKie-PR68.ps1 validating human summary + JSON block.
-3. Fail-fast preservation on Reconcile-NUKie-PR68.ps1, Verify-NUKie-Disabled.ps1, and
+3. Launcher-only reconciliation & mutation-tracked rollback (Reconcile-NUKie-PR68.ps1 & Rollback-NUKie-PR68.ps1):
+   - Compliant task: DryRun, successful launcher-only install, automatic launcher rollback (both
+     existedBefore=true and existedBefore=false), and manual rollback all execute with ZERO
+     scheduled-task mutation calls.
+   - Noncompliant task (disabled.js, wrong WorkingDirectory, elevated RunLevel): stops fail-closed,
+     reports discrepancy, and makes ZERO launcher, backup, or scheduled-task mutations.
+   - Strict Boolean validation of launcherModified / taskModified and skip-when-unmodified rollback.
+4. Fail-fast preservation on Reconcile-NUKie-PR68.ps1, Verify-NUKie-Disabled.ps1, and
    Rollback-NUKie-PR68.ps1 (malformed SHA, unauthorized S4U drill, constrained rollback destination,
-   strict Boolean launcherExistedBefore, fail-closed port timeout, and SID equality).
+   fail-closed port timeout).
 #>
 [CmdletBinding()]
 param(
@@ -87,6 +96,18 @@ try {
         Assert-True (@($bytes | Where-Object { $_ -gt 127 }).Count -eq 0) "Pure 7-bit ASCII: $($pair[0])"
     }
 
+    # Static AST proof: Reconcile-NUKie-PR68.ps1 contains ZERO scheduled-task mutation commands
+    $prohibitedTaskCmds = @('Register-ScheduledTask','Set-ScheduledTask','Disable-ScheduledTask','Enable-ScheduledTask','Start-ScheduledTask','Stop-ScheduledTask','schtasks','schtasks.exe')
+    $foundTaskMutCmds = @($asts['Reconcile'].FindAll({
+        param($n)
+        if ($n -is [System.Management.Automation.Language.CommandAst]) {
+            $cn = $n.GetCommandName()
+            return ($null -ne $cn -and ($prohibitedTaskCmds -contains $cn))
+        }
+        return $false
+    }, $true))
+    Assert-True ($foundTaskMutCmds.Count -eq 0) "Static AST proof: Reconcile-NUKie-PR68.ps1 has 0 task-mutating command calls (found=$($foundTaskMutCmds.Count))"
+
     function Get-Fn($ast, $name) {
         $fn = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true) | Select-Object -First 1
         if ($null -eq $fn) { throw "Function $name missing" }
@@ -96,6 +117,10 @@ try {
     # Load diagnostic functions cleanly (without executing top-level script)
     foreach ($fnName in @('Format-SanitizedSid','Get-AstFunctionText','Test-IsAccessDeniedException','Invoke-NukieDiagnosticSuite')) {
         Invoke-Expression (Get-Fn $asts['Diagnose'] $fnName)
+    }
+    # Load Reconcile production helpers + launcher-only reconciliation entrypoint
+    foreach ($fnName in @('Assert-ValidSha256','Assert-ProtectedAuditTokenAcl','Resolve-IdentityToSid','Assert-LeastPrivilegeRunLevel','Assert-ExpectedTaskPrincipal','Assert-ExactDisabledRunnerTaskXml','Restore-LauncherFromBackupState','Invoke-LauncherOnlyReconciliation')) {
+        Invoke-Expression (Get-Fn $asts['Reconcile'] $fnName)
     }
     # Load rollback + verify helpers for fail-fast preservation checks
     Invoke-Expression (Get-Fn $asts['Rollback'] 'Resolve-ConstrainedBackupFile')
@@ -129,6 +154,11 @@ try {
     }
 
     $fixtureXml = [System.IO.File]::ReadAllText($FixturePath, [System.Text.Encoding]::UTF8)
+    # Build compliant NUKIE XML matching Sergio's verified live task (unquoted disabled.cjs + WorkingDirectory + numeric SID + omitted RunLevel)
+    $compliantXml = $fixtureXml.Replace(
+        '<Arguments>"C:\opt\rblvnt-release-runner\disabled.js" "C:\ProgramData\rblvnt-release-runner\state.sqlite"</Arguments>',
+        "<Arguments>C:\opt\rblvnt-release-runner\disabled.cjs C:\ProgramData\rblvnt-release-runner\state.sqlite</Arguments>`n      <WorkingDirectory>C:\opt\rblvnt-release-runner</WorkingDirectory>"
+    )
     $runnerSid = 'S-1-5-21-0000000000-0000000000-0000000000-1005'
     $sysSid    = 'S-1-5-18'
     $mockResolver = {
@@ -141,6 +171,15 @@ try {
         }
     }
 
+    # Spy wrappers to prove ZERO scheduled-task mutation calls can occur during reconciliation or launcher rollback
+    $script:taskMutationCalls = 0
+    function Register-ScheduledTask { $script:taskMutationCalls++; throw 'FORBIDDEN_TASK_MUTATION: Register-ScheduledTask called' }
+    function Set-ScheduledTask      { $script:taskMutationCalls++; throw 'FORBIDDEN_TASK_MUTATION: Set-ScheduledTask called' }
+    function Disable-ScheduledTask  { $script:taskMutationCalls++; throw 'FORBIDDEN_TASK_MUTATION: Disable-ScheduledTask called' }
+    function Enable-ScheduledTask   { $script:taskMutationCalls++; throw 'FORBIDDEN_TASK_MUTATION: Enable-ScheduledTask called' }
+    function Start-ScheduledTask    { $script:taskMutationCalls++; throw 'FORBIDDEN_TASK_MUTATION: Start-ScheduledTask called' }
+    function Stop-ScheduledTask     { $script:taskMutationCalls++; throw 'FORBIDDEN_TASK_MUTATION: Stop-ScheduledTask called' }
+
     # Shadow Get-Acl in current test scope for isolated ACL validation
     $script:mockTokenAcl = [pscustomobject]@{
         AreAccessRulesProtected = $true
@@ -152,7 +191,7 @@ try {
     }
     function Get-Acl { param([string]$LiteralPath) return $script:mockTokenAcl }
 
-    # --- 3. Diagnostic Happy Path against Representative Sanitized NUKIE Fixture ---
+    # --- 3. Diagnostic Happy Path against Compliant NUKIE Task XML ---
     $happyOverrides = @{
         IsAdmin                  = $true
         CodeRoot                 = $mockCodeRoot
@@ -164,7 +203,7 @@ try {
         GetFileHash              = { param($p) $l = [IO.Path]::GetFileName($p); if ($pins.ContainsKey($l)) { return $pins[$l] }; return (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
         ResolveSid               = $mockResolver
         GetScheduledTask         = { param($n) [pscustomobject]@{ TaskName = $n; State = 'Disabled'; Principal = [pscustomobject]@{ UserId = 'rblvnt-runner'; LogonType = 'S4U'; RunLevel = 'Limited' } } }
-        ExportScheduledTask      = { param($n) $fixtureXml }
+        ExportScheduledTask      = { param($n) $compliantXml }
         GetActiveListeners       = { ,([System.Net.IPEndPoint[]]@()) }
         ProbeConnect             = { param($p,$t) [pscustomobject]@{ timedOut = $false; connected = $false; connectionRefused = $true } }
     }
@@ -173,11 +212,152 @@ try {
     Assert-True ($repHappy.overallStatus -eq 'READY_FOR_RECONCILE_DRY_RUN') "Happy diagnostic overallStatus=$($repHappy.overallStatus)"
     Assert-True ($repHappy.counts.fail -eq 0 -and $repHappy.counts.blocked -eq 0) "Happy diagnostic has 0 FAIL and 0 BLOCKED (fail=$($repHappy.counts.fail), blocked=$($repHappy.counts.blocked))"
     Assert-True (($repHappy.checks | Where-Object { $_.id -eq 'task.principal_sid_s4u_runlevel' }).status -eq 'PASS') 'Happy diagnostic: SID + S4U + omitted XML RunLevel/live Limited passed'
-    Assert-True (($repHappy.checks | Where-Object { $_.id -eq 'sim.xml_reconcile_postcheck' }).status -eq 'PASS') 'Happy diagnostic: in-memory XML reconciliation simulation passed'
-    Assert-True (($repHappy.checks | Where-Object { $_.id -eq 'task.actions_and_args' }).status -eq 'WARN') 'Happy diagnostic: pre-reconcile disabled.js flagged as WARN/COMPATIBILITY_DIFFERENCE'
+    Assert-True (($repHappy.checks | Where-Object { $_.id -eq 'task.actions_and_args' }).status -eq 'PASS') 'Happy diagnostic: compliant disabled.cjs + WorkingDirectory passed'
+    Assert-True (($repHappy.checks | Where-Object { $_.id -eq 'task.approved_compliance_check' }).status -eq 'PASS') 'Happy diagnostic: unmodified task passed Assert-ExactDisabledRunnerTaskXml'
     Assert-True ($repHappy.classifications.DEFERRED_REQUIRES_EXECUTION -eq 4) 'Happy diagnostic reports all 4 execution-only deferred checks'
     $happyJson = $repHappy | ConvertTo-Json -Depth 6
     Assert-True ($happyJson -notmatch '0000000000-0000000000-0000000000' -and $happyJson -match 'S-1-5-21-\[REDACTED\]-1005') 'Diagnostic redacts machine SID domain prefix in JSON output'
+
+    # Diagnostic noncompliant fixture (disabled.js) must report FAIL without recommending task mutation
+    $nonCompDiagOverrides = $happyOverrides.Clone()
+    $nonCompDiagOverrides['ExportScheduledTask'] = { param($n) $fixtureXml }
+    $repNonCompDiag = Invoke-NukieDiagnosticSuite -ExpectedLauncherSha256 $approvedLauncherSha -PackageDir $PackageDir -HostOverrides $nonCompDiagOverrides
+    Assert-True (($repNonCompDiag.checks | Where-Object { $_.id -eq 'task.actions_and_args' }).status -eq 'FAIL') 'Diagnostic flags noncompliant disabled.js task as FAIL'
+    Assert-True (($repNonCompDiag.checks | Where-Object { $_.id -eq 'task.approved_compliance_check' }).status -eq 'FAIL') 'Diagnostic compliance check flags noncompliant disabled.js task as FAIL'
+
+    # --- 3B. Launcher-Only Reconciliation & Zero-Task-Mutation Regression Coverage ---
+    $recCodeRoot = Join-Path $tmpRoot 'rec_host\rblvnt-release-runner'
+    New-Item -ItemType Directory -Path $recCodeRoot -Force | Out-Null
+    $recLauncher = Join-Path $recCodeRoot 'disabled.cjs'
+    $origLauncherContent = '// original pre-PR68 launcher content'
+    [System.IO.File]::WriteAllText($recLauncher, $origLauncherContent, $utf8NoBom)
+    $origLauncherSha = (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $recLauncher -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    $compliantTaskObj = [pscustomobject]@{
+        TaskName  = 'RBLVNT-Disabled-Runner'
+        State     = 'Disabled'
+        Principal = [pscustomobject]@{ UserId = 'rblvnt-runner'; LogonType = 'S4U'; RunLevel = 'Limited' }
+    }
+    $recBaseOverrides = @{
+        SkipAdminCheck          = $true
+        SkipRuntimeAndPinChecks = $true
+        SkipAclLock             = $true
+        ResolveSid              = $mockResolver
+        GetScheduledTask        = { param($n) $compliantTaskObj }
+        ExportScheduledTask     = { param($n) $compliantXml }
+        RunCheckConfig          = { param($n,$l,$d) [pscustomobject]@{ exitCode = 0; output = '{"ok":true,"enabled":false,"durableState":true,"providersConfigured":false}' } }
+    }
+
+    # 3B.1 Compliant task + DryRun: 0 launcher writes, 0 task mutation calls
+    $script:taskMutationCalls = 0
+    $dryRes = Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath -DryRun `
+        -CodeRoot $recCodeRoot -LauncherPath $recLauncher -AuditTokenPath $mockTokenFile -HostOverrides $recBaseOverrides
+    Assert-True ($dryRes.ok -and $dryRes.dryRun -and $dryRes.taskCompliant -and (-not $dryRes.launcherModified) -and (-not $dryRes.taskModified)) 'Reconcile DryRun passes on compliant task with zero mutations'
+    Assert-True ($script:taskMutationCalls -eq 0) 'Reconcile DryRun performed 0 scheduled-task mutation calls'
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $recLauncher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $origLauncherSha) 'Reconcile DryRun left existing launcher untouched'
+
+    # 3B.2 Compliant task + Successful launcher-only installation: 0 task mutation calls
+    $script:taskMutationCalls = 0
+    $instRes = Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+        -CodeRoot $recCodeRoot -LauncherPath $recLauncher -AuditTokenPath $mockTokenFile -HostOverrides $recBaseOverrides
+    Assert-True ($instRes.ok -and (-not $instRes.dryRun) -and $instRes.launcherModified -and (-not $instRes.taskModified)) 'Reconcile live install succeeded in launcher-only mode (taskModified=False)'
+    Assert-True ($script:taskMutationCalls -eq 0) 'Reconcile live install performed 0 scheduled-task mutation calls on compliant task'
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $recLauncher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $approvedLauncherSha) 'Reconcile live install wrote exact approved disabled.cjs SHA-256'
+    $instManifest = [System.IO.File]::ReadAllText((Join-Path $instRes.backupDir 'backup-manifest.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-True ($instManifest.schemaVersion -eq 2 -and $instManifest.reconciliationScope -eq 'launcher-only' -and ($instManifest.launcherModified -is [bool]) -and $instManifest.launcherModified -and ($instManifest.taskModified -is [bool]) -and (-not $instManifest.taskModified)) 'Backup manifest schema v2 records launcherModified=True and taskModified=False as strict Booleans'
+
+    # 3B.3 Manual rollback on launcher-only backup manifest: restores launcher, 0 task mutation calls
+    $manualApplyTaskCalls = 0
+    $manualVerifyRoCalls = 0
+    $manRbRes = Invoke-ManualBackupRestore -BackupDir $instRes.backupDir -ApprovedLauncherPath $recLauncher -SkipAclLock `
+        -ApplyTaskXml { param($x) $script:manualApplyTaskCalls++; throw 'FORBIDDEN_MANUAL_TASK_MUTATION' } `
+        -VerifyTaskReadOnly { $script:manualVerifyRoCalls++ }
+    Assert-True ($manRbRes.ok -and $manRbRes.launcherModified -and (-not $manRbRes.taskModified) -and $manRbRes.taskAction -eq 'skipped_not_modified') 'Manual rollback skipped task restoration for taskModified=False manifest'
+    Assert-True ($manualApplyTaskCalls -eq 0 -and $manualVerifyRoCalls -eq 1) "Manual rollback invoked 0 task mutations and 1 read-only task check (apply=$manualApplyTaskCalls, ro=$manualVerifyRoCalls)"
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $recLauncher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $origLauncherSha) 'Manual rollback restored exact original launcher SHA-256'
+
+    # 3B.4 Compliant task + Automatic launcher rollback on post-install --check-config failure (existedBefore=true): 0 task mutation calls
+    $failCheckOverrides = $recBaseOverrides.Clone()
+    $failCheckOverrides['RunCheckConfig'] = { param($n,$l,$d) [pscustomobject]@{ exitCode = 1; output = '{"ok":false,"error":"simulated_postcheck_failure"}' } }
+    $script:taskMutationCalls = 0
+    Assert-Throws {
+        Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+            -CodeRoot $recCodeRoot -LauncherPath $recLauncher -AuditTokenPath $mockTokenFile -HostOverrides $failCheckOverrides
+    } 'simulated_postcheck_failure' 'Reconcile automatic rollback rethrows primary post-install failure'
+    Assert-True ($script:taskMutationCalls -eq 0) 'Automatic launcher rollback (existedBefore=true) performed 0 scheduled-task mutation calls'
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $recLauncher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $origLauncherSha) 'Automatic launcher rollback restored exact original launcher bytes'
+
+    # 3B.5 Compliant task + Automatic launcher rollback when launcher did NOT previously exist: removes new launcher, 0 task mutation calls
+    $freshCodeRoot = Join-Path $tmpRoot 'rec_fresh\rblvnt-release-runner'
+    New-Item -ItemType Directory -Path $freshCodeRoot -Force | Out-Null
+    $freshLauncher = Join-Path $freshCodeRoot 'disabled.cjs'
+    $script:taskMutationCalls = 0
+    Assert-Throws {
+        Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+            -CodeRoot $freshCodeRoot -LauncherPath $freshLauncher -AuditTokenPath $mockTokenFile -HostOverrides $failCheckOverrides
+    } 'simulated_postcheck_failure' 'Reconcile automatic rollback (existedBefore=false) rethrows primary failure'
+    Assert-True ($script:taskMutationCalls -eq 0) 'Automatic launcher rollback (existedBefore=false) performed 0 scheduled-task mutation calls'
+    Assert-True (-not (Test-Path -LiteralPath $freshLauncher)) 'Automatic launcher rollback removed newly installed launcher when none existed before'
+
+    # 3B.6 Noncompliant task (disabled.js, wrong WorkingDirectory, elevated RunLevel): stops fail-closed with 0 launcher/backup/task mutations
+    $ncCodeRoot = Join-Path $tmpRoot 'rec_noncomp\rblvnt-release-runner'
+    New-Item -ItemType Directory -Path $ncCodeRoot -Force | Out-Null
+    $ncLauncher = Join-Path $ncCodeRoot 'disabled.cjs'
+    [System.IO.File]::WriteAllText($ncLauncher, $origLauncherContent, $utf8NoBom)
+
+    $ncDisabledJsOverrides = $recBaseOverrides.Clone()
+    $ncDisabledJsOverrides['ExportScheduledTask'] = { param($n) $fixtureXml }
+    $script:taskMutationCalls = 0
+    Assert-Throws {
+        Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+            -CodeRoot $ncCodeRoot -LauncherPath $ncLauncher -AuditTokenPath $mockTokenFile -HostOverrides $ncDisabledJsOverrides
+    } 'noncompliant.*zero task or launcher mutations' 'Noncompliant task (disabled.js) stops fail-closed and reports discrepancy'
+    Assert-True ($script:taskMutationCalls -eq 0 -and (@(Get-ChildItem -LiteralPath $ncCodeRoot -Directory -Filter 'backup-launcher-pr68-*').Count -eq 0)) 'Noncompliant task (disabled.js) performed 0 task mutations and created 0 backup dirs'
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $ncLauncher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $origLauncherSha) 'Noncompliant task (disabled.js) left existing launcher untouched'
+
+    $ncWrongWdOverrides = $recBaseOverrides.Clone()
+    $ncWrongWdOverrides['ExportScheduledTask'] = { param($n) $compliantXml.Replace('C:\opt\rblvnt-release-runner</WorkingDirectory>', 'C:\Temp</WorkingDirectory>') }
+    $script:taskMutationCalls = 0
+    Assert-Throws {
+        Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+            -CodeRoot $ncCodeRoot -LauncherPath $ncLauncher -AuditTokenPath $mockTokenFile -HostOverrides $ncWrongWdOverrides
+    } 'WorkingDirectory validation failed' 'Noncompliant task (wrong WorkingDirectory) stops fail-closed'
+    Assert-True ($script:taskMutationCalls -eq 0) 'Noncompliant task (wrong WorkingDirectory) performed 0 task mutations'
+
+    $ncHighRunOverrides = $recBaseOverrides.Clone()
+    $ncHighRunOverrides['GetScheduledTask'] = { param($n) [pscustomobject]@{ TaskName = $n; State = 'Disabled'; Principal = [pscustomobject]@{ UserId = 'rblvnt-runner'; LogonType = 'S4U'; RunLevel = 'Highest' } } }
+    $script:taskMutationCalls = 0
+    Assert-Throws {
+        Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+            -CodeRoot $ncCodeRoot -LauncherPath $ncLauncher -AuditTokenPath $mockTokenFile -HostOverrides $ncHighRunOverrides
+    } 'noncompliant' 'Noncompliant task (RunLevel=Highest) stops fail-closed'
+    Assert-True ($script:taskMutationCalls -eq 0) 'Noncompliant task (RunLevel=Highest) performed 0 task mutations'
+
+    # 3B.7 Manual rollback mutation-tracking edge cases: unmodified skips both; non-Boolean taskModified rejected
+    $rbSkipDir = Join-Path $tmpRoot 'rb_skip_both'
+    New-Item -ItemType Directory -Path $rbSkipDir -Force | Out-Null
+    $rbSkipXml = Join-Path $rbSkipDir 'RBLVNT-Disabled-Runner.xml'
+    [System.IO.File]::WriteAllText($rbSkipXml, $compliantXml, $utf8NoBom)
+    $rbSkipXmlSha = (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $rbSkipXml -Algorithm SHA256).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText((Join-Path $rbSkipDir 'backup-manifest.json'), (@{
+        schemaVersion = 2; taskName = 'RBLVNT-Disabled-Runner'; launcherPath = $ncLauncher;
+        launcherExistedBefore = $false; launcherBackupFile = $null; launcherBackupSha256 = $null;
+        taskXmlBackupFile = 'RBLVNT-Disabled-Runner.xml'; taskXmlBackupSha256 = $rbSkipXmlSha;
+        launcherModified = $false; taskModified = $false
+    } | ConvertTo-Json), $utf8NoBom)
+    $skipApplyCalls = 0
+    $skipRes = Invoke-ManualBackupRestore -BackupDir $rbSkipDir -ApprovedLauncherPath $ncLauncher -SkipAclLock -ApplyTaskXml { param($x) $script:skipApplyCalls++ }
+    Assert-True ($skipRes.launcherAction -eq 'skipped_not_modified' -and $skipRes.taskAction -eq 'skipped_not_modified' -and $skipApplyCalls -eq 0 -and (Test-Path -LiteralPath $ncLauncher)) 'Manual rollback skips both launcher and task when neither was modified'
+
+    $rbBadBoolDir = Join-Path $tmpRoot 'rb_bad_bool'
+    New-Item -ItemType Directory -Path $rbBadBoolDir -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $rbBadBoolDir 'RBLVNT-Disabled-Runner.xml'), $compliantXml, $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $rbBadBoolDir 'backup-manifest.json'), (@{
+        schemaVersion = 2; taskName = 'RBLVNT-Disabled-Runner'; launcherPath = $ncLauncher;
+        launcherExistedBefore = $false; taskXmlBackupFile = 'RBLVNT-Disabled-Runner.xml'; taskXmlBackupSha256 = $rbSkipXmlSha;
+        launcherModified = $true; taskModified = 'false'
+    } | ConvertTo-Json), $utf8NoBom)
+    Assert-Throws { Invoke-ManualBackupRestore -BackupDir $rbBadBoolDir -ApprovedLauncherPath $ncLauncher -SkipAclLock } 'taskModified.*actual Boolean' 'Manual rollback rejects string taskModified before mutation'
 
     # --- 4. Multi-Failure Single-Pass Collection Test (6+ Simultaneous Failures + Permission Block) ---
     $script:mockTokenAcl = [pscustomobject]@{
@@ -218,7 +398,8 @@ try {
         'fs.audit_token_acl',
         'task.disabled_state',
         'task.principal_sid_s4u_runlevel',
-        'sim.xml_reconcile_postcheck',
+        'task.actions_and_args',
+        'task.approved_compliance_check',
         'net.port_8788_closed'
     )) {
         $chk = $repMulti.checks | Where-Object { $_.id -eq $mustFailId }

@@ -1,22 +1,29 @@
 <#
 .SYNOPSIS
-Coordinated NUKie PR #68 launcher & scheduled-task reconciliation script (MR02 / #311).
+Coordinated NUKie PR #68 launcher-only reconciliation script with scheduled-task compliance verification (MR02 / #311).
 
 .DESCRIPTION
-Reconciles C:\opt\rblvnt-release-runner\disabled.cjs and scheduled task RBLVNT-Disabled-Runner
-against merged PR #68 (1ef66ec64bf97523c0456a1264c0e51626180a46):
+Validates scheduled task RBLVNT-Disabled-Runner against the approved configuration and performs
+launcher-only reconciliation of C:\opt\rblvnt-release-runner\disabled.cjs against merged PR #68
+(1ef66ec64bf97523c0456a1264c0e51626180a46):
 - Requires a valid, independently approved 64-hex -ExpectedLauncherSha256 before installation.
 - Verifies pinned Node 24 Authenticode signature and version (v24.x).
 - Independently verifies all 7 staged .mjs script SHA-256 pins + 6-file manifest hash.
 - Enforces strict protected ACL verification on RELEASE_LAB_AUDIT_TOKEN_FILE:
   protected inheritance, approved principals only, no Deny rules, complete Read permissions
   for rblvnt-runner, and zero mutation/admin permissions.
-- Records explicit prior existence in backup-manifest.json alongside disabled.cjs.bak (if present)
-  and RBLVNT-Disabled-Runner.xml before mutating anything.
-- Atomically installs disabled.cjs (with read-only RX ACL) and updates ONLY task Arguments
-  from disabled.js -> disabled.cjs while preserving rblvnt-runner, S4U, LeastPrivilege, and Disabled.
-- Validates post-update XML + --check-config; automatically rolls back to exact prior state
-  (including removing newly installed disabled.cjs when none previously existed) on any failure.
+- Validates existing scheduled task RBLVNT-Disabled-Runner against the approved configuration
+  (Disabled, SID-verified rblvnt-runner, S4U, LeastPrivilege/Limited, single Exec with approved
+  Node 24 path, disabled.cjs + state.sqlite arguments, and approved or omitted WorkingDirectory).
+- If compliant: skips all scheduled-task registration, modification, and disabling operations.
+- If noncompliant: stops fail-closed and reports the exact discrepancy without attempting any
+  scheduled-task or launcher mutation.
+- Tracks actual mutations explicitly (launcherModified, taskModified=false) in backup-manifest.json
+  alongside disabled.cjs.bak (if present) and a read-only RBLVNT-Disabled-Runner.xml snapshot.
+- Atomically installs disabled.cjs (with read-only RX ACL) and validates post-install integrity,
+  read-only task compliance, and --check-config.
+- On any failure, automatic rollback restores ONLY components recorded as actually modified
+  (launcher only; never attempts scheduled-task registration or mutation).
 - Supports -DryRun for strictly read-only inspection before applying.
 #>
 [CmdletBinding()]
@@ -316,6 +323,7 @@ function Assert-ExactDisabledRunnerTaskXml {
         [string]$ExpectedLauncherPath = 'C:\opt\rblvnt-release-runner\disabled.cjs',
         [string]$ExpectedStateDbPath = 'C:\ProgramData\rblvnt-release-runner\state.sqlite',
         [string]$ExpectedUser = 'rblvnt-runner',
+        [string]$ExpectedWorkingDirectory = 'C:\opt\rblvnt-release-runner',
         [scriptblock]$ResolveSid = $null
     )
     if ([string]::IsNullOrWhiteSpace($TaskXml)) {
@@ -388,21 +396,38 @@ function Assert-ExactDisabledRunnerTaskXml {
     $expectedQuotedArgs   = "`"$ExpectedLauncherPath`" `"$ExpectedStateDbPath`""
     $expectedUnquotedArgs = "$ExpectedLauncherPath $ExpectedStateDbPath"
     if ($args -ine $expectedQuotedArgs -and $args -ine $expectedUnquotedArgs) {
-        throw "Task arguments validation failed: Arguments='$args' (expected exact '$expectedQuotedArgs')."
+        throw "Task arguments validation failed: Arguments='$args' (expected exact '$expectedQuotedArgs' or '$expectedUnquotedArgs')."
+    }
+
+    $wdNodes = @($execNode.SelectNodes("*[local-name()='WorkingDirectory']"))
+    if ($wdNodes.Count -gt 1) {
+        throw "Task WorkingDirectory validation failed: expected at most 1 <WorkingDirectory>, found $($wdNodes.Count)."
+    }
+    $workDir = ''
+    if ($wdNodes.Count -eq 1) {
+        $workDir = ([string]$wdNodes[0].InnerText).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($workDir) -and -not [string]::IsNullOrWhiteSpace($ExpectedWorkingDirectory)) {
+            $normActualWd   = $workDir.Trim('"').TrimEnd('\')
+            $normExpectedWd = $ExpectedWorkingDirectory.Trim('"').TrimEnd('\')
+            if ($normActualWd -ine $normExpectedWd) {
+                throw "Task WorkingDirectory validation failed: WorkingDirectory='$workDir' (expected '$ExpectedWorkingDirectory' or omitted)."
+            }
+        }
     }
 
     return [pscustomobject]@{
-        ok           = $true
-        enabled      = $false
-        userId       = $principalCheck.liveUserId
-        principalSid = $principalCheck.expectedSid
-        logonType    = $principalCheck.logonType
-        runLevel     = $principalCheck.runLevel
-        xmlRunLevel  = $principalCheck.xmlRunLevel
-        liveRunLevel = $principalCheck.liveRunLevel
-        actionCount  = 1
-        command      = $cmd
-        arguments    = $args
+        ok               = $true
+        enabled          = $false
+        userId           = $principalCheck.liveUserId
+        principalSid     = $principalCheck.expectedSid
+        logonType        = $principalCheck.logonType
+        runLevel         = $principalCheck.runLevel
+        xmlRunLevel      = $principalCheck.xmlRunLevel
+        liveRunLevel     = $principalCheck.liveRunLevel
+        actionCount      = 1
+        command          = $cmd
+        arguments        = $args
+        workingDirectory = $workDir
     }
 }
 
@@ -446,300 +471,409 @@ function Restore-LauncherFromBackupState {
     }
 }
 
-# Validate mandatory approved launcher hash immediately (before any host checks)
-$ApprovedLauncherSha256 = Assert-ValidSha256 -Value $ExpectedLauncherSha256 -Name 'ExpectedLauncherSha256'
-Assert-Admin
+function Invoke-LauncherOnlyReconciliation {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ExpectedLauncherSha256,
+        [Parameter(Mandatory = $true)]
+        [string]$SourceLauncherPath,
+        [switch]$DryRun,
+        [string]$CodeRoot = 'C:\opt\rblvnt-release-runner',
+        [string]$LauncherPath = 'C:\opt\rblvnt-release-runner\disabled.cjs',
+        [string]$NodeExe = 'C:\Program Files\RBLVNT-Node24\node.exe',
+        [string]$StateDbPath = 'C:\ProgramData\rblvnt-release-runner\state.sqlite',
+        [string]$AuditTokenPath = 'C:\ProgramData\rblvnt-release-runner\secrets\lab-audit-token.txt',
+        [string]$TaskName = 'RBLVNT-Disabled-Runner',
+        [string]$ExpectedUser = 'rblvnt-runner',
+        [string]$ExpectedCommit = '1ef66ec64bf97523c0456a1264c0e51626180a46',
+        [string]$ExpectedManifest = '077530f7890f510210eddc5b4f3fc1ea5733c18b7366bc1459fe63d006b85bd1',
+        [System.Collections.IDictionary]$ExpectedPins = $null,
+        [string]$ExpectedTaskNodeExe = 'C:\Program Files\RBLVNT-Node24\node.exe',
+        [string]$ExpectedTaskLauncherPath = 'C:\opt\rblvnt-release-runner\disabled.cjs',
+        [string]$ExpectedTaskStateDbPath = 'C:\ProgramData\rblvnt-release-runner\state.sqlite',
+        [string]$ExpectedTaskWorkingDirectory = 'C:\opt\rblvnt-release-runner',
+        [switch]$EmitOutput,
+        [hashtable]$HostOverrides = @{}
+    )
 
-Write-Output "=== Phase 1: Read-Only Pre-Flight Verification (PR #68 @ $ExpectedCommit) ==="
-
-# 1. Verify Node 24 binary & Authenticode signature
-if (-not (Test-Path -LiteralPath $NodeExe -PathType Leaf)) {
-    throw "Pinned Node 24 binary missing: $NodeExe"
-}
-$sig = Get-AuthenticodeSignature -LiteralPath $NodeExe
-if ($sig.Status -ne 'Valid') {
-    throw "Node 24 Authenticode signature invalid: $($sig.Status)"
-}
-$nodeVer = (& $NodeExe -v).Trim()
-if ($nodeVer -notmatch '^v24\.') {
-    throw "Unexpected Node version: $nodeVer (expected v24.x)"
-}
-Write-Output "OK  Node runtime: $NodeExe $nodeVer (Signature=$($sig.Status), Subject=$($sig.SignerCertificate.Subject))"
-
-# 2. Verify all 7 staged .mjs files + 6-file manifest hash
-foreach ($name in $ExpectedPins.Keys) {
-    $fp = Join-Path $ScriptsDir $name
-    if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) {
-        throw "Missing staged script: $fp"
+    $logLines = New-Object System.Collections.Generic.List[string]
+    function Write-ReconcileLog([string]$msg) {
+        $logLines.Add($msg)
+        if ($EmitOutput.IsPresent) { Write-Output $msg }
     }
-    $actual = (Get-FileHash -LiteralPath $fp -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actual -ne $ExpectedPins[$name]) {
-        throw "Hash mismatch on $name (expected $($ExpectedPins[$name]), got $actual)"
+
+    if ($null -eq $ExpectedPins) {
+        $ExpectedPins = [ordered]@{
+            'release-dispatcher.mjs'      = 'eaeeb407e98009d40029c1628fcd35e937c0a538d5b4f5ecc2fc784b3c08b91d'
+            'release-identities.mjs'      = '53a0d2cc6ee04f9ee40f6d62c0ed67908d28d9e73484a4fc943504fcaa5cd3fa'
+            'release-credentials.mjs'     = 'f34470277bb4158d3940e2f5d99f1f236ed1e8b05701c3bab80d21d1f0d4c4aa'
+            'release-adapters.mjs'        = 'fe112695743ea750ddbb7d434b972d8e3396ab2ab4eb7fda144e443e38f446db'
+            'release-runner.mjs'          = 'f9e7b610619864425f2c8a7e84678f70024dff465cb604fb0378e769a9f057c8'
+            'release-bootstrap-specs.mjs' = 'd5c19030c5c41bebf0e309715b3a13db5c2c50329c40955bbec1d99ed3905433'
+            'release-runner-cli.mjs'      = 'a20a829a52eea9370678c6b495198724316819d24356880acd303523f7153f04'
+        }
     }
-}
-$env:RELEASE_TRUSTED_CODE_ROOT = $CodeRoot
-$manifestOut = (& $NodeExe (Join-Path $ScriptsDir 'release-runner-cli.mjs') --print-manifest) | ConvertFrom-Json
-Remove-Item Env:RELEASE_TRUSTED_CODE_ROOT -ErrorAction SilentlyContinue
-if ($manifestOut.manifestSha256 -ne $ExpectedManifest) {
-    throw "Manifest6 mismatch (expected $ExpectedManifest, got $($manifestOut.manifestSha256))"
-}
-Write-Output "OK  All 7 .mjs script SHA-256 pins + Manifest6 ($ExpectedManifest) verified"
 
-# 3. Verify staged source disabled.cjs against MANDATORY approved SHA-256
-if (-not (Test-Path -LiteralPath $SourceLauncherPath -PathType Leaf)) {
-    throw "Source launcher missing: $SourceLauncherPath"
-}
-$sourceLauncherHash = (Get-FileHash -LiteralPath $SourceLauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($sourceLauncherHash -ne $ApprovedLauncherSha256) {
-    throw "Source launcher SHA-256 mismatch (expected $ApprovedLauncherSha256, got $sourceLauncherHash)"
-}
-Write-Output "OK  Source launcher integrity verified: $SourceLauncherPath (SHA256=$sourceLauncherHash)"
+    $ScriptsDir = Join-Path $CodeRoot 'scripts'
+    $resolveSidOverride = if ($HostOverrides.ContainsKey('ResolveSid')) { $HostOverrides['ResolveSid'] } else { $null }
+    $skipAclLock = ($HostOverrides.ContainsKey('SkipAclLock') -and [bool]$HostOverrides['SkipAclLock'])
 
-# 4. Verify protected audit token ACLs (protected inheritance, approved principals, no Deny, Read-only for rblvnt-runner)
-$aclResult = Assert-ProtectedAuditTokenAcl -Path $AuditTokenPath -RunnerAccount $ExpectedUser
-Write-Output "OK  Audit token ACL verified: protected=$($aclResult.protected), $ExpectedUser Read-only (zero Deny/Write/Modify); size=$($aclResult.sizeBytes) bytes (contents never read)"
+    # Validate mandatory approved launcher hash immediately (before any host checks)
+    $ApprovedLauncherSha256 = Assert-ValidSha256 -Value $ExpectedLauncherSha256 -Name 'ExpectedLauncherSha256'
+    if (-not ($HostOverrides.ContainsKey('SkipAdminCheck') -and [bool]$HostOverrides['SkipAdminCheck'])) {
+        Assert-Admin
+    }
 
-# 5. Verify existing scheduled task state & security properties (StrictMode-safe with live Principal.RunLevel check)
-$task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
-$taskXmlBefore = Export-ScheduledTask -TaskName $TaskName
-[xml]$xmlDoc = $taskXmlBefore
-if ($task.State -eq 'Running') {
-    throw "Refusing update: $TaskName is currently Running."
-}
-if ($task.State.ToString() -cne 'Disabled') {
-    throw "Refusing update: $TaskName State is '$($task.State)' (expected Disabled)."
-}
-$preSettingsNode = $xmlDoc.Task.SelectSingleNode("*[local-name()='Settings']")
-$preEnabledNode  = if ($null -ne $preSettingsNode) { $preSettingsNode.SelectSingleNode("*[local-name()='Enabled']") } else { $null }
-$preEnabled      = if ($null -ne $preEnabledNode) { [string]$preEnabledNode.InnerText } else { '' }
-if ($preEnabled -cne 'false') {
-    throw "Refusing update: $TaskName is NOT disabled (Settings.Enabled='$preEnabled')."
-}
-$prePrincipalsNode = $xmlDoc.Task.SelectSingleNode("*[local-name()='Principals']")
-$prePrincipalNodes = @(if ($null -ne $prePrincipalsNode) {
-    $prePrincipalsNode.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element }
-})
-if ($prePrincipalNodes.Count -ne 1 -or $prePrincipalNodes[0].LocalName -cne 'Principal') {
-    throw "Refusing update: $TaskName must have exactly 1 <Principal> element (found $($prePrincipalNodes.Count))."
-}
-$prePrincipalNode = $prePrincipalNodes[0]
-$liveUserId       = if ($null -ne $task.Principal -and $null -ne $task.Principal.PSObject.Properties['UserId'] -and $null -ne $task.Principal.UserId) {
-    [string]$task.Principal.UserId
-} else { '' }
-$liveLogonType    = if ($null -ne $task.Principal -and $null -ne $task.Principal.PSObject.Properties['LogonType'] -and $null -ne $task.Principal.LogonType) {
-    [string]$task.Principal.LogonType
-} else { '' }
-$liveRunLevel     = if ($null -ne $task.Principal -and $null -ne $task.Principal.PSObject.Properties['RunLevel'] -and $null -ne $task.Principal.RunLevel) {
-    [string]$task.Principal.RunLevel
-} else { '' }
-$prePrincipalCheck = Assert-ExpectedTaskPrincipal `
-    -PrincipalNode $prePrincipalNode `
-    -LiveUserId $liveUserId `
-    -LiveLogonType $liveLogonType `
-    -LiveRunLevel $liveRunLevel `
-    -ExpectedUser $ExpectedUser
-$preActionsNode = $xmlDoc.Task.SelectSingleNode("*[local-name()='Actions']")
-$preActionNodes = @(if ($null -ne $preActionsNode) {
-    $preActionsNode.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element }
-})
-if ($preActionNodes.Count -ne 1 -or $preActionNodes[0].LocalName -cne 'Exec') {
-    throw "Refusing update: $TaskName must have exactly 1 <Exec> action before reconciliation (found $($preActionNodes.Count))."
-}
-$preExecNode    = $preActionNodes[0]
-$preCmdNode     = $preExecNode.SelectSingleNode("*[local-name()='Command']")
-$preArgsNode    = $preExecNode.SelectSingleNode("*[local-name()='Arguments']")
-$preWorkDirNode = $preExecNode.SelectSingleNode("*[local-name()='WorkingDirectory']")
-$origCommand    = if ($null -ne $preCmdNode) { [string]$preCmdNode.InnerText } else { '' }
-$origArgs       = if ($null -ne $preArgsNode) { [string]$preArgsNode.InnerText } else { '' }
-$origWorkDir    = if ($null -ne $preWorkDirNode) { [string]$preWorkDirNode.InnerText } else { '' }
-Write-Output "OK  Task $TaskName pre-flight: State=Disabled Enabled=false User=$($prePrincipalCheck.liveUserId) (SID=$($prePrincipalCheck.expectedSid)) LogonType=$($prePrincipalCheck.logonType) RunLevel=$($prePrincipalCheck.runLevel)"
-Write-Output "    Current Command : $origCommand"
-Write-Output "    Current Args    : $origArgs"
-Write-Output "    Current WorkDir : $origWorkDir"
+    Write-ReconcileLog "=== Phase 1: Read-Only Pre-Flight Verification (PR #68 @ $ExpectedCommit) ==="
 
-if ($origWorkDir -and (-not (Test-Path -LiteralPath $origWorkDir -PathType Container))) {
-    Write-Output "WARN Current WorkingDirectory does not exist on disk: $origWorkDir (will keep if present or use $CodeRoot only if missing)"
-}
+    if (-not ($HostOverrides.ContainsKey('SkipRuntimeAndPinChecks') -and [bool]$HostOverrides['SkipRuntimeAndPinChecks'])) {
+        # 1. Verify Node 24 binary & Authenticode signature
+        if (-not (Test-Path -LiteralPath $NodeExe -PathType Leaf)) {
+            throw "Pinned Node 24 binary missing: $NodeExe"
+        }
+        $sig = Get-AuthenticodeSignature -LiteralPath $NodeExe
+        if ($sig.Status -ne 'Valid') {
+            throw "Node 24 Authenticode signature invalid: $($sig.Status)"
+        }
+        $nodeVer = (& $NodeExe -v).Trim()
+        if ($nodeVer -notmatch '^v24\.') {
+            throw "Unexpected Node version: $nodeVer (expected v24.x)"
+        }
+        Write-ReconcileLog "OK  Node runtime: $NodeExe $nodeVer (Signature=$($sig.Status), Subject=$($sig.SignerCertificate.Subject))"
 
-if ($DryRun.IsPresent) {
-    Write-Output "=== DRY RUN COMPLETE -- Zero files or scheduled tasks were modified ==="
-    exit 0
-}
+        # 2. Verify all 7 staged .mjs files + 6-file manifest hash
+        foreach ($name in $ExpectedPins.Keys) {
+            $fp = Join-Path $ScriptsDir $name
+            if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) {
+                throw "Missing staged script: $fp"
+            }
+            $actual = (Get-FileHash -LiteralPath $fp -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $ExpectedPins[$name]) {
+                throw "Hash mismatch on $name (expected $($ExpectedPins[$name]), got $actual)"
+            }
+        }
+        $env:RELEASE_TRUSTED_CODE_ROOT = $CodeRoot
+        $manifestOut = (& $NodeExe (Join-Path $ScriptsDir 'release-runner-cli.mjs') --print-manifest) | ConvertFrom-Json
+        Remove-Item Env:RELEASE_TRUSTED_CODE_ROOT -ErrorAction SilentlyContinue
+        if ($manifestOut.manifestSha256 -ne $ExpectedManifest) {
+            throw "Manifest6 mismatch (expected $ExpectedManifest, got $($manifestOut.manifestSha256))"
+        }
+        Write-ReconcileLog "OK  All 7 .mjs script SHA-256 pins + Manifest6 ($ExpectedManifest) verified"
+    }
 
-Write-Output "=== Phase 2: Atomic Backup + Explicit Prior-State Manifest ==="
-$ts = (Get-Date).ToString('yyyyMMdd-HHmmss')
-$BackupDir = Join-Path $CodeRoot "backup-launcher-pr68-$ts"
-New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    # 3. Verify staged source disabled.cjs against MANDATORY approved SHA-256
+    if (-not (Test-Path -LiteralPath $SourceLauncherPath -PathType Leaf)) {
+        throw "Source launcher missing: $SourceLauncherPath"
+    }
+    $sourceLauncherHash = (Get-FileHash -LiteralPath $SourceLauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($sourceLauncherHash -ne $ApprovedLauncherSha256) {
+        throw "Source launcher SHA-256 mismatch (expected $ApprovedLauncherSha256, got $sourceLauncherHash)"
+    }
+    Write-ReconcileLog "OK  Source launcher integrity verified: $SourceLauncherPath (SHA256=$sourceLauncherHash)"
 
-$hadExistingLauncher = Test-Path -LiteralPath $LauncherPath -PathType Leaf
-$backupLauncherPath  = Join-Path $BackupDir 'disabled.cjs.bak'
-$backupTaskXmlPath   = Join-Path $BackupDir 'RBLVNT-Disabled-Runner.xml'
-$backupManifestPath  = Join-Path $BackupDir 'backup-manifest.json'
-$oldLauncherHash     = $null
+    # 4. Verify protected audit token ACLs (protected inheritance, approved principals, no Deny, Read-only for rblvnt-runner)
+    if (-not ($HostOverrides.ContainsKey('SkipAuditTokenAcl') -and [bool]$HostOverrides['SkipAuditTokenAcl'])) {
+        $aclResult = Assert-ProtectedAuditTokenAcl -Path $AuditTokenPath -RunnerAccount $ExpectedUser
+        Write-ReconcileLog "OK  Audit token ACL verified: protected=$($aclResult.protected), $ExpectedUser Read-only (zero Deny/Write/Modify); size=$($aclResult.sizeBytes) bytes (contents never read)"
+    }
 
-if ($hadExistingLauncher) {
-    Copy-Item -LiteralPath $LauncherPath -Destination $backupLauncherPath -Force
-    $oldLauncherHash = (Get-FileHash -LiteralPath $backupLauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    Write-Output "OK  Backed up existing disabled.cjs -> $backupLauncherPath (SHA256=$oldLauncherHash)"
-} else {
-    Write-Output "OK  Recorded prior state: disabled.cjs did NOT previously exist at $LauncherPath"
-}
-
-[System.IO.File]::WriteAllText($backupTaskXmlPath, $taskXmlBefore, $utf8NoBom)
-$taskXmlBackupSha256 = (Get-FileHash -LiteralPath $backupTaskXmlPath -Algorithm SHA256).Hash.ToLowerInvariant()
-
-$backupManifest = [ordered]@{
-    schemaVersion         = 1
-    createdAtUtc          = (Get-Date).ToUniversalTime().ToString('o')
-    taskName              = $TaskName
-    launcherPath          = $LauncherPath
-    launcherExistedBefore = [bool]$hadExistingLauncher
-    launcherBackupFile    = if ($hadExistingLauncher) { 'disabled.cjs.bak' } else { $null }
-    launcherBackupSha256  = $oldLauncherHash
-    taskXmlBackupFile     = 'RBLVNT-Disabled-Runner.xml'
-    taskXmlBackupSha256   = $taskXmlBackupSha256
-    approvedCommitSha     = $ExpectedCommit
-    approvedLauncherSha256 = $ApprovedLauncherSha256
-}
-[System.IO.File]::WriteAllText($backupManifestPath, ($backupManifest | ConvertTo-Json -Depth 4), $utf8NoBom)
-Write-Output "OK  Backed up task XML ($taskXmlBackupSha256) and wrote $backupManifestPath"
-
-Write-Output "=== Phase 3: Coordinated Update + Validation (Auto-Rollback on Error) ==="
-$stagedPath = "$LauncherPath.staging.$ts"
-$prevTmpPath = "$LauncherPath.prev.$ts"
-try {
-    # 1. Stage & install new disabled.cjs atomically
-    $launcherBytes = [System.IO.File]::ReadAllBytes($SourceLauncherPath)
-    [System.IO.File]::WriteAllBytes($stagedPath, $launcherBytes)
-    if ($hadExistingLauncher) {
-        [System.IO.File]::Replace($stagedPath, $LauncherPath, $prevTmpPath)
-        Remove-Item -LiteralPath $prevTmpPath -Force -ErrorAction SilentlyContinue
+    # 5. Validate existing scheduled task against APPROVED configuration BEFORE any mutation.
+    #    - If compliant: skip all scheduled-task registration, modification, and disabling operations.
+    #    - If noncompliant: stop fail-closed and report discrepancy without attempting task mutation.
+    $task = if ($HostOverrides.ContainsKey('GetScheduledTask')) {
+        & $HostOverrides['GetScheduledTask'] $TaskName
     } else {
-        [System.IO.File]::Move($stagedPath, $LauncherPath)
+        Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    }
+    if ($null -eq $task) {
+        throw "Scheduled task '$TaskName' not found (zero task or launcher mutations attempted)."
+    }
+    $taskXmlBefore = if ($HostOverrides.ContainsKey('ExportScheduledTask')) {
+        [string](& $HostOverrides['ExportScheduledTask'] $TaskName)
+    } else {
+        [string](Export-ScheduledTask -TaskName $TaskName)
     }
 
-    # Lock launcher ACL read-only for rblvnt-runner
-    & icacls $LauncherPath /inheritance:r /grant:r 'Administrators:(F)' 'SYSTEM:(F)' "${ExpectedUser}:(RX)" | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "icacls failed on $LauncherPath" }
-
-    $installedHash = (Get-FileHash -LiteralPath $LauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($installedHash -ne $ApprovedLauncherSha256) {
-        throw "Installed launcher SHA-256 mismatch ($installedHash != $ApprovedLauncherSha256)"
+    $liveState = [string]$task.State
+    if ($liveState -eq 'Running') {
+        throw "Refusing update: scheduled task '$TaskName' is currently Running (zero task or launcher mutations attempted)."
     }
-    Write-Output "OK  Installed $LauncherPath (SHA256=$installedHash)"
-
-    # 2. Update ONLY the task Exec Arguments (disabled.js -> disabled.cjs), preserving S4U, LeastPrivilege, UserId, Disabled (StrictMode-safe)
-    [xml]$updatedXml = $taskXmlBefore
-    $newArgs = "`"$LauncherPath`" `"$StateDbPath`""
-    $uExecNode = $updatedXml.Task.SelectSingleNode("*[local-name()='Actions']/*[local-name()='Exec']")
-    if ($null -eq $uExecNode) { throw 'Failed to locate <Exec> action node in task XML.' }
-    $uCmdNode = $uExecNode.SelectSingleNode("*[local-name()='Command']")
-    if ($null -eq $uCmdNode) {
-        $uCmdNode = $updatedXml.CreateElement('Command', $uExecNode.NamespaceURI)
-        [void]$uExecNode.AppendChild($uCmdNode)
-    }
-    $uCmdNode.InnerText = $NodeExe
-    $uArgsNode = $uExecNode.SelectSingleNode("*[local-name()='Arguments']")
-    if ($null -eq $uArgsNode) {
-        $uArgsNode = $updatedXml.CreateElement('Arguments', $uExecNode.NamespaceURI)
-        [void]$uExecNode.AppendChild($uArgsNode)
-    }
-    $uArgsNode.InnerText = $newArgs
-    $uSettingsNode = $updatedXml.Task.SelectSingleNode("*[local-name()='Settings']")
-    if ($null -eq $uSettingsNode) { throw 'Failed to locate <Settings> node in task XML.' }
-    $uEnabledNode = $uSettingsNode.SelectSingleNode("*[local-name()='Enabled']")
-    if ($null -eq $uEnabledNode) {
-        $uEnabledNode = $updatedXml.CreateElement('Enabled', $uSettingsNode.NamespaceURI)
-        [void]$uSettingsNode.AppendChild($uEnabledNode)
-    }
-    $uEnabledNode.InnerText = 'false'
-    $uWorkDirNode = $uExecNode.SelectSingleNode("*[local-name()='WorkingDirectory']")
-    if ($null -ne $uWorkDirNode -and $origWorkDir -and (-not (Test-Path -LiteralPath $origWorkDir -PathType Container))) {
-        $uWorkDirNode.InnerText = $CodeRoot
-    }
-
-    $updatedXmlText = $updatedXml.OuterXml
-    if ($updatedXmlText -match 'RELEASE_LAB_AUDIT_TOKEN\s*=|RELEASE_CLOUDFLARE_|PRIVATE_KEY|Bearer\s') {
-        throw 'Security guard triggered: secret-like string detected in scheduled task XML'
-    }
-
-    Register-ScheduledTask -TaskName $TaskName -Xml $updatedXmlText -Force | Out-Null
-    Disable-ScheduledTask -TaskName $TaskName | Out-Null
-
-    # 3. Post-Update Verification (exact action count, executable, arguments, SID principal, S4U/Limited, disabled state)
-    $postTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
-    $postUserId = if ($null -ne $postTask.Principal -and $null -ne $postTask.Principal.PSObject.Properties['UserId'] -and $null -ne $postTask.Principal.UserId) {
-        [string]$postTask.Principal.UserId
+    $liveUserId = if ($null -ne $task.Principal -and $null -ne $task.Principal.PSObject.Properties['UserId'] -and $null -ne $task.Principal.UserId) {
+        [string]$task.Principal.UserId
     } else { '' }
-    $postLogonType = if ($null -ne $postTask.Principal -and $null -ne $postTask.Principal.PSObject.Properties['LogonType'] -and $null -ne $postTask.Principal.LogonType) {
-        [string]$postTask.Principal.LogonType
+    $liveLogonType = if ($null -ne $task.Principal -and $null -ne $task.Principal.PSObject.Properties['LogonType'] -and $null -ne $task.Principal.LogonType) {
+        [string]$task.Principal.LogonType
     } else { '' }
-    $postRunLevel = if ($null -ne $postTask.Principal -and $null -ne $postTask.Principal.PSObject.Properties['RunLevel'] -and $null -ne $postTask.Principal.RunLevel) {
-        [string]$postTask.Principal.RunLevel
+    $liveRunLevel = if ($null -ne $task.Principal -and $null -ne $task.Principal.PSObject.Properties['RunLevel'] -and $null -ne $task.Principal.RunLevel) {
+        [string]$task.Principal.RunLevel
     } else { '' }
-    $verifyXml = Export-ScheduledTask -TaskName $TaskName
-    $taskCheck = Assert-ExactDisabledRunnerTaskXml `
-        -TaskXml $verifyXml `
-        -TaskState $postTask.State.ToString() `
-        -TaskUserId $postUserId `
-        -TaskLogonType $postLogonType `
-        -TaskRunLevel $postRunLevel `
-        -ExpectedNodeExe $NodeExe `
-        -ExpectedLauncherPath $LauncherPath `
-        -ExpectedStateDbPath $StateDbPath `
-        -ExpectedUser $ExpectedUser
 
-    # Run launcher --check-config (verifies all 7 pins, Manifest6, R_OK on audit token file, and disabled=false)
-    $checkJson = (& $NodeExe $LauncherPath $StateDbPath --check-config) | Out-String
-    if ($LASTEXITCODE -ne 0) {
-        throw "Launcher --check-config failed (exit $LASTEXITCODE): $checkJson"
-    }
-    $checkObj = $checkJson.Trim() | ConvertFrom-Json
-    if (-not ($checkObj.ok -eq $true -and $checkObj.enabled -eq $false -and $checkObj.durableState -eq $true -and $checkObj.providersConfigured -eq $false)) {
-        throw "Unexpected --check-config output: $checkJson"
-    }
-
-    Write-Output "OK  Post-update validation PASSED:"
-    Write-Output "    Task State   : Disabled (S4U / LeastPrivilege / $($taskCheck.userId) / Actions=$($taskCheck.actionCount))"
-    Write-Output "    Task Exec    : $($taskCheck.command)"
-    Write-Output "    Task Args    : $($taskCheck.arguments)"
-    Write-Output "    Check-Config : $($checkJson.Trim())"
-    Write-Output "    Backup Dir   : $BackupDir"
-    Write-Output "=== RECONCILIATION COMPLETE -- Runner remains DISABLED (#420 HOLD intact) ==="
-} catch {
-    $primaryErr = $_.Exception.Message
-    Write-Warning "Update or validation FAILED: $primaryErr"
-    Write-Warning "Executing COMPLETE AUTOMATIC ROLLBACK from $BackupDir (launcherExistedBefore=$hadExistingLauncher) ..."
-    $rollbackErrors = New-Object System.Collections.Generic.List[string]
+    $preTaskCheck = $null
     try {
-        foreach ($tmp in @($stagedPath, $prevTmpPath)) {
-            if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
-        }
-        $rbLauncher = Restore-LauncherFromBackupState `
-            -LauncherPath $LauncherPath `
-            -ExistedBefore ([bool]$hadExistingLauncher) `
-            -BackupLauncherPath $backupLauncherPath `
-            -ExpectedBackupSha256 $oldLauncherHash `
-            -RunnerAccount $ExpectedUser
-        Write-Warning "Rollback launcher action: $($rbLauncher.action)"
+        $preTaskCheck = Assert-ExactDisabledRunnerTaskXml `
+            -TaskXml $taskXmlBefore `
+            -TaskState $liveState `
+            -TaskUserId $liveUserId `
+            -TaskLogonType $liveLogonType `
+            -TaskRunLevel $liveRunLevel `
+            -ExpectedNodeExe $ExpectedTaskNodeExe `
+            -ExpectedLauncherPath $ExpectedTaskLauncherPath `
+            -ExpectedStateDbPath $ExpectedTaskStateDbPath `
+            -ExpectedUser $ExpectedUser `
+            -ExpectedWorkingDirectory $ExpectedTaskWorkingDirectory `
+            -ResolveSid $resolveSidOverride
     } catch {
-        $rollbackErrors.Add("Launcher rollback failed: $($_.Exception.Message)")
+        $discrepancy = $_.Exception.Message
+        Write-Warning "TASK NONCOMPLIANT: Existing scheduled task '$TaskName' does not match approved configuration."
+        Write-Warning "Discrepancy : $discrepancy"
+        Write-Warning 'Action      : Stopping fail-closed. Zero scheduled-task or launcher mutations were attempted.'
+        throw "Scheduled task '$TaskName' is noncompliant with approved configuration (zero task or launcher mutations attempted): $discrepancy"
     }
+
+    Write-ReconcileLog "OK  Task $TaskName ALREADY COMPLIANT: State=Disabled Enabled=false User=$($preTaskCheck.userId) (SID=$($preTaskCheck.principalSid)) LogonType=$($preTaskCheck.logonType) RunLevel=$($preTaskCheck.runLevel)"
+    Write-ReconcileLog "    Command : $($preTaskCheck.command)"
+    Write-ReconcileLog "    Args    : $($preTaskCheck.arguments)"
+    Write-ReconcileLog "    WorkDir : $(if ([string]::IsNullOrWhiteSpace($preTaskCheck.workingDirectory)) { '<omitted>' } else { $preTaskCheck.workingDirectory })"
+    Write-ReconcileLog 'OK  Skipping all scheduled-task registration, modification, and disabling operations (launcher-only reconciliation).'
+
+    if ($DryRun.IsPresent) {
+        Write-ReconcileLog '=== DRY RUN COMPLETE -- Task compliant; zero files or scheduled tasks were modified ==='
+        if (-not $EmitOutput.IsPresent) {
+            return [pscustomobject]@{
+                ok               = $true
+                dryRun           = $true
+                taskCompliant    = $true
+                launcherModified = $false
+                taskModified     = $false
+                backupDir        = $null
+                installedSha256  = $null
+                logs             = $logLines.ToArray()
+            }
+        }
+        return
+    }
+
+    Write-ReconcileLog '=== Phase 2: Atomic Launcher Backup + Explicit Mutation-Tracking Manifest ==='
+    $ts = (Get-Date).ToString('yyyyMMdd-HHmmss-fff')
+    $BackupDir = Join-Path $CodeRoot "backup-launcher-pr68-$ts"
+    New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    $hadExistingLauncher = Test-Path -LiteralPath $LauncherPath -PathType Leaf
+    $backupLauncherPath  = Join-Path $BackupDir 'disabled.cjs.bak'
+    $backupTaskXmlPath   = Join-Path $BackupDir 'RBLVNT-Disabled-Runner.xml'
+    $backupManifestPath  = Join-Path $BackupDir 'backup-manifest.json'
+    $oldLauncherHash     = $null
+
+    if ($hadExistingLauncher) {
+        Copy-Item -LiteralPath $LauncherPath -Destination $backupLauncherPath -Force
+        $oldLauncherHash = (Get-FileHash -LiteralPath $backupLauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        Write-ReconcileLog "OK  Backed up existing disabled.cjs -> $backupLauncherPath (SHA256=$oldLauncherHash)"
+    } else {
+        Write-ReconcileLog "OK  Recorded prior state: disabled.cjs did NOT previously exist at $LauncherPath"
+    }
+
+    [System.IO.File]::WriteAllText($backupTaskXmlPath, $taskXmlBefore, $utf8NoBom)
+    $taskXmlBackupSha256 = (Get-FileHash -LiteralPath $backupTaskXmlPath -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    # Track actual component mutations explicitly; rollback restores ONLY modified components.
+    $mutations = [ordered]@{
+        launcherModified = $false
+        taskModified     = $false
+    }
+
+    $backupManifest = [ordered]@{
+        schemaVersion          = 2
+        reconciliationScope    = 'launcher-only'
+        createdAtUtc           = (Get-Date).ToUniversalTime().ToString('o')
+        taskName               = $TaskName
+        launcherPath           = $LauncherPath
+        launcherExistedBefore  = [bool]$hadExistingLauncher
+        launcherBackupFile     = if ($hadExistingLauncher) { 'disabled.cjs.bak' } else { $null }
+        launcherBackupSha256   = $oldLauncherHash
+        taskXmlBackupFile      = 'RBLVNT-Disabled-Runner.xml'
+        taskXmlBackupSha256    = $taskXmlBackupSha256
+        launcherModified       = $false
+        taskModified           = $false
+        approvedCommitSha      = $ExpectedCommit
+        approvedLauncherSha256 = $ApprovedLauncherSha256
+    }
+    [System.IO.File]::WriteAllText($backupManifestPath, ($backupManifest | ConvertTo-Json -Depth 4), $utf8NoBom)
+    Write-ReconcileLog "OK  Recorded read-only task XML snapshot ($taskXmlBackupSha256) and wrote $backupManifestPath (taskModified=False)"
+
+    Write-ReconcileLog '=== Phase 3: Launcher-Only Installation + Validation (Mutation-Tracked Auto-Rollback) ==='
+    $stagedPath = "$LauncherPath.staging.$ts"
+    $prevTmpPath = "$LauncherPath.prev.$ts"
     try {
-        $origXmlRestore = [System.IO.File]::ReadAllText($backupTaskXmlPath, $utf8NoBom)
-        Register-ScheduledTask -TaskName $TaskName -Xml $origXmlRestore -Force | Out-Null
-        Disable-ScheduledTask -TaskName $TaskName | Out-Null
-        $rbTaskState = (Get-ScheduledTask -TaskName $TaskName).State
-        if ($rbTaskState -ne 'Disabled') {
-            $rollbackErrors.Add("Task $TaskName state after rollback is '$rbTaskState' (expected Disabled)")
+        # 1. Stage & install new disabled.cjs atomically
+        $launcherBytes = [System.IO.File]::ReadAllBytes($SourceLauncherPath)
+        [System.IO.File]::WriteAllBytes($stagedPath, $launcherBytes)
+
+        # Record launcher mutation before replacing target so any subsequent failure triggers launcher rollback
+        $mutations.launcherModified = $true
+        $backupManifest.launcherModified = $true
+        [System.IO.File]::WriteAllText($backupManifestPath, ($backupManifest | ConvertTo-Json -Depth 4), $utf8NoBom)
+
+        if ($hadExistingLauncher) {
+            [System.IO.File]::Replace($stagedPath, $LauncherPath, $prevTmpPath)
+            Remove-Item -LiteralPath $prevTmpPath -Force -ErrorAction SilentlyContinue
+        } else {
+            [System.IO.File]::Move($stagedPath, $LauncherPath)
         }
+
+        # Lock launcher ACL read-only for rblvnt-runner
+        if (-not $skipAclLock) {
+            & icacls $LauncherPath /inheritance:r /grant:r 'Administrators:(F)' 'SYSTEM:(F)' "${ExpectedUser}:(RX)" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "icacls failed on $LauncherPath" }
+        }
+
+        $installedHash = (Get-FileHash -LiteralPath $LauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($installedHash -ne $ApprovedLauncherSha256) {
+            throw "Installed launcher SHA-256 mismatch ($installedHash != $ApprovedLauncherSha256)"
+        }
+        Write-ReconcileLog "OK  Installed $LauncherPath (SHA256=$installedHash)"
+
+        # 2. Scheduled task intentionally untouched (already verified compliant in Phase 1)
+        Write-ReconcileLog "OK  Scheduled task $TaskName untouched (taskModified=False; zero task mutations performed)"
+
+        # 3. Post-Installation Read-Only Verification
+        $postTask = if ($HostOverrides.ContainsKey('GetScheduledTask')) {
+            & $HostOverrides['GetScheduledTask'] $TaskName
+        } else {
+            Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+        }
+        $postUserId = if ($null -ne $postTask.Principal -and $null -ne $postTask.Principal.PSObject.Properties['UserId'] -and $null -ne $postTask.Principal.UserId) {
+            [string]$postTask.Principal.UserId
+        } else { '' }
+        $postLogonType = if ($null -ne $postTask.Principal -and $null -ne $postTask.Principal.PSObject.Properties['LogonType'] -and $null -ne $postTask.Principal.LogonType) {
+            [string]$postTask.Principal.LogonType
+        } else { '' }
+        $postRunLevel = if ($null -ne $postTask.Principal -and $null -ne $postTask.Principal.PSObject.Properties['RunLevel'] -and $null -ne $postTask.Principal.RunLevel) {
+            [string]$postTask.Principal.RunLevel
+        } else { '' }
+        $verifyXml = if ($HostOverrides.ContainsKey('ExportScheduledTask')) {
+            [string](& $HostOverrides['ExportScheduledTask'] $TaskName)
+        } else {
+            [string](Export-ScheduledTask -TaskName $TaskName)
+        }
+        $taskCheck = Assert-ExactDisabledRunnerTaskXml `
+            -TaskXml $verifyXml `
+            -TaskState $postTask.State.ToString() `
+            -TaskUserId $postUserId `
+            -TaskLogonType $postLogonType `
+            -TaskRunLevel $postRunLevel `
+            -ExpectedNodeExe $ExpectedTaskNodeExe `
+            -ExpectedLauncherPath $ExpectedTaskLauncherPath `
+            -ExpectedStateDbPath $ExpectedTaskStateDbPath `
+            -ExpectedUser $ExpectedUser `
+            -ExpectedWorkingDirectory $ExpectedTaskWorkingDirectory `
+            -ResolveSid $resolveSidOverride
+
+        # Run launcher --check-config (verifies all 7 pins, Manifest6, R_OK on audit token file, and disabled=false)
+        $checkJson = ''
+        $checkExit = 0
+        if ($HostOverrides.ContainsKey('RunCheckConfig')) {
+            $checkRes = & $HostOverrides['RunCheckConfig'] $NodeExe $LauncherPath $StateDbPath
+            $checkExit = [int]$checkRes.exitCode
+            $checkJson = [string]$checkRes.output
+        } else {
+            $checkJson = (& $NodeExe $LauncherPath $StateDbPath --check-config) | Out-String
+            $checkExit = $LASTEXITCODE
+        }
+        if ($checkExit -ne 0) {
+            throw "Launcher --check-config failed (exit $checkExit): $checkJson"
+        }
+        $checkObj = $checkJson.Trim() | ConvertFrom-Json
+        if (-not ($checkObj.ok -eq $true -and $checkObj.enabled -eq $false -and $checkObj.durableState -eq $true -and $checkObj.providersConfigured -eq $false)) {
+            throw "Unexpected --check-config output: $checkJson"
+        }
+
+        Write-ReconcileLog 'OK  Post-installation validation PASSED:'
+        Write-ReconcileLog "    Scope        : launcher-only (launcherModified=True, taskModified=False)"
+        Write-ReconcileLog "    Task State   : Disabled (untouched; S4U / $($taskCheck.runLevel) / $($taskCheck.userId) / Actions=$($taskCheck.actionCount))"
+        Write-ReconcileLog "    Task Exec    : $($taskCheck.command)"
+        Write-ReconcileLog "    Task Args    : $($taskCheck.arguments)"
+        Write-ReconcileLog "    Check-Config : $($checkJson.Trim())"
+        Write-ReconcileLog "    Backup Dir   : $BackupDir"
+        Write-ReconcileLog '=== RECONCILIATION COMPLETE -- Runner remains DISABLED (#420 HOLD intact) ==='
+        if (-not $EmitOutput.IsPresent) {
+            return [pscustomobject]@{
+                ok               = $true
+                dryRun           = $false
+                taskCompliant    = $true
+                launcherModified = $true
+                taskModified     = $false
+                backupDir        = $BackupDir
+                installedSha256  = $installedHash
+                logs             = $logLines.ToArray()
+            }
+        }
+        return
     } catch {
-        $rollbackErrors.Add("Task XML rollback failed: $($_.Exception.Message)")
+        $primaryErr = $_.Exception.Message
+        Write-Warning "Launcher installation or validation FAILED: $primaryErr"
+        Write-Warning "Executing MUTATION-TRACKED AUTOMATIC ROLLBACK from $BackupDir (launcherModified=$($mutations.launcherModified), taskModified=$($mutations.taskModified), launcherExistedBefore=$hadExistingLauncher) ..."
+        $rollbackErrors = New-Object System.Collections.Generic.List[string]
+        try {
+            foreach ($tmp in @($stagedPath, $prevTmpPath)) {
+                if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+            }
+            if ($mutations.launcherModified) {
+                $rbLauncher = Restore-LauncherFromBackupState `
+                    -LauncherPath $LauncherPath `
+                    -ExistedBefore ([bool]$hadExistingLauncher) `
+                    -BackupLauncherPath $backupLauncherPath `
+                    -ExpectedBackupSha256 $oldLauncherHash `
+                    -RunnerAccount $ExpectedUser `
+                    -SkipAclLock:$skipAclLock
+                Write-Warning "Rollback launcher action: $($rbLauncher.action)"
+            } else {
+                Write-Warning 'Rollback skipped launcher restoration (launcherModified=False).'
+            }
+        } catch {
+            $rollbackErrors.Add("Launcher rollback failed: $($_.Exception.Message)")
+        }
+
+        # Task was never modified; rollback MUST NOT attempt task registration or mutation.
+        Write-Warning 'Rollback skipped scheduled-task restoration (taskModified=False; task was never mutated).'
+        try {
+            $rbTask = if ($HostOverrides.ContainsKey('GetScheduledTask')) {
+                & $HostOverrides['GetScheduledTask'] $TaskName
+            } else {
+                Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+            }
+            if ($rbTask.State.ToString() -cne 'Disabled') {
+                $rollbackErrors.Add("Read-only post-rollback task check: $TaskName state is '$($rbTask.State)' (expected Disabled)")
+            }
+        } catch {
+            $rollbackErrors.Add("Read-only post-rollback task check failed: $($_.Exception.Message)")
+        }
+
+        if ($rollbackErrors.Count -gt 0) {
+            throw "Update failed ($primaryErr) AND automatic rollback reported errors: $($rollbackErrors -join '; '). Backup preserved at $BackupDir"
+        }
+        Write-Warning 'COMPLETE AUTOMATIC ROLLBACK SUCCEEDED (launcher restored; zero task mutations). Task remains disabled.'
+        throw
     }
-    if ($rollbackErrors.Count -gt 0) {
-        throw "Update failed ($primaryErr) AND automatic rollback reported errors: $($rollbackErrors -join '; '). Backup preserved at $BackupDir"
-    }
-    Write-Warning 'COMPLETE AUTOMATIC ROLLBACK SUCCEEDED. Exact prior state restored; task remains disabled.'
-    throw
 }
+
+Invoke-LauncherOnlyReconciliation `
+    -ExpectedLauncherSha256 $ExpectedLauncherSha256 `
+    -SourceLauncherPath $SourceLauncherPath `
+    -DryRun:$DryRun `
+    -CodeRoot $CodeRoot `
+    -LauncherPath $LauncherPath `
+    -NodeExe $NodeExe `
+    -StateDbPath $StateDbPath `
+    -AuditTokenPath $AuditTokenPath `
+    -TaskName $TaskName `
+    -ExpectedUser $ExpectedUser `
+    -ExpectedCommit $ExpectedCommit `
+    -ExpectedManifest $ExpectedManifest `
+    -ExpectedPins $ExpectedPins `
+    -ExpectedTaskNodeExe $NodeExe `
+    -ExpectedTaskLauncherPath $LauncherPath `
+    -ExpectedTaskStateDbPath $StateDbPath `
+    -ExpectedTaskWorkingDirectory $CodeRoot `
+    -EmitOutput
+exit 0

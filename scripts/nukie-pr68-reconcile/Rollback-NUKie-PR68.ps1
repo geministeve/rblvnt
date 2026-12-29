@@ -3,15 +3,22 @@
 Manual rollback script for NUKie PR #68 launcher & scheduled task reconciliation (MR02 / #311).
 
 .DESCRIPTION
-Restores the exact original state recorded in backup-manifest.json:
+Restores ONLY components recorded as actually modified in backup-manifest.json:
 - Enforces the fixed, approved launcher destination C:\opt\rblvnt-release-runner\disabled.cjs and
   rejects mismatched manifest destinations before any filesystem mutation.
-- Validates launcherExistedBefore as an actual Boolean and constrains backup filenames to their
-  exact expected locations within BackupDir (RBLVNT-Disabled-Runner.xml and disabled.cjs.bak).
+- Validates launcherExistedBefore, launcherModified, and taskModified as actual Booleans and
+  constrains backup filenames to their exact expected locations within BackupDir
+  (RBLVNT-Disabled-Runner.xml and disabled.cjs.bak).
 - Verifies backup-manifest.json and backup file SHA-256 integrity before mutating anything.
-- If launcherExistedBefore=true: restores disabled.cjs.bak, verifies restored SHA-256, and locks (RX) ACL.
-- If launcherExistedBefore=false: removes newly installed disabled.cjs and verifies it is absent.
-- Restores original RBLVNT-Disabled-Runner.xml, disables the task, and confirms Disabled state.
+- If launcherModified=true and launcherExistedBefore=true: restores disabled.cjs.bak, verifies
+  restored SHA-256, and locks (RX) ACL.
+- If launcherModified=true and launcherExistedBefore=false: removes newly installed disabled.cjs
+  and verifies it is absent.
+- If launcherModified=false: skips launcher filesystem mutation.
+- If taskModified=false (launcher-only reconciliation): skips all scheduled-task registration,
+  modification, and disabling operations, and performs a read-only Disabled-state verification.
+- If taskModified=true (legacy manifests): restores original RBLVNT-Disabled-Runner.xml, disables
+  the task, and confirms Disabled state.
 #>
 [CmdletBinding()]
 param(
@@ -68,7 +75,8 @@ function Invoke-ManualBackupRestore {
         [string]$ExpectedTaskName = 'RBLVNT-Disabled-Runner',
         [string]$RunnerAccount = 'rblvnt-runner',
         [switch]$SkipAclLock,
-        [scriptblock]$ApplyTaskXml = $null
+        [scriptblock]$ApplyTaskXml = $null,
+        [scriptblock]$VerifyTaskReadOnly = $null
     )
     if ([string]::IsNullOrWhiteSpace($BackupDir) -or -not (Test-Path -LiteralPath $BackupDir -PathType Container)) {
         throw "Backup directory not found: $BackupDir"
@@ -91,12 +99,41 @@ function Invoke-ManualBackupRestore {
         throw 'Backup manifest invalid: empty JSON.'
     }
 
-    # 1. Validate launcherExistedBefore is an actual JSON Boolean (never string/int truthiness)
+    # 1. Validate launcherExistedBefore and explicit mutation tracking flags as actual JSON Booleans
     $existedProp = $manifest.PSObject.Properties['launcherExistedBefore']
     if ($null -eq $existedProp -or -not ($existedProp.Value -is [bool])) {
         throw "Backup manifest invalid: 'launcherExistedBefore' must be an actual Boolean (true/false)."
     }
     $existedBefore = [bool]$existedProp.Value
+
+    $schemaProp = $manifest.PSObject.Properties['schemaVersion']
+    $schemaVer = if ($null -ne $schemaProp -and $null -ne $schemaProp.Value) { [int]$schemaProp.Value } else { 1 }
+
+    $launcherModProp = $manifest.PSObject.Properties['launcherModified']
+    if ($null -ne $launcherModProp) {
+        if (-not ($launcherModProp.Value -is [bool])) {
+            throw "Backup manifest invalid: 'launcherModified' must be an actual Boolean (true/false)."
+        }
+        $launcherModified = [bool]$launcherModProp.Value
+    } else {
+        if ($schemaVer -ge 2) {
+            throw "Backup manifest invalid: schemaVersion $schemaVer requires Boolean 'launcherModified'."
+        }
+        $launcherModified = $true
+    }
+
+    $taskModProp = $manifest.PSObject.Properties['taskModified']
+    if ($null -ne $taskModProp) {
+        if (-not ($taskModProp.Value -is [bool])) {
+            throw "Backup manifest invalid: 'taskModified' must be an actual Boolean (true/false)."
+        }
+        $taskModified = [bool]$taskModProp.Value
+    } else {
+        if ($schemaVer -ge 2) {
+            throw "Backup manifest invalid: schemaVersion $schemaVer requires Boolean 'taskModified'."
+        }
+        $taskModified = $true
+    }
 
     # 2. Validate taskName if present
     $taskNameProp = $manifest.PSObject.Properties['taskName']
@@ -172,38 +209,52 @@ function Invoke-ManualBackupRestore {
         }
     }
 
-    # All manifest, destination, containment, and SHA-256 checks passed; perform rollback mutation
-    $launcherAction = ''
-    if ($existedBefore) {
-        Copy-Item -LiteralPath $bakLauncher -Destination $targetLauncher -Force
-        if (-not $SkipAclLock.IsPresent) {
-            & icacls $targetLauncher /inheritance:r /grant:r 'Administrators:(F)' 'SYSTEM:(F)' "${RunnerAccount}:(RX)" | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "icacls failed restoring ACL on $targetLauncher" }
+    # All manifest, destination, containment, and SHA-256 checks passed; restore ONLY modified components
+    $launcherAction = 'skipped_not_modified'
+    if ($launcherModified) {
+        if ($existedBefore) {
+            Copy-Item -LiteralPath $bakLauncher -Destination $targetLauncher -Force
+            if (-not $SkipAclLock.IsPresent) {
+                & icacls $targetLauncher /inheritance:r /grant:r 'Administrators:(F)' 'SYSTEM:(F)' "${RunnerAccount}:(RX)" | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "icacls failed restoring ACL on $targetLauncher" }
+            }
+            $restoredSha = (Get-FileHash -LiteralPath $targetLauncher -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($restoredSha -ne $actualBakSha) {
+                throw "Restored launcher SHA-256 verification failed ($restoredSha != $actualBakSha)"
+            }
+            $launcherAction = "restored:$restoredSha"
+        } else {
+            if (Test-Path -LiteralPath $targetLauncher) {
+                Remove-Item -LiteralPath $targetLauncher -Force
+            }
+            if (Test-Path -LiteralPath $targetLauncher) {
+                throw "Failed to remove newly installed launcher during rollback: $targetLauncher"
+            }
+            $launcherAction = 'removed_newly_installed_launcher'
         }
-        $restoredSha = (Get-FileHash -LiteralPath $targetLauncher -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($restoredSha -ne $actualBakSha) {
-            throw "Restored launcher SHA-256 verification failed ($restoredSha != $actualBakSha)"
-        }
-        $launcherAction = "restored:$restoredSha"
-    } else {
-        if (Test-Path -LiteralPath $targetLauncher) {
-            Remove-Item -LiteralPath $targetLauncher -Force
-        }
-        if (Test-Path -LiteralPath $targetLauncher) {
-            throw "Failed to remove newly installed launcher during rollback: $targetLauncher"
-        }
-        $launcherAction = 'removed_newly_installed_launcher'
     }
 
-    $xmlText = [System.IO.File]::ReadAllText($bakTaskXml, [System.Text.Encoding]::UTF8)
-    if ($null -ne $ApplyTaskXml) {
-        & $ApplyTaskXml $xmlText
+    $taskAction = 'skipped_not_modified'
+    if ($taskModified) {
+        $xmlText = [System.IO.File]::ReadAllText($bakTaskXml, [System.Text.Encoding]::UTF8)
+        if ($null -ne $ApplyTaskXml) {
+            & $ApplyTaskXml $xmlText
+        }
+        $taskAction = 'restored'
+    } else {
+        if ($null -ne $VerifyTaskReadOnly) {
+            & $VerifyTaskReadOnly
+        }
     }
+
     return [pscustomobject]@{
         ok                    = $true
         launcherExistedBefore = $existedBefore
+        launcherModified      = $launcherModified
+        taskModified          = $taskModified
         launcherPath          = $targetLauncher
         launcherAction        = $launcherAction
+        taskAction            = $taskAction
         taskXmlSha256         = $actualXmlSha
     }
 }
@@ -234,6 +285,15 @@ $res = Invoke-ManualBackupRestore `
         if ($after.State.ToString() -cne 'Disabled' -or $afterEnabled -cne 'false') {
             throw "Post-rollback task verification failed: State=$($after.State) Enabled='$afterEnabled'"
         }
+    } `
+    -VerifyTaskReadOnly {
+        $after = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+        $afterXml = [xml](Export-ScheduledTask -TaskName $TaskName)
+        $afterEnabledNode = $afterXml.Task.SelectSingleNode("*[local-name()='Settings']/*[local-name()='Enabled']")
+        $afterEnabled = if ($null -ne $afterEnabledNode) { [string]$afterEnabledNode.InnerText } else { '' }
+        if ($after.State.ToString() -cne 'Disabled' -or $afterEnabled -cne 'false') {
+            throw "Read-only post-rollback task check failed: State=$($after.State) Enabled='$afterEnabled' (expected Disabled/false)"
+        }
     }
 
-Write-Output "OK  Rollback complete: launcherExistedBefore=$($res.launcherExistedBefore) action=$($res.launcherAction) task=$TaskName (Disabled)"
+Write-Output "OK  Rollback complete: launcherExistedBefore=$($res.launcherExistedBefore) launcherModified=$($res.launcherModified) launcherAction=$($res.launcherAction) taskModified=$($res.taskModified) taskAction=$($res.taskAction) task=$TaskName (Disabled)"
