@@ -174,8 +174,13 @@ function render(r){
  const actor=displayActor(r.actor)
  const origin=r.preparedBy?r.preparedBy+' · imported via '+r.actor:
   r.directed?'Sergio-directed (reported) · posted by '+actor:r.actor==='owner'?'Sergio · direct':actor
- card.append(el('small','#'+r.id+'  /  '+r.kind.toUpperCase()+'  ·  '+origin+attribution(r)+'  ·  '+new Date(r.ts).toLocaleString()),
- el('h3',r.title),el('p',r.note))
+ card.append(el('small','#'+r.id+'  /  '+r.kind.toUpperCase()+'  ·  '+origin+attribution(r)+'  ·  '+new Date(r.ts).toLocaleString()))
+ if(r.parent&&r.parentTitle){
+  const ctx=el('small','Event on parent ticket #'+r.parent+': '+r.parentTitle+' (current: '+r.current+')')
+  ctx.className='parent-context'
+  card.append(ctx)
+ }
+ card.append(el('h3',r.title),el('p',r.note))
  if(r.why)card.append(el('p','Why · '+r.why))
  if(r.closedAt){
   const closure=el('div','')
@@ -209,14 +214,62 @@ function render(r){
  }
  card.append(actions);$('list').append(card)
 }
+function renderLookupNotice(lookup){
+ const box=$('lookupNotice')
+ if(!box||typeof box.replaceChildren!=='function')return
+ box.replaceChildren()
+ box.classList.toggle('warn',false)
+ if(!lookup||typeof lookup!=='object'){box.hidden=true;return}
+ if(lookup.kind==='id'){
+  if(!lookup.found){
+   box.append(el('span','No Lab entry found for '+lookup.query+'.'))
+   box.hidden=false
+   return
+  }
+  if(lookup.isEvent&&lookup.parentId){
+   const pt=lookup.parentTicket
+   const label='Event #'+lookup.targetId+' on parent ticket #'+lookup.parentId+(pt?.title?' — '+pt.title:'')+' (current: '+(pt?.current||lookup.current)+')'
+   box.append(el('span',label))
+   action(box,'Open parent thread #'+lookup.parentId,safe(()=>openThread(lookup.parentId)))
+  }else{
+   box.append(el('span','Exact ticket #'+lookup.targetId+' · current: '+lookup.current+(lookup.holder?' · claimed by '+displayActor(lookup.holder):'')))
+   action(box,'Open full thread #'+lookup.targetId,safe(()=>openThread(lookup.targetId)))
+  }
+  box.hidden=false
+  return
+ }
+ if(lookup.kind==='sha'){
+  if(!lookup.found){
+   box.append(el('span','No Lab entries matched commit SHA “'+lookup.query+'”.'))
+   box.hidden=false
+   return
+  }
+  if(lookup.ambiguous){
+   box.classList.toggle('warn',true)
+   const shas=Array.isArray(lookup.matchedShas)&&lookup.matchedShas.length?' ('+lookup.matchedShas.slice(0,5).map(s=>s.slice(0,12)).join(', ')+')':''
+   box.append(el('span',(lookup.note||'Ambiguous commit SHA prefix “'+lookup.query+'”. Supply more hex characters to narrow.')+shas))
+  }else{
+   const fullSha=Array.isArray(lookup.matchedShas)&&lookup.matchedShas[0]?lookup.matchedShas[0]:lookup.shaPrefix
+   box.append(el('span','Exact commit SHA match · '+fullSha))
+  }
+  box.hidden=false
+  return
+ }
+ box.hidden=true
+}
 async function load(older=false){
  const seq=++serial
  const data=await call('search',{...criteria,...older?{before}:{}})
  if(seq!==serial)return
- if(!older)$('list').replaceChildren()
+ if(!older){
+  $('list').replaceChildren()
+  renderLookupNotice(data.lookup)
+ }
  data.items.forEach(render)
- if(!$('list').children.length)$('list').append(el('p',criteria.state==='closed'?'No closed tasks match this view.':'No matching entries.'))
- if(Number.isInteger(data.total))$('heading').textContent=currentHeading+' ('+data.total+')'
+ if(!$('list').children.length)$('list').append(el('p',criteria.state==='closed'?'No closed tasks match this view.':data.lookup?.kind==='id'?'No matching ticket or event found.':'No matching entries.'))
+ const headingBase=data.lookup?.kind==='id'&&data.lookup.found?(data.lookup.isEvent?'Event #'+data.lookup.targetId:'Ticket #'+data.lookup.targetId):data.lookup?.kind==='sha'?'Commit SHA '+data.lookup.query:currentHeading
+ if(Number.isInteger(data.total))$('heading').textContent=headingBase+' ('+data.total+')'
+ else $('heading').textContent=headingBase
  before=data.before
  show('more',!!before)
 }
@@ -245,7 +298,7 @@ async function view(mode){
  await load()
 }
 for(const b of document.querySelectorAll('nav button'))b.onclick=safe(()=>view(b.dataset.view||'cards'))
-filters.onsubmit=safe(async()=>{criteria=fields(filters);currentHeading='Search results';$('heading').textContent=currentHeading;await load()})
+filters.onsubmit=safe(async()=>{criteria=fields(filters);if(typeof criteria.q==='string'){criteria.q=criteria.q.trim();if(!criteria.q)delete criteria.q}currentHeading='Search results';$('heading').textContent=currentHeading;await load()})
 if(filters?.querySelector)filters.querySelector('[type=reset]').onclick=safe(()=>view('all'))
 $('more').onclick=safe(()=>load(true))
 $('export').onclick=safe(async()=>{
@@ -254,7 +307,7 @@ $('export').onclick=safe(async()=>{
  const file=window.showSaveFilePicker?await (await window.showSaveFilePicker({suggestedName:'lab.jsonl'})).createWritable():null
  try{
   do{
-   const page=await call('search',{...query,limit:50,...cursor?{before:cursor}:{}})
+   const page=await call('search',{...query,limit:50,fields:'full',...cursor?{before:cursor}:{}})
    const chunk=page.items.map(r=>JSON.stringify(r)+'\n').join('')
    if(file)await file.write(chunk)
    else parts.push(chunk)

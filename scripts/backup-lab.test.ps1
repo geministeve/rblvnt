@@ -170,6 +170,25 @@ try {
         Assert-True ($root10.replayedLatest -eq 13) "Expected replayedLatest=13, got $($root10.replayedLatest)"
         Assert-True ($root10.closedBy -eq 'owner') "Expected closedBy=owner, got $($root10.closedBy)"
     }
+
+    Run-Test 'pins fields=full in backup scripts and rejects truncated stub payloads (#515/#613)' {
+        $psSrc = Get-Content -LiteralPath $backupScript -Raw -Encoding UTF8
+        Assert-True ($psSrc -match "fields\s*=\s*'full'") 'backup-lab.ps1 must pin fields = full'
+        $mjsPath = Join-Path (Split-Path -Parent $scriptDir) 'backup-lab.mjs'
+        $mjsSrc = Get-Content -LiteralPath $mjsPath -Raw -Encoding UTF8
+        Assert-True ($mjsSrc -match "fields\s*:\s*'full'") 'backup-lab.mjs must pin fields: full'
+
+        $bDir = Join-Path $tmpDir 'stub-reject'
+        $stubFix = Join-Path $tmpDir 'stub-fixture.json'
+        '{"items":[{"id":1,"ts":"2026-12-30T00:00:00Z","actor":"owner","kind":"change","title":"Stub only","current":"open","snippet":"Truncated preview..."}]}' | Set-Content -Path $stubFix -Encoding UTF8
+        $blocked = $false
+        try {
+            & $backupScript -BackupDir $bDir -SourceJsonPath $stubFix | Out-Null
+        } catch {
+            $blocked = $_.Exception.Message -match 'compact stub rows'
+        }
+        Assert-True $blocked 'Expected backup-lab.ps1 to reject stub-only rows without full note'
+    }
 } finally {
     if (Test-Path -LiteralPath $tmpDir) {
         Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
