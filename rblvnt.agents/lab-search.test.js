@@ -630,6 +630,80 @@ test('PR #71 correction 2: commit SHA lookup paginates complete results, detects
   const labCheck = (ok, msg) => { if (!ok) throw new Error(msg || 'Invalid') }
   const capped = await labSearch(env.OBS, { q: 'cafe123', limit: 5 }, labString, labCheck, { transport: 'http', maxShaScan: 10 })
   assert.equal(capped.lookup.truncated, true)
+  assert.equal(capped.truncated, true)
   assert.equal(capped.lookup.ambiguous, null, 'must report ambiguous=null (unknown), never false, when unexamined candidates exist')
   assert.match(capped.lookup.note, /More than 10 candidate entries/)
+})
+
+test('PR #71 correction 3: complete traversal beyond 500 results and bounded offset cap never emits rejected nextOffset', async () => {
+  const { sqlite, env, api } = createInstrumentedHarness()
+  await api('me')
+  const writer = (await api('issue', { name: 'bulk-writer', role: 'writer' })).key
+
+  // Seed 525 matching entries directly via SQL (fires lab_index trigger to populate lab_search + lab_current)
+  const insert = sqlite.prepare(
+    "INSERT INTO lab_log(actor,kind,title,note,why,tags,ref,state) VALUES('bulk-writer','thought',?,?,?,?,?,'info')"
+  )
+  const expectedIds = []
+  for (let i = 1; i <= 525; i++) {
+    const info = insert.run(
+      `Hyperion log #${i}`,
+      `Observing hyperion stream batch ${i} with commit deadbeef1234567.`,
+      'Bulk traversal test',
+      'hyperion',
+      i <= 25 ? 'deadbeef1234567' : ''
+    )
+    expectedIds.push(Number(info.lastInsertRowid))
+  }
+
+  // 1. Traverse all 525 ranked BM25 results across 11 pages (past offset=500) with zero rejections, skips, or duplicates
+  const seen = []
+  let offset = 0
+  let pages = 0
+  while (offset !== null) {
+    const res = await api('search', { q: 'hyperion', limit: 50, offset }, writer)
+    assert.equal(res.code, 200, `every emitted nextOffset (${offset}) must be accepted`)
+    assert.equal(res.before, null)
+    assert.equal(res.total, 525)
+    assert.equal(res.truncated, undefined)
+    seen.push(...res.items.map(x => x.id))
+    offset = res.nextOffset
+    pages++
+    assert.ok(pages <= 12)
+  }
+  assert.equal(pages, 11, '525 items at limit=50 spans 11 pages (offset 0..500)')
+  assert.equal(new Set(seen).size, 525)
+  assert.deepEqual([...seen].sort((a, b) => a - b), [...expectedIds].sort((a, b) => a - b))
+
+  // 2. Bounded offset cap invariant: backend NEVER emits a nextOffset > maxOffset and explicitly sets truncated=true
+  const labString = (s, max) => String(s ?? '').trim().slice(0, max)
+  const labCheck = (ok, msg) => { if (!ok) throw Object.assign(new Error(msg || 'Invalid'), { labCode: 400 }) }
+
+  const p1 = await labSearch(env.OBS, { q: 'hyperion', limit: 6, offset: 0 }, labString, labCheck, { transport: 'http', maxOffset: 10 })
+  assert.equal(p1.items.length, 6)
+  assert.equal(p1.nextOffset, 6)
+  assert.equal(p1.truncated, undefined)
+
+  const p2 = await labSearch(env.OBS, { q: 'hyperion', limit: 6, offset: p1.nextOffset }, labString, labCheck, { transport: 'http', maxOffset: 10 })
+  assert.equal(p2.items.length, 6)
+  assert.equal(p2.nextOffset, null, 'must never emit nextOffset=12 when maxOffset=10')
+  assert.equal(p2.truncated, true, 'must explicitly flag truncated=true when offset cap stops traversal')
+
+  await assert.rejects(
+    () => labSearch(env.OBS, { q: 'hyperion', limit: 6, offset: 11 }, labString, labCheck, { transport: 'http', maxOffset: 10 }),
+    /offset must be an integer 0–10/
+  )
+
+  // 3. Same bounded-offset invariant for commit SHA lookup
+  const shaP1 = await labSearch(env.OBS, { q: 'deadbeef', limit: 6, offset: 0 }, labString, labCheck, { transport: 'http', maxOffset: 10 })
+  assert.equal(shaP1.items.length, 6)
+  assert.equal(shaP1.nextOffset, 6)
+  assert.equal(shaP1.truncated, undefined)
+
+  const shaP2 = await labSearch(env.OBS, { q: 'deadbeef', limit: 6, offset: shaP1.nextOffset }, labString, labCheck, { transport: 'http', maxOffset: 10 })
+  assert.equal(shaP2.items.length, 6)
+  assert.equal(shaP2.nextOffset, null, 'SHA lookup must never emit nextOffset > maxOffset')
+  assert.equal(shaP2.truncated, true)
+  assert.equal(shaP2.lookup.truncated, true)
+  assert.match(shaP2.lookup.note, /maximum offset/)
 })

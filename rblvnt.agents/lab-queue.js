@@ -11,7 +11,7 @@ const CLOSED_SUMMARY = "l.parent IS NULL AND c.state='closed'"
 const BM25_ORDER = 'bm25(lab_search,10.0,4.0,3.0,6.0,4.0,1.0,1.0,1.0) ASC, l.id DESC'
 const SPARSE_HIT_THRESHOLD = 5
 const MAX_SNIPPET_CHARS = 120
-const MAX_OFFSET = 500
+const MAX_OFFSET = 10000
 const MAX_SHA_SCAN_ROWS = 1000
 const MAX_GET_IDS = 20
 const MAX_GET_THREAD_ITEMS = 50
@@ -158,7 +158,7 @@ function selectSql(from, where, orderBy, { withOffset = false } = {}) {
     'ORDER BY ' + orderBy + ' LIMIT ?' + (withOffset ? ' OFFSET ?' : '')
 }
 
-async function executeShaLookup(db, a, shaPrefix, rawQuery, limit, offset, { fields, includeTotal, maxShaScan = MAX_SHA_SCAN_ROWS }, labString, labCheck, tagFilter, extraLookup = {}) {
+async function executeShaLookup(db, a, shaPrefix, rawQuery, limit, offset, { fields, includeTotal, maxShaScan = MAX_SHA_SCAN_ROWS, maxOffset = MAX_OFFSET }, labString, labCheck, tagFilter, extraLookup = {}) {
   const where = []
   const args = []
   const shaFts = escapeFtsToken(shaPrefix) + '*'
@@ -168,6 +168,7 @@ async function executeShaLookup(db, a, shaPrefix, rawQuery, limit, offset, { fie
   appendCommonFilters(a, where, args, labString, labCheck, { includeBefore: false, exactIdMode: true, tagFilter })
 
   const scanCap = Math.max(1, maxShaScan)
+  const offsetCap = Math.max(0, maxOffset)
   const sql = selectSql('lab_search JOIN lab_log l ON l.id=lab_search.rowid', where, 'l.id DESC')
   const { results } = await db.prepare(sql).bind(...args, scanCap + 1).all()
   const scanTruncated = results.length > scanCap
@@ -189,14 +190,19 @@ async function executeShaLookup(db, a, shaPrefix, rawQuery, limit, offset, { fie
   const matchedShas = analyzed.matchedShas
 
   const pageRows = matched.slice(offset, offset + limit).map(m => m.row)
-  const hasMore = offset + pageRows.length < matched.length
-  const nextOffset = hasMore ? offset + pageRows.length : null
+  const candidateNext = offset + pageRows.length
+  const hasMore = candidateNext < matched.length
+  const offsetTruncated = hasMore && candidateNext > offsetCap
+  const nextOffset = (hasMore && !offsetTruncated) ? candidateNext : null
+  const isTruncated = scanTruncated || offsetTruncated
   const items = fields === 'stub' ? pageRows.map(r => formatStubItem(r, [shaPrefix])) : pageRows
   const note = ambiguous === true
     ? 'Ambiguous commit SHA prefix matched ' + matchedShas.length + ' distinct SHAs; supply more hex characters to narrow.'
     : scanTruncated
       ? 'More than ' + scanCap + ' candidate entries matched prefix "' + shaPrefix + '"; ambiguity and result set may be incomplete. Supply more hex characters to narrow.'
-      : undefined
+      : offsetTruncated
+        ? 'Result pagination reached the maximum offset (' + offsetCap + '); supply more hex characters to narrow.'
+        : undefined
   const lookup = {
     kind: 'sha',
     query: rawQuery,
@@ -204,7 +210,7 @@ async function executeShaLookup(db, a, shaPrefix, rawQuery, limit, offset, { fie
     found: matched.length > 0,
     ambiguous,
     matchedShas,
-    ...(scanTruncated ? { truncated: true } : {}),
+    ...(isTruncated ? { truncated: true } : {}),
     ...(note ? { note } : {}),
     ...extraLookup,
   }
@@ -212,6 +218,7 @@ async function executeShaLookup(db, a, shaPrefix, rawQuery, limit, offset, { fie
     ...(includeTotal ? { total: matched.length } : {}),
     before: null,
     nextOffset,
+    ...(isTruncated ? { truncated: true } : {}),
     searchMode: 'exact_sha',
     lookup,
     items,
@@ -228,7 +235,7 @@ export async function ensureCardsHidden(db) {
   }
 }
 
-export async function labSearch(db, a, labString, labCheck, { transport = 'http', maxShaScan = MAX_SHA_SCAN_ROWS } = {}) {
+export async function labSearch(db, a, labString, labCheck, { transport = 'http', maxShaScan = MAX_SHA_SCAN_ROWS, maxOffset = MAX_OFFSET } = {}) {
   const isMcp = transport === 'mcp'
   const fields = a.fields ?? (isMcp ? 'stub' : 'full')
   labCheck(fields === 'stub' || fields === 'full', 'fields must be stub or full')
@@ -236,8 +243,9 @@ export async function labSearch(db, a, labString, labCheck, { transport = 'http'
   labCheck(typeof includeTotal === 'boolean', 'includeTotal must be boolean')
   const limit = a.limit ?? (isMcp ? 8 : 12)
   labCheck(Number.isInteger(limit) && limit > 0 && limit <= 50)
+  const offsetCap = Math.max(0, maxOffset)
   const offset = a.offset ?? 0
-  labCheck(Number.isInteger(offset) && offset >= 0 && offset <= MAX_OFFSET, 'offset must be an integer 0–' + MAX_OFFSET)
+  labCheck(Number.isInteger(offset) && offset >= 0 && offset <= offsetCap, 'offset must be an integer 0–' + offsetCap)
   labCheck(!(a.before != null && a.offset != null), 'Use either before or offset for pagination, not both')
 
   const rawQ = a.q != null ? labString(a.q, 160) : ''
@@ -288,7 +296,7 @@ export async function labSearch(db, a, labString, labCheck, { transport = 'http'
       // Numeric ID precedence: only check commit SHA if 7-40 all-digit input was not found as an ID
       if (exact.allowShaFallback && exact.shaPrefix) {
         const shaResult = await executeShaLookup(
-          db, a, exact.shaPrefix, exact.query, limit, offset, { fields, includeTotal, maxShaScan }, labString, labCheck, tagFilter,
+          db, a, exact.shaPrefix, exact.query, limit, offset, { fields, includeTotal, maxShaScan, maxOffset: offsetCap }, labString, labCheck, tagFilter,
           { numericIdChecked: exact.targetId, numericIdFound: false }
         )
         if (shaResult.items.length > 0 || shaResult.lookup.truncated) return shaResult
@@ -302,7 +310,7 @@ export async function labSearch(db, a, labString, labCheck, { transport = 'http'
       }
     }
     if (exact?.kind === 'sha') {
-      return executeShaLookup(db, a, exact.shaPrefix, exact.query, limit, offset, { fields, includeTotal, maxShaScan }, labString, labCheck, tagFilter)
+      return executeShaLookup(db, a, exact.shaPrefix, exact.query, limit, offset, { fields, includeTotal, maxShaScan, maxOffset: offsetCap }, labString, labCheck, tagFilter)
     }
   }
 
@@ -389,11 +397,14 @@ export async function labSearch(db, a, labString, labCheck, { transport = 'http'
   const items = fields === 'stub' ? rows.map(r => formatStubItem(r, terms || [])) : rows
   // Never emit a chronological `before` cursor on BM25-ranked results (use `nextOffset` instead).
   const before = (!useOffset && hasMore && rows.length) ? rows[rows.length - 1].id : null
-  const nextOffset = (useOffset && hasMore) ? offset + rows.length : null
+  const candidateNext = offset + rows.length
+  const offsetTruncated = Boolean(useOffset && hasMore && candidateNext > offsetCap)
+  const nextOffset = (useOffset && hasMore && !offsetTruncated) ? candidateNext : null
   return {
     ...(includeTotal ? { total } : {}),
     before,
     ...(useOffset ? { nextOffset } : {}),
+    ...(offsetTruncated ? { truncated: true } : {}),
     ...(rawQ ? { searchMode } : {}),
     items,
   }
