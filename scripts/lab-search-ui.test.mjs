@@ -34,6 +34,7 @@ function makeNode(tag = 'div', textContent = '') {
     replaceChildren(...items) { this.children = [...items] },
     add(opt) { this.options.push(opt) },
     scrollIntoView() {},
+    click() {},
     querySelector() { return makeNode('button') },
     addEventListener() {},
     setAttribute() {},
@@ -227,4 +228,143 @@ test('lab/lab.js trims #ID/bare ID/SHA queries, displays root/event/parent & amb
   // 4. JSONL export explicitly pins fields: 'full'
   await nodes.export.onclick({ preventDefault() {} })
   assert.equal(calls.at(-1).args.fields, 'full', 'Export JSONL must pin fields: full')
+})
+
+test('lab/lab.js supports nextOffset for ranked/SHA pagination & multi-page filtered exports, preserves chronological before, and surfaces SHA truncation/unknown ambiguity (PR #72)', async () => {
+  const exportedBlobs = []
+  const mkItem = (id, title) => ({
+    id,
+    ts: '2026-12-30T00:00:00Z',
+    actor: 'gemini-steve_4',
+    kind: 'report',
+    title,
+    note: `Full body for #${id}`,
+    current: 'info',
+    latest: id,
+  })
+
+  const { ctx, nodes, calls } = createHarness(async body => {
+    if (body.op !== 'search') return {}
+    const a = body.args
+    // Ranked search with 5 items across 3 pages via nextOffset
+    if (a.q === 'quasar') {
+      const all = [mkItem(10, 'Quasar #10'), mkItem(99, 'Quasar #99'), mkItem(88, 'Quasar #88'), mkItem(77, 'Quasar #77'), mkItem(66, 'Quasar #66')]
+      const off = a.offset ?? 0
+      const pageSize = 2
+      const slice = all.slice(off, off + pageSize)
+      const nextOffset = off + slice.length < all.length ? off + slice.length : null
+      return { total: all.length, before: null, nextOffset, searchMode: 'fts_and', items: slice }
+    }
+    // Truncated SHA search with unknown ambiguity (ambiguous: null) across 2 pages via nextOffset
+    if (a.q === 'cafe123') {
+      const all = [mkItem(201, 'SHA #201'), mkItem(202, 'SHA #202'), mkItem(203, 'SHA #203')]
+      const off = a.offset ?? 0
+      const slice = all.slice(off, off + 2)
+      const nextOffset = off + slice.length < all.length ? off + slice.length : null
+      return {
+        total: all.length,
+        before: null,
+        nextOffset,
+        truncated: true,
+        searchMode: 'exact_sha',
+        lookup: {
+          kind: 'sha',
+          query: 'cafe123',
+          shaPrefix: 'cafe123',
+          found: true,
+          ambiguous: null,
+          truncated: true,
+          matchedShas: ['cafe123a1111111'],
+        },
+        items: slice,
+      }
+    }
+    // Chronological browse (no q) using before cursor
+    if (!a.q) {
+      if (a.before === 50) return { total: 3, before: null, items: [mkItem(49, 'Browse #49')] }
+      return { total: 3, before: 50, items: [mkItem(51, 'Browse #51'), mkItem(50, 'Browse #50')] }
+    }
+    return { total: 0, before: null, items: [] }
+  })
+
+  // Capture Blob payloads written by JSONL export
+  ctx.URL.createObjectURL = blob => { exportedBlobs.push(blob); return 'blob:captured' }
+
+  // 1. Ranked search pagination via nextOffset (never sends before)
+  nodes.filters.elements.q.value = 'quasar'
+  await nodes.filters.onsubmit({ preventDefault() {} })
+  assert.equal(calls.at(-1).args.offset, undefined)
+  assert.equal(calls.at(-1).args.before, undefined)
+  assert.equal(nodes.more.hidden, false)
+  assert.equal(nodes.list.children.length, 2)
+
+  await nodes.more.onclick({ preventDefault() {} })
+  assert.equal(calls.at(-1).args.offset, 2)
+  assert.equal(calls.at(-1).args.before, undefined)
+  assert.equal(nodes.more.hidden, false)
+  assert.equal(nodes.list.children.length, 4)
+
+  await nodes.more.onclick({ preventDefault() {} })
+  assert.equal(calls.at(-1).args.offset, 4)
+  assert.equal(calls.at(-1).args.before, undefined)
+  assert.equal(nodes.more.hidden, true)
+  assert.equal(nodes.list.children.length, 5)
+
+  // 2. Multi-page filtered export for ranked search follows nextOffset across all 3 pages with fields='full'
+  const exportStart = calls.length
+  await nodes.export.onclick({ preventDefault() {} })
+  const rankedExportCalls = calls.slice(exportStart)
+  assert.equal(rankedExportCalls.length, 3)
+  assert.deepEqual(rankedExportCalls.map(c => c.args.offset ?? 0), [0, 2, 4])
+  assert.ok(rankedExportCalls.every(c => c.args.fields === 'full' && c.args.limit === 50 && c.args.before === undefined))
+  assert.equal(nodes.msg.textContent, 'Exported 5 entries')
+  const rankedJsonl = (await exportedBlobs.at(-1).text()).trim().split('\n').map(l => JSON.parse(l).id)
+  assert.deepEqual(rankedJsonl, [10, 99, 88, 77, 66])
+
+  // 3. Truncated SHA search surfaces warning + unknown ambiguity (never claims exact match) + supports nextOffset & truncated export notice
+  nodes.filters.elements.q.value = 'cafe123'
+  await nodes.filters.onsubmit({ preventDefault() {} })
+  assert.equal(nodes.lookupNotice.hidden, false)
+  assert.equal(nodes.lookupNotice.classList.has('warn'), true)
+  const shaNotice = collectText(nodes.lookupNotice)
+  assert.match(shaNotice, /truncated/i)
+  assert.match(shaNotice, /ambiguity is unknown/i)
+  assert.doesNotMatch(shaNotice, /Exact commit SHA match/)
+  assert.equal(nodes.heading.textContent, 'Commit SHA cafe123 (3+)')
+  assert.equal(nodes.more.hidden, false)
+
+  await nodes.more.onclick({ preventDefault() {} })
+  assert.equal(calls.at(-1).args.offset, 2)
+  assert.equal(calls.at(-1).args.before, undefined)
+  assert.equal(nodes.more.hidden, true)
+  assert.equal(nodes.list.children.length, 3)
+
+  const shaExportStart = calls.length
+  await nodes.export.onclick({ preventDefault() {} })
+  const shaExportCalls = calls.slice(shaExportStart)
+  assert.equal(shaExportCalls.length, 2)
+  assert.deepEqual(shaExportCalls.map(c => c.args.offset ?? 0), [0, 2])
+  assert.match(nodes.msg.textContent, /Exported 3 entries \(truncated/)
+
+  // 4. Chronological browse preserves before pagination for both UI "More" and multi-page export
+  nodes.filters.elements.q.value = ''
+  await nodes.filters.onsubmit({ preventDefault() {} })
+  assert.equal(nodes.more.hidden, false)
+  assert.equal(nodes.list.children.length, 2)
+
+  await nodes.more.onclick({ preventDefault() {} })
+  assert.equal(calls.at(-1).args.before, 50)
+  assert.equal(calls.at(-1).args.offset, undefined)
+  assert.equal(nodes.more.hidden, true)
+  assert.equal(nodes.list.children.length, 3)
+
+  const browseExportStart = calls.length
+  await nodes.export.onclick({ preventDefault() {} })
+  const browseExportCalls = calls.slice(browseExportStart)
+  assert.equal(browseExportCalls.length, 2)
+  assert.deepEqual(browseExportCalls.map(c => c.args.before ?? null), [null, 50])
+  assert.ok(browseExportCalls.every(c => c.args.offset === undefined && c.args.fields === 'full'))
+  assert.equal(nodes.msg.textContent, 'Exported 3 entries')
+  const browseJsonl = (await exportedBlobs.at(-1).text()).trim().split('\n').map(l => JSON.parse(l).id)
+  assert.deepEqual(browseJsonl, [51, 50, 49])
 })

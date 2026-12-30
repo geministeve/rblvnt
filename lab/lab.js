@@ -28,7 +28,7 @@ function checkLimits(data){
  }
  return problems
 }
-let token='',me,writer,reviewer,before,criteria={},parent,requestId,serial=0,latestCounts=null,showHiddenRevoked=false,currentHeading='Recent entries'
+let token='',me,writer,reviewer,before,searchNextOffset=null,criteria={},parent,requestId,serial=0,latestCounts=null,showHiddenRevoked=false,currentHeading='Recent entries'
 function show(id,yes=true){const n=$(id);if(n)n.hidden=!yes}
 function el(tag,text){const node=document.createElement(tag);node.textContent=text;return node}
 function badge(target,text,tone=''){const b=el('span',text);b.className=tone?'badge '+tone:'badge';target.append(b)}
@@ -214,12 +214,21 @@ function render(r){
  }
  card.append(actions);$('list').append(card)
 }
-function renderLookupNotice(lookup){
+function renderLookupNotice(lookup,truncated=false){
  const box=$('lookupNotice')
  if(!box||typeof box.replaceChildren!=='function')return
  box.replaceChildren()
  box.classList.toggle('warn',false)
- if(!lookup||typeof lookup!=='object'){box.hidden=true;return}
+ if(!lookup||typeof lookup!=='object'){
+  if(truncated){
+   box.classList.toggle('warn',true)
+   box.append(el('span','Results were truncated at the maximum pagination offset. Refine your search filters to view additional matches.'))
+   box.hidden=false
+   return
+  }
+  box.hidden=true
+  return
+ }
  if(lookup.kind==='id'){
   if(!lookup.found){
    box.append(el('span','No Lab entry found for '+lookup.query+'.'))
@@ -244,10 +253,17 @@ function renderLookupNotice(lookup){
    box.hidden=false
    return
   }
-  if(lookup.ambiguous){
+  if(lookup.ambiguous===true){
    box.classList.toggle('warn',true)
    const shas=Array.isArray(lookup.matchedShas)&&lookup.matchedShas.length?' ('+lookup.matchedShas.slice(0,5).map(s=>s.slice(0,12)).join(', ')+')':''
    box.append(el('span',(lookup.note||'Ambiguous commit SHA prefix “'+lookup.query+'”. Supply more hex characters to narrow.')+shas))
+  }else if(lookup.truncated||truncated||lookup.ambiguous===null){
+   box.classList.toggle('warn',true)
+   const shas=Array.isArray(lookup.matchedShas)&&lookup.matchedShas.length?' (seen so far: '+lookup.matchedShas.slice(0,5).map(s=>s.slice(0,12)).join(', ')+')':''
+   const fallbackMsg=lookup.ambiguous===null
+    ?'Commit SHA results for “'+lookup.query+'” were truncated; ambiguity is unknown. Supply more hex characters to narrow.'
+    :'Commit SHA results for “'+lookup.query+'” were truncated. Supply more hex characters to narrow.'
+   box.append(el('span',(lookup.note||fallbackMsg)+shas))
   }else{
    const fullSha=Array.isArray(lookup.matchedShas)&&lookup.matchedShas[0]?lookup.matchedShas[0]:lookup.shaPrefix
    box.append(el('span','Exact commit SHA match · '+fullSha))
@@ -259,19 +275,24 @@ function renderLookupNotice(lookup){
 }
 async function load(older=false){
  const seq=++serial
- const data=await call('search',{...criteria,...older?{before}:{}})
+ const pageArgs=older?(searchNextOffset!=null?{offset:searchNextOffset}:before!=null?{before}:{}):{}
+ const data=await call('search',{...criteria,...pageArgs})
  if(seq!==serial)return
+ const isTruncated=Boolean(data.truncated||data.lookup?.truncated)
  if(!older){
   $('list').replaceChildren()
-  renderLookupNotice(data.lookup)
+  renderLookupNotice(data.lookup,isTruncated)
+ }else if(isTruncated){
+  renderLookupNotice(data.lookup,isTruncated)
  }
  data.items.forEach(render)
  if(!$('list').children.length)$('list').append(el('p',criteria.state==='closed'?'No closed tasks match this view.':data.lookup?.kind==='id'?'No matching ticket or event found.':'No matching entries.'))
  const headingBase=data.lookup?.kind==='id'&&data.lookup.found?(data.lookup.isEvent?'Event #'+data.lookup.targetId:'Ticket #'+data.lookup.targetId):data.lookup?.kind==='sha'?'Commit SHA '+data.lookup.query:currentHeading
- if(Number.isInteger(data.total))$('heading').textContent=headingBase+' ('+data.total+')'
+ if(Number.isInteger(data.total))$('heading').textContent=headingBase+' ('+data.total+(isTruncated?'+':'')+')'
  else $('heading').textContent=headingBase
- before=data.before
- show('more',!!before)
+ before=data.before??null
+ searchNextOffset=Number.isInteger(data.nextOffset)?data.nextOffset:null
+ show('more',searchNextOffset!=null||before!=null)
 }
 async function view(mode){
  show('cards',mode==='cards')
@@ -302,25 +323,28 @@ filters.onsubmit=safe(async()=>{criteria=fields(filters);if(typeof criteria.q===
 if(filters?.querySelector)filters.querySelector('[type=reset]').onclick=safe(()=>view('all'))
 $('more').onclick=safe(()=>load(true))
 $('export').onclick=safe(async()=>{
- let cursor,parts=[],total=0
+ let beforeCursor=null,offsetCursor=null,truncated=false,parts=[],total=0
  const query={...criteria}
  const file=window.showSaveFilePicker?await (await window.showSaveFilePicker({suggestedName:'lab.jsonl'})).createWritable():null
  try{
   do{
-   const page=await call('search',{...query,limit:50,fields:'full',...cursor?{before:cursor}:{}})
+   const pageArgs=offsetCursor!=null?{offset:offsetCursor}:beforeCursor!=null?{before:beforeCursor}:{}
+   const page=await call('search',{...query,limit:50,fields:'full',...pageArgs})
    const chunk=page.items.map(r=>JSON.stringify(r)+'\n').join('')
    if(file)await file.write(chunk)
    else parts.push(chunk)
    total+=page.items.length
-   cursor=page.before
-   if(!file&&total>=5000&&cursor)throw Error('Large export. Use the streaming backup command in the guide.')
-  }while(cursor)
+   if(page.truncated||page.lookup?.truncated)truncated=true
+   offsetCursor=Number.isInteger(page.nextOffset)?page.nextOffset:null
+   beforeCursor=offsetCursor!=null?null:(page.before??null)
+   if(!file&&total>=5000&&(offsetCursor!=null||beforeCursor!=null))throw Error('Large export. Use the streaming backup command in the guide.')
+  }while(offsetCursor!=null||beforeCursor!=null)
   if(file)await file.close()
   else{
    const a=el('a','');a.href=URL.createObjectURL(new Blob(parts));a.download='lab.jsonl';a.click()
    setTimeout(()=>URL.revokeObjectURL(a.href),30000)
   }
-  $('msg').textContent='Exported '+total+' entries'
+  $('msg').textContent=truncated?'Exported '+total+' entries (truncated; refine filters to narrow)':'Exported '+total+' entries'
  }catch(e){await file?.abort();throw e}
 })
 
