@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import worker from './worker.js'
-import { parseExactQuery } from './lab-queue.js'
+import { labSearch, parseExactQuery } from './lab-queue.js'
 
 function createInstrumentedHarness() {
   const key = crypto.randomUUID() + crypto.randomUUID()
@@ -507,4 +507,129 @@ test('Phase 1 Benchmark: 20 representative queries before vs after (relevance, l
   assert.ok(hitsMatched > beforeHits, `Phase 1 BM25+exact relevance (${hitsMatched}/${hitsExpected}) must beat legacy chronological (${beforeHits}/${hitsExpected})`)
   assert.ok(tokenReductionPct >= 85, `Expected >=85% estimated MCP search token reduction, got ${tokenReductionPct.toFixed(1)}%`)
   assert.ok(rowsReductionPct >= 55, `Expected >=55% estimated rows_read reduction, got ${rowsReductionPct.toFixed(1)}%`)
+})
+
+test('PR #71 correction 1: ranked BM25 & sparse-fallback offset pagination never skips or duplicates higher-ID matches', async () => {
+  const { api } = createInstrumentedHarness()
+  await api('me')
+  const writer = (await api('issue', { name: 'page-writer', role: 'writer' })).key
+
+  // Seed an OLDER high-relevance title match first, then 11 NEWER body-only matches (all higher IDs)
+  const expectedIds = []
+  const oldTitle = await api('add', {
+    kind: 'decision',
+    title: 'Quasar telemetry calibration protocol',
+    note: 'Canonical quasar calibration guide.',
+    why: 'High title weight.',
+  }, writer)
+  expectedIds.push(oldTitle.id)
+
+  for (let i = 1; i <= 11; i++) {
+    const r = await api('add', {
+      kind: 'thought',
+      title: `Routine note ${i}`,
+      note: `Passing mention of quasar calibration in body #${i}.`,
+    }, writer)
+    expectedIds.push(r.id)
+  }
+
+  // Page through all 12 ranked results using offset=nextOffset (limit=3 -> 4 pages)
+  const seen = []
+  let offset = 0
+  let pages = 0
+  while (offset !== null) {
+    const res = await api('search', { q: 'quasar', limit: 3, offset }, writer)
+    assert.equal(res.code, 200)
+    assert.equal(res.before, null, 'ranked pages must never emit a chronological before cursor')
+    assert.equal(res.total, 12)
+    if (pages === 0) assert.equal(res.items[0].id, oldTitle.id, 'older high-relevance title hit ranks #1')
+    seen.push(...res.items.map(x => x.id))
+    offset = res.nextOffset
+    pages++
+    assert.ok(pages <= 6, 'pagination must terminate cleanly')
+  }
+  assert.equal(pages, 4)
+  assert.equal(new Set(seen).size, 12, 'zero duplicates across ranked pages')
+  assert.deepEqual([...seen].sort((a, b) => a - b), [...expectedIds].sort((a, b) => a - b), 'all 12 records including higher-ID body hits must be returned')
+
+  // Sparse-hit OR/prefix fallback pagination (2 strict-AND hits + 5 fallback hits = 7 total, limit=3 -> 3 pages)
+  const fbExpected = []
+  for (let i = 1; i <= 2; i++) {
+    const r = await api('add', { kind: 'change', title: `Zephyr nebula ${i}`, note: 'Both terms present.', why: 'AND hit' }, writer)
+    fbExpected.push(r.id)
+  }
+  for (let i = 1; i <= 5; i++) {
+    const r = await api('add', { kind: 'thought', title: `Zephyr only ${i}`, note: 'Single term fallback hit.' }, writer)
+    fbExpected.push(r.id)
+  }
+  const fbSeen = []
+  let fbOffset = 0
+  while (fbOffset !== null) {
+    const res = await api('search', { q: 'zephyr nebula', limit: 3, offset: fbOffset }, writer)
+    assert.equal(res.code, 200)
+    assert.equal(res.before, null)
+    assert.equal(res.searchMode, 'fts_or_prefix_fallback')
+    fbSeen.push(...res.items.map(x => x.id))
+    fbOffset = res.nextOffset
+  }
+  assert.equal(new Set(fbSeen).size, 7)
+  assert.deepEqual([...fbSeen].sort((a, b) => a - b), [...fbExpected].sort((a, b) => a - b))
+
+  // Combining before and offset must fail closed with 400
+  assert.equal((await api('search', { q: 'quasar', before: 50, offset: 3 }, writer)).code, 400)
+})
+
+test('PR #71 correction 2: commit SHA lookup paginates complete results, detects distant ambiguity, and never falsely claims unambiguous when scan-capped', async () => {
+  const { env, api } = createInstrumentedHarness()
+  await api('me')
+  const writer = (await api('issue', { name: 'sha-writer', role: 'writer' })).key
+
+  // Seed 1 older entry with cafe123b9999999, followed by 34 newer entries with cafe123a1111111 (35 total > old candidateLimit=25)
+  const expectedIds = []
+  const distantConflict = await api('add', {
+    kind: 'report',
+    title: 'Older conflicting SHA entry',
+    note: 'Observed commit cafe123b9999999.',
+    ref: 'cafe123b9999999',
+  }, writer)
+  expectedIds.push(distantConflict.id)
+
+  for (let i = 1; i <= 34; i++) {
+    const r = await api('add', {
+      kind: 'report',
+      title: `Newer SHA entry ${i}`,
+      note: `Tracked commit cafe123a1111111 in build ${i}.`,
+      ref: 'cafe123a1111111',
+    }, writer)
+    expectedIds.push(r.id)
+  }
+
+  // Page through all 35 SHA matches via offset=nextOffset (limit=8 -> 5 pages)
+  const seen = []
+  let offset = 0
+  let pages = 0
+  while (offset !== null) {
+    const res = await api('search', { q: 'cafe123', limit: 8, offset }, writer)
+    assert.equal(res.code, 200)
+    assert.equal(res.searchMode, 'exact_sha')
+    assert.equal(res.total, 35)
+    assert.equal(res.lookup.ambiguous, true, 'must detect conflicting SHA at position #35 even on page 1')
+    assert.deepEqual([...res.lookup.matchedShas].sort(), ['cafe123a1111111', 'cafe123b9999999'])
+    assert.equal(res.lookup.truncated, undefined)
+    seen.push(...res.items.map(x => x.id))
+    offset = res.nextOffset
+    pages++
+    assert.ok(pages <= 6)
+  }
+  assert.equal(pages, 5)
+  assert.equal(new Set(seen).size, 35)
+  assert.deepEqual([...seen].sort((a, b) => a - b), [...expectedIds].sort((a, b) => a - b), 'all 35 matching SHA entries must be retrievable')
+
+  // Scan-cap safeguard: if scan hits maxShaScan before seeing the conflicting SHA, report truncated=true and ambiguous=null (NEVER false!)
+  const labString = (s, max) => String(s ?? '').trim().slice(0, max)
+  const labCheck = (ok, msg) => { if (!ok) throw new Error(msg || 'Invalid') }
+  const capped = await labSearch(env.OBS, { q: 'cafe123', limit: 5 }, labString, labCheck, { transport: 'http', maxShaScan: 10 })
+  assert.equal(capped.lookup.truncated, true)
+  assert.equal(capped.lookup.ambiguous, null, 'must report ambiguous=null (unknown), never false, when unexamined candidates exist')
+  assert.match(capped.lookup.note, /More than 10 candidate entries/)
 })

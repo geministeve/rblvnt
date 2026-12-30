@@ -11,6 +11,8 @@ const CLOSED_SUMMARY = "l.parent IS NULL AND c.state='closed'"
 const BM25_ORDER = 'bm25(lab_search,10.0,4.0,3.0,6.0,4.0,1.0,1.0,1.0) ASC, l.id DESC'
 const SPARSE_HIT_THRESHOLD = 5
 const MAX_SNIPPET_CHARS = 120
+const MAX_OFFSET = 500
+const MAX_SHA_SCAN_ROWS = 1000
 const MAX_GET_IDS = 20
 const MAX_GET_THREAD_ITEMS = 50
 
@@ -148,15 +150,15 @@ async function fetchParentSummary(db, parentId) {
   return p ? cleanRow(p) : null
 }
 
-function selectSql(from, where, orderBy) {
+function selectSql(from, where, orderBy, { withOffset = false } = {}) {
   return 'SELECT ' + BASE_COLS + ',z.actor AS closedBy,z.ts AS closedAt,z.note AS closeReason FROM ' + from +
     ' JOIN lab_current c ON c.root=coalesce(l.parent,l.id)' +
     ' LEFT JOIN lab_log z ON z.id=c.latest AND ' + CLOSED_SUMMARY + ' ' +
     (where.length ? 'WHERE ' + where.join(' AND ') + ' ' : '') +
-    'ORDER BY ' + orderBy + ' LIMIT ?'
+    'ORDER BY ' + orderBy + ' LIMIT ?' + (withOffset ? ' OFFSET ?' : '')
 }
 
-async function executeShaLookup(db, a, shaPrefix, rawQuery, limit, { fields, includeTotal }, labString, labCheck, tagFilter, extraLookup = {}) {
+async function executeShaLookup(db, a, shaPrefix, rawQuery, limit, offset, { fields, includeTotal, maxShaScan = MAX_SHA_SCAN_ROWS }, labString, labCheck, tagFilter, extraLookup = {}) {
   const where = []
   const args = []
   const shaFts = escapeFtsToken(shaPrefix) + '*'
@@ -165,13 +167,15 @@ async function executeShaLookup(db, a, shaPrefix, rawQuery, limit, { fields, inc
   args.push(matchExpr)
   appendCommonFilters(a, where, args, labString, labCheck, { includeBefore: false, exactIdMode: true, tagFilter })
 
-  const candidateLimit = Math.min(Math.max(limit * 4, 25), 100)
+  const scanCap = Math.max(1, maxShaScan)
   const sql = selectSql('lab_search JOIN lab_log l ON l.id=lab_search.rowid', where, 'l.id DESC')
-  const { results } = await db.prepare(sql).bind(...args, candidateLimit).all()
+  const { results } = await db.prepare(sql).bind(...args, scanCap + 1).all()
+  const scanTruncated = results.length > scanCap
+  const scanned = scanTruncated ? results.slice(0, scanCap) : results
 
   const matched = []
   const allShas = []
-  for (const r of results) {
+  for (const r of scanned) {
     const shas = extractMatchingShas(r, shaPrefix)
     if (!shas.length) continue
     allShas.push(...shas)
@@ -179,10 +183,20 @@ async function executeShaLookup(db, a, shaPrefix, rawQuery, limit, { fields, inc
     matched.push({ row: cleanRow(r), inRef })
   }
   matched.sort((x, y) => Number(y.inRef) - Number(x.inRef) || y.row.id - x.row.id)
-  const { ambiguous, matchedShas } = analyzeShaAmbiguity(allShas)
+  const analyzed = analyzeShaAmbiguity(allShas)
+  // Never falsely report ambiguous=false when unexamined candidates remain beyond scanCap.
+  const ambiguous = analyzed.ambiguous ? true : (scanTruncated ? null : false)
+  const matchedShas = analyzed.matchedShas
 
-  const pageRows = matched.slice(0, limit).map(m => m.row)
+  const pageRows = matched.slice(offset, offset + limit).map(m => m.row)
+  const hasMore = offset + pageRows.length < matched.length
+  const nextOffset = hasMore ? offset + pageRows.length : null
   const items = fields === 'stub' ? pageRows.map(r => formatStubItem(r, [shaPrefix])) : pageRows
+  const note = ambiguous === true
+    ? 'Ambiguous commit SHA prefix matched ' + matchedShas.length + ' distinct SHAs; supply more hex characters to narrow.'
+    : scanTruncated
+      ? 'More than ' + scanCap + ' candidate entries matched prefix "' + shaPrefix + '"; ambiguity and result set may be incomplete. Supply more hex characters to narrow.'
+      : undefined
   const lookup = {
     kind: 'sha',
     query: rawQuery,
@@ -190,12 +204,14 @@ async function executeShaLookup(db, a, shaPrefix, rawQuery, limit, { fields, inc
     found: matched.length > 0,
     ambiguous,
     matchedShas,
-    ...(ambiguous ? { note: 'Ambiguous commit SHA prefix matched ' + matchedShas.length + ' distinct SHAs; supply more hex characters to narrow.' } : {}),
+    ...(scanTruncated ? { truncated: true } : {}),
+    ...(note ? { note } : {}),
     ...extraLookup,
   }
   return {
     ...(includeTotal ? { total: matched.length } : {}),
     before: null,
+    nextOffset,
     searchMode: 'exact_sha',
     lookup,
     items,
@@ -212,7 +228,7 @@ export async function ensureCardsHidden(db) {
   }
 }
 
-export async function labSearch(db, a, labString, labCheck, { transport = 'http' } = {}) {
+export async function labSearch(db, a, labString, labCheck, { transport = 'http', maxShaScan = MAX_SHA_SCAN_ROWS } = {}) {
   const isMcp = transport === 'mcp'
   const fields = a.fields ?? (isMcp ? 'stub' : 'full')
   labCheck(fields === 'stub' || fields === 'full', 'fields must be stub or full')
@@ -220,6 +236,9 @@ export async function labSearch(db, a, labString, labCheck, { transport = 'http'
   labCheck(typeof includeTotal === 'boolean', 'includeTotal must be boolean')
   const limit = a.limit ?? (isMcp ? 8 : 12)
   labCheck(Number.isInteger(limit) && limit > 0 && limit <= 50)
+  const offset = a.offset ?? 0
+  labCheck(Number.isInteger(offset) && offset >= 0 && offset <= MAX_OFFSET, 'offset must be an integer 0–' + MAX_OFFSET)
+  labCheck(!(a.before != null && a.offset != null), 'Use either before or offset for pagination, not both')
 
   const rawQ = a.q != null ? labString(a.q, 160) : ''
   const tagFilter = a.tag ? buildTagFilter(labString(a.tag, 40)) : null
@@ -269,10 +288,10 @@ export async function labSearch(db, a, labString, labCheck, { transport = 'http'
       // Numeric ID precedence: only check commit SHA if 7-40 all-digit input was not found as an ID
       if (exact.allowShaFallback && exact.shaPrefix) {
         const shaResult = await executeShaLookup(
-          db, a, exact.shaPrefix, exact.query, limit, { fields, includeTotal }, labString, labCheck, tagFilter,
+          db, a, exact.shaPrefix, exact.query, limit, offset, { fields, includeTotal, maxShaScan }, labString, labCheck, tagFilter,
           { numericIdChecked: exact.targetId, numericIdFound: false }
         )
-        if (shaResult.items.length > 0) return shaResult
+        if (shaResult.items.length > 0 || shaResult.lookup.truncated) return shaResult
       }
       return {
         ...(includeTotal ? { total: 0 } : {}),
@@ -283,11 +302,11 @@ export async function labSearch(db, a, labString, labCheck, { transport = 'http'
       }
     }
     if (exact?.kind === 'sha') {
-      return executeShaLookup(db, a, exact.shaPrefix, exact.query, limit, { fields, includeTotal }, labString, labCheck, tagFilter)
+      return executeShaLookup(db, a, exact.shaPrefix, exact.query, limit, offset, { fields, includeTotal, maxShaScan }, labString, labCheck, tagFilter)
     }
   }
 
-  // Stage 1: Upgraded FTS5 text search (BM25 weighted ranking, bounded OR/prefix fallback, FTS5 tag filter)
+  // Stage 1: Upgraded FTS5 text search (BM25 weighted ranking, deterministic offset paging, bounded OR/prefix fallback, FTS5 tag filter)
   const terms = rawQ ? rawQ.match(/[\p{L}\p{N}]+/gu) : null
   if (rawQ) labCheck(terms && terms.length <= 12, 'Search for 1–12 words')
 
@@ -308,32 +327,49 @@ export async function labSearch(db, a, labString, labCheck, { transport = 'http'
   if (primaryMatch) { where.push('lab_search MATCH ?'); args.push(primaryMatch) }
   appendCommonFilters(a, where, args, labString, labCheck, { includeBefore: true, tagFilter })
 
-  const { results: rawPrimary } = await db.prepare(selectSql(from, where, orderBy)).bind(...args, limit + 1).all()
+  const useOffset = useBm25 || a.offset != null
+  const primaryQuery = selectSql(from, where, orderBy, { withOffset: useOffset })
+  const primaryParams = useOffset ? [...args, limit + 1, offset] : [...args, limit + 1]
+  const { results: rawPrimary } = await db.prepare(primaryQuery).bind(...primaryParams).all()
   let rows = rawPrimary.slice(0, limit).map(cleanRow)
   let hasMore = rawPrimary.length > limit
   let searchMode = rawQ ? 'fts_and' : 'browse'
   let countMatchExpr = primaryMatch
 
-  // Bounded OR/prefix fallback for sparse hits (<5) on ranked first-page text queries
-  if (terms && a.before == null && rows.length < Math.min(SPARSE_HIT_THRESHOLD, limit)) {
-    const canPrefix = terms.some(w => w.length >= 3)
-    if (terms.length > 1 || canPrefix) {
-      const fallbackTextExpr = terms.map(w => (w.length >= 3 ? escapeFtsToken(w) + '*' : escapeFtsToken(w))).join(' OR ')
-      const fallbackMatch = buildMatch(fallbackTextExpr)
-      const fbWhere = ['lab_search MATCH ?']
-      const fbArgs = [fallbackMatch]
-      if (rows.length > 0) {
-        fbWhere.push('l.id NOT IN (' + rows.map(() => '?').join(',') + ')')
-        fbArgs.push(...rows.map(r => r.id))
+  // Bounded OR/prefix fallback for sparse strict-AND results (<5 total primary hits), deterministic across offset pages
+  if (useBm25 && rows.length < limit) {
+    const canFallback = terms.length > 1 || terms.some(w => w.length >= 3)
+    if (canFallback) {
+      let primaryIds = null
+      if (offset === 0) {
+        if (rows.length < Math.min(SPARSE_HIT_THRESHOLD, limit)) primaryIds = rows.map(r => r.id)
+      } else {
+        const probeSql = 'SELECT l.id FROM ' + from + ' JOIN lab_current c ON c.root=coalesce(l.parent,l.id) ' +
+          (where.length ? 'WHERE ' + where.join(' AND ') + ' ' : '') +
+          'ORDER BY ' + BM25_ORDER + ' LIMIT ?'
+        const { results: probe } = await db.prepare(probeSql).bind(...args, SPARSE_HIT_THRESHOLD).all()
+        if (probe.length < SPARSE_HIT_THRESHOLD) primaryIds = probe.map(r => r.id)
       }
-      appendCommonFilters(a, fbWhere, fbArgs, labString, labCheck, { includeBefore: false, tagFilter })
-      const remaining = limit - rows.length
-      const { results: rawFallback } = await db.prepare(selectSql(from, fbWhere, BM25_ORDER)).bind(...fbArgs, remaining + 1).all()
-      if (rawFallback.length > 0) {
-        rows = rows.concat(rawFallback.slice(0, remaining).map(cleanRow))
-        hasMore = rawFallback.length > remaining
-        searchMode = 'fts_or_prefix_fallback'
-        countMatchExpr = fallbackMatch
+      if (primaryIds !== null) {
+        const fallbackTextExpr = terms.map(w => (w.length >= 3 ? escapeFtsToken(w) + '*' : escapeFtsToken(w))).join(' OR ')
+        const fallbackMatch = buildMatch(fallbackTextExpr)
+        const fbWhere = ['lab_search MATCH ?']
+        const fbArgs = [fallbackMatch]
+        if (primaryIds.length > 0) {
+          fbWhere.push('l.id NOT IN (' + primaryIds.map(() => '?').join(',') + ')')
+          fbArgs.push(...primaryIds)
+        }
+        appendCommonFilters(a, fbWhere, fbArgs, labString, labCheck, { includeBefore: false, tagFilter })
+        const remaining = limit - rows.length
+        const fbOffset = Math.max(0, offset - primaryIds.length)
+        const { results: rawFallback } = await db.prepare(selectSql(from, fbWhere, BM25_ORDER, { withOffset: true }))
+          .bind(...fbArgs, remaining + 1, fbOffset).all()
+        if (rawFallback.length > 0 || fbOffset > 0) {
+          rows = rows.concat(rawFallback.slice(0, remaining).map(cleanRow))
+          hasMore = rawFallback.length > remaining
+          searchMode = 'fts_or_prefix_fallback'
+          countMatchExpr = fallbackMatch
+        }
       }
     }
   }
@@ -351,12 +387,13 @@ export async function labSearch(db, a, labString, labCheck, { transport = 'http'
   }
 
   const items = fields === 'stub' ? rows.map(r => formatStubItem(r, terms || [])) : rows
-  const before = hasMore && rows.length
-    ? (useBm25 ? Math.min(...rows.map(r => r.id)) : rows[rows.length - 1].id)
-    : null
+  // Never emit a chronological `before` cursor on BM25-ranked results (use `nextOffset` instead).
+  const before = (!useOffset && hasMore && rows.length) ? rows[rows.length - 1].id : null
+  const nextOffset = (useOffset && hasMore) ? offset + rows.length : null
   return {
     ...(includeTotal ? { total } : {}),
     before,
+    ...(useOffset ? { nextOffset } : {}),
     ...(rawQ ? { searchMode } : {}),
     items,
   }
