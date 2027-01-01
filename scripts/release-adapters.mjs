@@ -2,6 +2,97 @@ import { createHash } from 'node:crypto'
 import { ALLOWED_RELEASE_REPO, ALLOWED_WORKER_NAME, redactSecrets } from './release-credentials.mjs'
 
 const SHA40_RE = /^[0-9a-f]{40}$/
+const HEX_GIT_SHA_RE = /^[0-9a-f]{7,40}$/i
+
+/**
+ * Strictly parses a Cloudflare deployment `versions` array.
+ * Rejects malformed entries, non-numeric percentages, totals != 100%, and marks
+ * any split traffic (<100% or multiple active versions) as non-sole.
+ */
+function parseStrictDeploymentVersions(versions) {
+  if (!Array.isArray(versions) || versions.length === 0) {
+    return { ok: false, activeVersions: [], soleActiveVersionId: null, isSplitTraffic: false, error: 'missing_versions_in_deployment' }
+  }
+  const activeVersions = []
+  let totalPercentage = 0
+  for (const v of versions) {
+    if (!v || typeof v !== 'object') {
+      return { ok: false, activeVersions: [], soleActiveVersionId: null, isSplitTraffic: false, error: 'malformed_deployment_version_entry' }
+    }
+    const versionId = typeof v.version_id === 'string' ? v.version_id.trim() : ''
+    const pctValid =
+      (typeof v.percentage === 'number' && Number.isFinite(v.percentage)) ||
+      (typeof v.percentage === 'string' && /^\d+(?:\.\d+)?$/.test(v.percentage.trim()))
+    const pct = pctValid ? Number(v.percentage) : Number.NaN
+    if (!versionId || !Number.isFinite(pct) || pct < 0 || pct > 100) {
+      return { ok: false, activeVersions: [], soleActiveVersionId: null, isSplitTraffic: false, error: 'malformed_deployment_version_entry' }
+    }
+    totalPercentage += pct
+    if (pct > 0) {
+      activeVersions.push({ versionId, percentage: pct })
+    }
+  }
+  if (activeVersions.length === 0) {
+    return { ok: false, activeVersions: [], soleActiveVersionId: null, isSplitTraffic: false, error: 'no_positive_percentage_version' }
+  }
+  if (Math.abs(totalPercentage - 100) > 1e-6) {
+    return { ok: false, activeVersions, soleActiveVersionId: null, isSplitTraffic: true, error: 'ambiguous_percentage_total' }
+  }
+  const soleActiveVersionId =
+    activeVersions.length === 1 && activeVersions[0].percentage === 100
+      ? activeVersions[0].versionId
+      : null
+  const isSplitTraffic = !soleActiveVersionId
+  return {
+    ok: true,
+    activeVersions,
+    soleActiveVersionId,
+    isSplitTraffic,
+    error: null,
+  }
+}
+
+/**
+ * Matches a post-rollback `/healthz` gitSha against the expected pre-release revision.
+ * Abbreviated SHAs (7-39 hex chars) are NEVER accepted on hex format alone: they require
+ * an explicit `expectedGitSha` and must match it (prefix of 40-char expected, or exact match
+ * of an abbreviated expected revision). Also rejects the failed release's `failedHeadSha`.
+ */
+function matchesRollbackHealthSha(liveSha, { expectedGitSha = null, failedHeadSha = null } = {}) {
+  const sha = typeof liveSha === 'string' ? liveSha.trim().toLowerCase() : ''
+  if (!HEX_GIT_SHA_RE.test(sha)) return false
+
+  const expected = typeof expectedGitSha === 'string' ? expectedGitSha.trim().toLowerCase() : ''
+  const failed = typeof failedHeadSha === 'string' ? failedHeadSha.trim().toLowerCase() : ''
+
+  if (failed && HEX_GIT_SHA_RE.test(failed)) {
+    const matchesFailed =
+      sha === failed ||
+      (sha.length < failed.length && failed.startsWith(sha)) ||
+      (failed.length < sha.length && sha.startsWith(failed))
+    const expectedSameAsFailed = Boolean(
+      expected &&
+      HEX_GIT_SHA_RE.test(expected) &&
+      (
+        expected === failed ||
+        (expected.length < failed.length && failed.startsWith(expected)) ||
+        (failed.length < expected.length && expected.startsWith(failed))
+      )
+    )
+    if (matchesFailed && !expectedSameAsFailed) return false
+  }
+
+  if (expected) {
+    if (!HEX_GIT_SHA_RE.test(expected)) return false
+    if (expected.length === 40) {
+      return sha.length === 40 ? sha === expected : expected.startsWith(sha)
+    }
+    return sha.length === 40 ? sha.startsWith(expected) : sha === expected
+  }
+
+  // Without an expected revision, reject abbreviated SHAs and require a full 40-char SHA.
+  return SHA40_RE.test(sha)
+}
 const ALLOWED_LOCAL_WORKER_MODULES = Object.freeze([
   './lab-research-registry.js',
   './lab-queue.js',
@@ -1303,6 +1394,29 @@ export class CloudflareReleaseAdapter {
     }
   }
 
+  _inspectDeploymentPostResponse(json) {
+    const result = json?.result
+    const rawCandidates = [
+      result?.versions,
+      result?.deployment?.versions,
+      Array.isArray(result?.deployments) && result.deployments.length === 1
+        ? result.deployments[0]?.versions
+        : null,
+    ]
+    const present = rawCandidates.find(v => v !== undefined && v !== null)
+    if (present === undefined) {
+      if (Array.isArray(result?.deployments) && result.deployments.length > 1) {
+        return { status: 'ambiguous', soleActiveVersionId: null, error: 'multiple_deployments_in_post_response' }
+      }
+      return { status: 'absent', soleActiveVersionId: null, error: null }
+    }
+    const parsed = parseStrictDeploymentVersions(present)
+    if (!parsed.ok || parsed.isSplitTraffic || !parsed.soleActiveVersionId) {
+      return { status: 'ambiguous', soleActiveVersionId: null, error: parsed.error || 'split_or_non_100_traffic' }
+    }
+    return { status: 'sole_100', soleActiveVersionId: parsed.soleActiveVersionId, error: null }
+  }
+
   /**
    * Queries Cloudflare Workers Deployments API (GET /deployments) to inspect
    * actual live traffic routing. Fails closed if the response is unavailable
@@ -1333,26 +1447,15 @@ export class CloudflareReleaseAdapter {
         return { ok: false, activeVersions: [], soleActiveVersionId: null, isSplitTraffic: false, error: 'empty_deployments_list' }
       }
       const latest = rawList[0]
-      const versions = Array.isArray(latest?.versions) ? latest.versions : null
-      if (!versions || versions.length === 0) {
-        return { ok: false, activeVersions: [], soleActiveVersionId: null, isSplitTraffic: false, error: 'missing_versions_in_deployment' }
+      const parsed = parseStrictDeploymentVersions(latest?.versions)
+      if (!parsed.ok) {
+        return { ok: false, activeVersions: parsed.activeVersions, soleActiveVersionId: null, isSplitTraffic: parsed.isSplitTraffic, error: parsed.error }
       }
-      const activeVersions = versions
-        .filter(v => typeof v?.version_id === 'string' && Number(v.percentage) > 0)
-        .map(v => ({ versionId: v.version_id.trim(), percentage: Number(v.percentage) }))
-      if (activeVersions.length === 0) {
-        return { ok: false, activeVersions: [], soleActiveVersionId: null, isSplitTraffic: false, error: 'no_positive_percentage_version' }
-      }
-      const soleActiveVersionId =
-        activeVersions.length === 1 && activeVersions[0].percentage === 100
-          ? activeVersions[0].versionId
-          : null
-      const isSplitTraffic = !soleActiveVersionId
       return {
         ok: true,
-        activeVersions,
-        soleActiveVersionId,
-        isSplitTraffic,
+        activeVersions: parsed.activeVersions,
+        soleActiveVersionId: parsed.soleActiveVersionId,
+        isSplitTraffic: parsed.isSplitTraffic,
         deploymentId: latest.id || null,
       }
     } catch (err) {
@@ -1504,6 +1607,7 @@ export class CloudflareReleaseAdapter {
           workerName: intent.workerName,
           versionId: intent.previousVersionId,
           failedVersionId: intent.uploadedVersionId,
+          failedHeadSha: intent.headSha || null,
           intentId: intent.intentId,
           fenceToken,
           scope,
@@ -1682,6 +1786,30 @@ export class CloudflareReleaseAdapter {
       intentId = intent.intentId
     }
 
+    // Capture pre-deploy live /healthz gitSha before switching traffic so guarded rollback
+    // can match abbreviated or exact pre-release revisions against the observed prior Worker.
+    let previousGitSha = null
+    try {
+      const preHealthRes = await fetchJsonStrict({
+        url: `${this.workerOrigin}/healthz`,
+        headers: { Accept: 'application/json' },
+        allowedOrigins: this.allowedOrigins,
+        fetchImpl: this.fetchImpl,
+        timeoutMs: this.timeoutMs,
+      })
+      const preSha = typeof preHealthRes.json?.gitSha === 'string' ? preHealthRes.json.gitSha.trim() : ''
+      if (
+        preHealthRes.ok &&
+        preHealthRes.json?.status === 'ok' &&
+        preHealthRes.json?.service === 'rblvnt.agents' &&
+        HEX_GIT_SHA_RE.test(preSha)
+      ) {
+        previousGitSha = preSha
+      }
+    } catch {
+      previousGitSha = null
+    }
+
     let deployRes = null
     let deployError = null
     try {
@@ -1704,14 +1832,31 @@ export class CloudflareReleaseAdapter {
       deployError = err
     }
 
-    const activeVer = deployRes?.json?.result?.versions?.[0]
-    const confirmedActive = Boolean(
+    const postInspect = this._inspectDeploymentPostResponse(deployRes?.json)
+    let confirmedActive = Boolean(
       !deployError &&
       deployRes?.ok &&
       deployRes?.json?.success === true &&
-      activeVer?.version_id === versionId &&
-      activeVer?.percentage === 100
+      postInspect.status === 'sole_100' &&
+      postInspect.soleActiveVersionId === versionId
     )
+
+    // Cloudflare POST /deployments can return HTTP 200 + success:true without echoing
+    // versions. Only when versions are absent from the POST body, verify via independent
+    // GET /deployments readback requiring the intended version at sole 100% traffic
+    // (rejecting split, malformed, or wrong-version traffic).
+    if (
+      !confirmedActive &&
+      !deployError &&
+      deployRes?.ok &&
+      deployRes?.json?.success === true &&
+      postInspect.status === 'absent'
+    ) {
+      const readback = await this.getCurrentWorkerTraffic({ workerName, creds })
+      if (readback.ok && !readback.isSplitTraffic && readback.soleActiveVersionId === versionId) {
+        confirmedActive = true
+      }
+    }
 
     if (!confirmedActive) {
       // Lost response, timeout, or non-confirmed activation -> reconcile live Cloudflare traffic!
@@ -1745,6 +1890,7 @@ export class CloudflareReleaseAdapter {
         err.code = 'DEPLOY_RESPONSE_LOST'
         err.versionId = versionId
         err.intentId = intentId
+        err.previousGitSha = previousGitSha
         err.observedActiveVersionId = versionId
         err.trafficSwitched = true
         err.mutated = true
@@ -1832,6 +1978,7 @@ export class CloudflareReleaseAdapter {
     return {
       versionId,
       intentId,
+      previousGitSha,
       deployedSha: liveGitSha,
       trafficSwitched: true,
       healthOk,
@@ -1840,7 +1987,17 @@ export class CloudflareReleaseAdapter {
     }
   }
 
-  async rollbackWorker({ workerName, versionId, failedVersionId = null, intentId = null, fenceToken, scope, stateStore = this.stateStore }) {
+  async rollbackWorker({
+    workerName,
+    versionId,
+    failedVersionId = null,
+    expectedGitSha = null,
+    failedHeadSha = null,
+    intentId = null,
+    fenceToken,
+    scope,
+    stateStore = this.stateStore,
+  }) {
     check(workerName === ALLOWED_WORKER_NAME, `Disallowed Worker target for rollback: ${String(workerName)}`, 'INVALID_TARGET')
     check(scope === 'worker_deploy_only', `Disallowed Cloudflare rollback scope: ${String(scope)}`, 'EXCESSIVE_PRIVILEGE')
     check(typeof versionId === 'string' && versionId.trim().length >= 4, 'Valid previous versionId required for rollback', 'INVALID_ROLLBACK')
@@ -1880,7 +2037,12 @@ export class CloudflareReleaseAdapter {
           timeoutMs: this.timeoutMs,
         })
         const sha = typeof healthRes.json?.gitSha === 'string' ? healthRes.json.gitSha.trim() : ''
-        if (healthRes.ok && healthRes.json?.status === 'ok' && healthRes.json?.service === 'rblvnt.agents' && SHA40_RE.test(sha)) {
+        if (
+          healthRes.ok &&
+          healthRes.json?.status === 'ok' &&
+          healthRes.json?.service === 'rblvnt.agents' &&
+          matchesRollbackHealthSha(sha, { expectedGitSha, failedHeadSha })
+        ) {
           postRollbackHealthOk = true
           restoredGitSha = sha
         }
@@ -1936,8 +2098,16 @@ export class CloudflareReleaseAdapter {
       timeoutMs: this.timeoutMs,
     })
     check(res.ok && res.json?.success === true, `Cloudflare Worker rollback failed (HTTP ${res.status})`, 'ROLLBACK_ACTION_FAILED')
-    const activeVer = res.json?.result?.versions?.[0]
-    const restored = activeVer?.percentage === 100 ? activeVer?.version_id || null : null
+    const postInspect = this._inspectDeploymentPostResponse(res.json)
+    let restored = null
+    if (postInspect.status === 'sole_100' && postInspect.soleActiveVersionId === targetPrevVersion) {
+      restored = targetPrevVersion
+    } else if (postInspect.status === 'absent') {
+      const postTraffic = await this.getCurrentWorkerTraffic({ workerName, creds })
+      if (postTraffic.ok && !postTraffic.isSplitTraffic && postTraffic.soleActiveVersionId === targetPrevVersion) {
+        restored = targetPrevVersion
+      }
+    }
 
     // Verify post-rollback live Worker /healthz recovery before reporting ok:true
     let postRollbackHealthOk = false
@@ -1952,7 +2122,12 @@ export class CloudflareReleaseAdapter {
           timeoutMs: this.timeoutMs,
         })
         const sha = typeof healthRes.json?.gitSha === 'string' ? healthRes.json.gitSha.trim() : ''
-        if (healthRes.ok && healthRes.json?.status === 'ok' && healthRes.json?.service === 'rblvnt.agents' && SHA40_RE.test(sha)) {
+        if (
+          healthRes.ok &&
+          healthRes.json?.status === 'ok' &&
+          healthRes.json?.service === 'rblvnt.agents' &&
+          matchesRollbackHealthSha(sha, { expectedGitSha, failedHeadSha })
+        ) {
           postRollbackHealthOk = true
           restoredGitSha = sha
         }
