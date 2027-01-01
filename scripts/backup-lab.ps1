@@ -125,7 +125,7 @@ if ($SourceJsonPath) {
     $before = $null
     $limitVal = [Math]::Min([Math]::Max($BatchLimit, 1), 50)
     do {
-        $argsMap = @{ limit = $limitVal }
+        $argsMap = @{ limit = $limitVal; fields = 'full' }
         if ($afterId -gt 0) { $argsMap['after'] = $afterId }
         if ($null -ne $before) { $argsMap['before'] = $before }
         $payload = (@{ op = 'search'; args = $argsMap } | ConvertTo-Json -Compress -Depth 4)
@@ -142,7 +142,14 @@ if ($SourceJsonPath) {
     } while ($null -ne $before)
 }
 
-# Sort ascending by ID and filter duplicates before writing to staged copy
+# Sort ascending by ID, reject truncated stub rows, and filter duplicates before writing to staged copy
+foreach ($row in $fetched) {
+    $hasNote = $null -ne (Get-PropValue $row 'note')
+    $hasSnippet = $null -ne (Get-PropValue $row 'snippet')
+    if (-not $hasNote -and $hasSnippet) {
+        throw 'Incomplete backup: received compact stub rows instead of full entries (fields=full required).'
+    }
+}
 $newRows = @($fetched | Sort-Object { [int](Get-PropValue $_ 'id') } | Where-Object {
     $rid = [int](Get-PropValue $_ 'id')
     ($rid -gt 0) -and (-not $existingIds.Contains($rid))

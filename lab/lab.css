@@ -26,4 +26,9 @@ nav .badge{margin-left:4px;padding:1px 6px;font-size:11px}
 .audit-log p{font-size:13px;margin:4px 0}
 #serviceDialog label,#reviewDialog label{margin:10px 0}
 #serviceDialog .row>*{flex:1 1 140px}
-@media(prefers-color-scheme:dark){#reviewError,#serviceError{color:#ffa676}.badge.warn{color:#ffa676}.badge.ok{color:#7fd4ae}.badge.danger{color:#ff8a80}}
+.search-hint{display:block;margin:6px 0 0;color:var(--mute);font-size:13px}
+.lookup-notice{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin:8px 0 12px;padding:10px 14px;border:1px solid var(--edge);border-left:4px solid var(--orange);border-radius:10px;background:var(--paper);font-size:14px}
+.lookup-notice.warn{border-left-color:#c0392b}
+.lookup-notice button{font-size:13px;padding:5px 10px}
+.parent-context{display:block;margin:4px 0 6px;color:var(--mute);font-size:13px;font-weight:600}
+@media(prefers-color-scheme:dark){#reviewError,#serviceError{color:#ffa676}.badge.warn{color:#ffa676}.badge.ok{color:#7fd4ae}.badge.danger{color:#ff8a80}.lookup-notice.warn{border-left-color:#ff8a80}}
