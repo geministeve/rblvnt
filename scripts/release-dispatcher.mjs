@@ -1498,6 +1498,7 @@ export class ReleaseDispatcher {
     const mutatedActions = new Set()
     let workerReceipt = null
     let workerIntentId = null
+    let previousWorkerGitSha = null
     let mergeReceipt = null
     let deployedSha = null
     let smokeResult = null
@@ -1596,6 +1597,7 @@ export class ReleaseDispatcher {
             })
           } catch (deployErr) {
             if (typeof deployErr?.intentId === 'string') workerIntentId = deployErr.intentId
+            if (typeof deployErr?.previousGitSha === 'string') previousWorkerGitSha = deployErr.previousGitSha
             if (deployErr?.trafficSwitched === true || deployErr?.mutated === true) {
               mutatedActions.add('deploy_worker')
             }
@@ -1621,6 +1623,7 @@ export class ReleaseDispatcher {
             throw deployErr
           }
           if (typeof scoped?.intentId === 'string') workerIntentId = scoped.intentId
+          if (typeof scoped?.previousGitSha === 'string') previousWorkerGitSha = scoped.previousGitSha
           const hasValidVersion = Boolean(scoped && typeof scoped.versionId === 'string' && RECEIPT_ID_RE.test(scoped.versionId.trim()))
           const hasValidSha = Boolean(scoped && typeof scoped.deployedSha === 'string' && SHA40_RE.test(scoped.deployedSha))
           // Mark deploy_worker as mutated BEFORE health/receipt checks whenever a version
@@ -1761,6 +1764,7 @@ export class ReleaseDispatcher {
               mutatedActions,
               failedWorkerVersionId: workerReceipt?.versionId || null,
               workerIntentId,
+              previousWorkerGitSha,
               mergeSha: mergeReceipt?.mergeSha || null,
               attemptId: rollbackAttemptId,
               requestorActor: requestor.actor,
@@ -1847,6 +1851,7 @@ export class ReleaseDispatcher {
             mutatedActions,
             failedWorkerVersionId,
             workerIntentId,
+            previousWorkerGitSha,
             mergeSha: mergeReceipt?.mergeSha || null,
             attemptId: rollbackAttemptId,
             requestorActor: requestor.actor,
@@ -1952,6 +1957,7 @@ export class ReleaseDispatcher {
     mutatedActions = null,
     failedWorkerVersionId = null,
     workerIntentId = null,
+    previousWorkerGitSha = null,
     mergeSha = null,
     attemptId = null,
     requestorActor = null,
@@ -2006,6 +2012,8 @@ export class ReleaseDispatcher {
             workerName: rb.target,
             versionId: rb.previousVersionOrSha,
             failedVersionId: failedWorkerVersionId,
+            expectedGitSha: previousWorkerGitSha || auth.baseSha || null,
+            failedHeadSha: auth.headSha || null,
             intentId: workerIntentId,
             fenceToken,
             scope: 'worker_deploy_only'
