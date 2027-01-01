@@ -275,6 +275,8 @@ export class SqliteReleaseStateStore {
         uploaded_version_id TEXT NOT NULL,
         previous_version_id TEXT,
         head_sha TEXT NOT NULL,
+        base_sha TEXT,
+        previous_git_sha TEXT,
         integration_sha TEXT NOT NULL,
         fence_token INTEGER NOT NULL,
         status TEXT NOT NULL,
@@ -312,6 +314,16 @@ export class SqliteReleaseStateStore {
       CREATE INDEX IF NOT EXISTS idx_ruleset_bypass_lookup
         ON ruleset_bypass_verifications (repo, branch, attempt_id, phase, consumed_at);
     `)
+    // Idempotent schema migration for pre-existing durable SQLite databases
+    const intentCols = new Set(
+      this.db.prepare('PRAGMA table_info(worker_activation_intents)').all().map(c => c.name)
+    )
+    if (!intentCols.has('base_sha')) {
+      this.db.exec('ALTER TABLE worker_activation_intents ADD COLUMN base_sha TEXT')
+    }
+    if (!intentCols.has('previous_git_sha')) {
+      this.db.exec('ALTER TABLE worker_activation_intents ADD COLUMN previous_git_sha TEXT')
+    }
   }
 
   get isDurable() {
@@ -570,6 +582,8 @@ export class SqliteReleaseStateStore {
     uploadedVersionId,
     previousVersionId = null,
     headSha,
+    baseSha = null,
+    previousGitSha = null,
     integrationSha,
     fenceToken,
     nowIso
@@ -583,9 +597,9 @@ export class SqliteReleaseStateStore {
       this.db.prepare(`
         INSERT INTO worker_activation_intents (
           intent_id, authorization_id, worker_name, uploaded_version_id, previous_version_id,
-          head_sha, integration_sha, fence_token, status, observed_active_version_id, detail,
+          head_sha, base_sha, previous_git_sha, integration_sha, fence_token, status, observed_active_version_id, detail,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         intentId,
         authorizationId || 'direct',
@@ -593,6 +607,8 @@ export class SqliteReleaseStateStore {
         uploadedVersionId.trim(),
         previousVersionId ? String(previousVersionId).trim() : null,
         headSha || '',
+        baseSha ? String(baseSha).trim() : null,
+        previousGitSha ? String(previousGitSha).trim() : null,
         integrationSha || '',
         fenceToken,
         'activating',
@@ -633,6 +649,8 @@ export class SqliteReleaseStateStore {
       uploadedVersionId: row.uploaded_version_id,
       previousVersionId: row.previous_version_id || null,
       headSha: row.head_sha,
+      baseSha: row.base_sha || null,
+      previousGitSha: row.previous_git_sha || null,
       integrationSha: row.integration_sha,
       fenceToken: Number(row.fence_token),
       status: row.status,
@@ -659,6 +677,8 @@ export class SqliteReleaseStateStore {
       uploadedVersionId: row.uploaded_version_id,
       previousVersionId: row.previous_version_id || null,
       headSha: row.head_sha,
+      baseSha: row.base_sha || null,
+      previousGitSha: row.previous_git_sha || null,
       integrationSha: row.integration_sha,
       fenceToken: Number(row.fence_token),
       status: row.status,
