@@ -203,6 +203,7 @@ function Invoke-ManualBackupRestore {
         [Parameter(Mandatory = $true)]
         [string]$BackupDir,
         [string]$ApprovedLauncherPath = 'C:\opt\rblvnt-release-runner\disabled.cjs',
+        [string]$ApprovedScriptsDir = '',
         [string]$ExpectedTaskName = 'RBLVNT-Disabled-Runner',
         [string]$RunnerAccount = 'rblvnt-runner',
         [switch]$SkipAclLock,
@@ -367,6 +368,93 @@ function Invoke-ManualBackupRestore {
         }
     }
 
+    # 5B. Validate optional stagedScripts array strictly BEFORE any filesystem or task mutation
+    $allowedScriptNames = @('release-dispatcher.mjs', 'release-adapters.mjs')
+    $canonicalApprovedScripts = if ([string]::IsNullOrWhiteSpace($ApprovedScriptsDir)) {
+        [System.IO.Path]::GetFullPath((Join-Path ([System.IO.Path]::GetDirectoryName($canonicalApproved)) 'scripts'))
+    } else {
+        [System.IO.Path]::GetFullPath($ApprovedScriptsDir)
+    }
+    $validatedScripts = New-Object System.Collections.ArrayList
+    $seenScriptNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $stagedScriptsProp = $manifest.PSObject.Properties['stagedScripts']
+    if ($null -ne $stagedScriptsProp -and $null -ne $stagedScriptsProp.Value) {
+        foreach ($entry in @($stagedScriptsProp.Value)) {
+            if ($null -eq $entry) {
+                throw 'Backup manifest invalid: stagedScripts contains null entry.'
+            }
+            $nameProp = $entry.PSObject.Properties['name']
+            if ($null -eq $nameProp -or -not ($nameProp.Value -is [string]) -or ($allowedScriptNames -notcontains $nameProp.Value)) {
+                throw "Backup manifest invalid: stagedScripts entry name '$($nameProp.Value)' is not in allowlist ($($allowedScriptNames -join ', '))."
+            }
+            $sName = [string]$nameProp.Value
+            if (-not $seenScriptNames.Add($sName)) {
+                throw "Backup manifest invalid: duplicate stagedScripts entry '$sName'."
+            }
+
+            $tpProp = $entry.PSObject.Properties['targetPath']
+            $expectedTargetPath = [System.IO.Path]::GetFullPath((Join-Path $canonicalApprovedScripts $sName))
+            if ($null -eq $tpProp -or -not ($tpProp.Value -is [string]) -or [string]::IsNullOrWhiteSpace($tpProp.Value)) {
+                throw "Backup manifest invalid: missing targetPath for stagedScripts[$sName]."
+            }
+            if ($tpProp.Value -match '\.\.' -or $tpProp.Value -ine $expectedTargetPath -or
+                [System.IO.Path]::GetFullPath($tpProp.Value) -ine $expectedTargetPath) {
+                throw "Backup manifest destination mismatch for stagedScripts[$sName]: '$($tpProp.Value)' is not approved '$expectedTargetPath'."
+            }
+
+            $bfProp = $entry.PSObject.Properties['backupFile']
+            if ($null -eq $bfProp -or -not ($bfProp.Value -is [string])) {
+                throw "Backup manifest invalid: missing backupFile for stagedScripts[$sName]."
+            }
+            $sBakFull = Resolve-ConstrainedBackupFile `
+                -BackupRoot $backupRoot `
+                -ManifestValue $bfProp.Value `
+                -ExpectedFileName "$sName.bak" `
+                -FieldName "stagedScripts[$sName].backupFile"
+
+            $bsProp = $entry.PSObject.Properties['backupSha256']
+            if ($null -eq $bsProp -or -not ($bsProp.Value -is [string]) -or ($bsProp.Value.Trim() -notmatch '^[0-9a-fA-F]{64}$')) {
+                throw "Backup manifest invalid: backupSha256 for stagedScripts[$sName] must be a 64-character hex SHA-256."
+            }
+            $sExpBakSha = $bsProp.Value.Trim().ToLowerInvariant()
+            $sActBakSha = (Get-FileHash -LiteralPath $sBakFull -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($sActBakSha -ne $sExpBakSha) {
+                throw "Backup script SHA-256 mismatch for $sName (expected $sExpBakSha, got $sActBakSha)"
+            }
+
+            $asProp = $entry.PSObject.Properties['approvedSha256']
+            if ($null -eq $asProp -or -not ($asProp.Value -is [string]) -or ($asProp.Value.Trim() -notmatch '^[0-9a-fA-F]{64}$')) {
+                throw "Backup manifest invalid: approvedSha256 for stagedScripts[$sName] must be a 64-character hex SHA-256."
+            }
+            $sApprSha = $asProp.Value.Trim().ToLowerInvariant()
+
+            $smProp = $entry.PSObject.Properties['modified']
+            if ($null -eq $smProp -or -not ($smProp.Value -is [bool])) {
+                throw "Backup manifest invalid: stagedScripts[$sName].modified must be an actual Boolean (true/false)."
+            }
+            $sModified = [bool]$smProp.Value
+
+            $smsProp = $entry.PSObject.Properties['mutationState']
+            if ($null -eq $smsProp -or -not ($smsProp.Value -is [string]) -or ($validStates -notcontains $smsProp.Value)) {
+                throw "Backup manifest invalid: stagedScripts[$sName].mutationState must be one of: not_attempted, attempted, completed, indeterminate."
+            }
+            $sMutState = [string]$smsProp.Value
+            if ($sModified -and ($sMutState -eq 'not_attempted')) {
+                throw "Backup manifest invalid: contradictory stagedScripts[$sName].modified=true with mutationState='not_attempted'."
+            }
+
+            [void]$validatedScripts.Add([pscustomobject]@{
+                name           = $sName
+                targetPath     = $expectedTargetPath
+                backupPath     = $sBakFull
+                backupSha256   = $sActBakSha
+                approvedSha256 = $sApprSha
+                modified       = $sModified
+                mutationState  = $sMutState
+            })
+        }
+    }
+
     # All manifest, destination, containment, and SHA-256 checks passed; verify actual on-disk state and restore ONLY when necessary
     $launcherAction = 'skipped_not_attempted'
     if ($launcherMutationState -eq 'not_attempted') {
@@ -407,6 +495,38 @@ function Invoke-ManualBackupRestore {
         }
     }
 
+    $scriptActions = [ordered]@{}
+    for ($i = $validatedScripts.Count - 1; $i -ge 0; $i--) {
+        $s = $validatedScripts[$i]
+        if ($s.mutationState -eq 'not_attempted') {
+            $scriptActions[$s.name] = 'skipped_not_modified'
+            continue
+        }
+        $sDecision = Resolve-ManualLauncherRollbackDecision `
+            -LauncherPath $s.targetPath `
+            -ExistedBefore $true `
+            -OriginalSha256 $s.backupSha256 `
+            -ApprovedSha256 $s.approvedSha256 `
+            -MutationState $s.mutationState
+
+        if ($sDecision.decision -eq 'manual_intervention_required') {
+            throw "MANUAL INTERVENTION REQUIRED ($($s.name)): $($sDecision.detail)"
+        } elseif ($sDecision.decision -eq 'skip_original_intact') {
+            $scriptActions[$s.name] = 'skipped_original_intact'
+        } elseif ($sDecision.decision -eq 'restore_from_backup') {
+            Copy-Item -LiteralPath $s.backupPath -Destination $s.targetPath -Force
+            if (-not $SkipAclLock.IsPresent) {
+                & icacls $s.targetPath /inheritance:r /grant:r 'Administrators:(F)' 'SYSTEM:(F)' "${RunnerAccount}:(RX)" | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "icacls failed restoring ACL on $($s.targetPath)" }
+            }
+            $sRestoredSha = (Get-FileHash -LiteralPath $s.targetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($sRestoredSha -ne $s.backupSha256) {
+                throw "Restored script SHA-256 verification failed for $($s.name) ($sRestoredSha != $($s.backupSha256))"
+            }
+            $scriptActions[$s.name] = "restored:$sRestoredSha"
+        }
+    }
+
     $taskAction = 'skipped_not_modified'
     if ($taskModified) {
         $xmlText = [System.IO.File]::ReadAllText($bakTaskXml, [System.Text.Encoding]::UTF8)
@@ -428,6 +548,7 @@ function Invoke-ManualBackupRestore {
         taskModified          = $taskModified
         launcherPath          = $targetLauncher
         launcherAction        = $launcherAction
+        scriptActions         = $scriptActions
         taskAction            = $taskAction
         taskXmlSha256         = $actualXmlSha
     }
