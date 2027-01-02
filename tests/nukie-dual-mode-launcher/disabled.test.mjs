@@ -536,8 +536,15 @@ test('3. Negative window ticket rejections: malformed, smuggled PR fields, expir
     const valid = makeSignedTicket(fx, { targetPort: port })
     writeAndExpectCode({ ...valid, maxRuntimeSec: 30 }, 'WINDOW_SIGNATURE_INVALID')
 
-    // Wrong PR #68 pin
+    // Wrong / stale PR #68 pin rejected against PR #73 target
+    assert.equal(launcher.PINNED_COMMIT_SHA, 'b0888649b222d474969bf567a8311ea16284f3de')
+    assert.equal(launcher.PINNED_MANIFEST_SHA256, 'f112dc77102274cfff24860a16958ee4453b63e0f3b66ecdfe291402a388c6ce')
     writeAndExpectCode(makeSignedTicket(fx, { targetPort: port, codeCommitSha: '0'.repeat(40) }), 'WINDOW_PIN_MISMATCH')
+    writeAndExpectCode(makeSignedTicket(fx, {
+      targetPort: port,
+      codeCommitSha: '1ef66ec64bf97523c0456a1264c0e51626180a46',
+      manifestSha256: '077530f7890f510210eddc5b4f3fc1ea5733c18b7366bc1459fe63d006b85bd1',
+    }), 'WINDOW_PIN_MISMATCH')
 
     // Requestor (geministeve) self-activation rejection (both honest role='requestor' and spoofed role='approver')
     writeAndExpectCode(makeSignedTicket(fx, { targetPort: port, credential: fx.reqCred, actor: 'geministeve', role: 'requestor' }), 'SELF_ACTIVATION_FORBIDDEN')
@@ -1002,14 +1009,16 @@ test('10. RUNBOOK.md install & Owner commands parse cleanly in PS 5.1, use repo-
   // Zero private paths, placeholder paths, or scratch paths anywhere in RUNBOOK.md
   assert.doesNotMatch(runbookText, /C:\\Users\\|C:\\path\\to\\|\\brain\\|\\scratch\\|antigravity/i, 'RUNBOOK.md must contain zero private or placeholder paths')
 
-  // Verify exact accepted dual-mode launcher hash is preserved unchanged + untouched PR #69 disabled-only fallback + all pinned artifact hashes match disk
-  const ACCEPTED_LAUNCHER_SHA = 'c19d0a14e508c200e15ec22725e8f92e07fc1d57f6e505fe98366421f79369a9'
+  // Verify exact accepted PR #73 dual-mode launcher hash + untouched PR #69 disabled-only fallback + all pinned artifact hashes match disk
+  const ACCEPTED_LAUNCHER_SHA = 'f37823af4a7919f281627dabf9099ff3ca5ac9936bc2649c7d68151998e2711c'
   const PR69_FALLBACK_SHA = 'ab80e36760c5ce0e53c7224f062c1e95d663e15c1a9284abfe0aa3ca71f55737'
   const launcherSha = createHash('sha256').update(fs.readFileSync(LAUNCHER_PATH)).digest('hex')
-  assert.equal(launcherSha, ACCEPTED_LAUNCHER_SHA, 'Accepted dual-mode disabled.cjs SHA-256 must remain unchanged')
+  assert.equal(launcherSha, ACCEPTED_LAUNCHER_SHA, 'Accepted dual-mode disabled.cjs SHA-256 must match PR #73 pin')
   const fallbackPath = path.join(PR69_DIR, 'disabled.cjs')
   const fallbackSha = createHash('sha256').update(fs.readFileSync(fallbackPath)).digest('hex')
   assert.equal(fallbackSha, PR69_FALLBACK_SHA, 'Original PR #69 disabled-only fallback must remain untouched')
+  const dispatcherSha = createHash('sha256').update(fs.readFileSync(path.join(PINNED_PR68_SRC, 'release-dispatcher.mjs'))).digest('hex')
+  const adaptersSha = createHash('sha256').update(fs.readFileSync(path.join(PINNED_PR68_SRC, 'release-adapters.mjs'))).digest('hex')
   const exampleCfgSha = createHash('sha256').update(fs.readFileSync(EXAMPLE_CFG_PATH)).digest('hex')
   const reconcilePath = path.join(PR69_DIR, 'Reconcile-NUKie-PR68.ps1')
   const verifyPath = path.join(PR69_DIR, 'Verify-NUKie-Disabled.ps1')
@@ -1019,6 +1028,8 @@ test('10. RUNBOOK.md install & Owner commands parse cleanly in PS 5.1, use repo-
   const rollbackSha = createHash('sha256').update(fs.readFileSync(rollbackPath)).digest('hex')
 
   for (const [label, relPath, hash] of [
+    ['release-dispatcher.mjs', 'scripts\\release-dispatcher.mjs', dispatcherSha],
+    ['release-adapters.mjs', 'scripts\\release-adapters.mjs', adaptersSha],
     ['disabled.cjs', 'scripts\\nukie-dual-mode-launcher\\disabled.cjs', launcherSha],
     ['provider-config.example.json', 'scripts\\nukie-dual-mode-launcher\\provider-config.example.json', exampleCfgSha],
     ['Reconcile-NUKie-PR68.ps1', 'scripts\\nukie-pr68-reconcile\\Reconcile-NUKie-PR68.ps1', reconcileSha],
@@ -1027,6 +1038,7 @@ test('10. RUNBOOK.md install & Owner commands parse cleanly in PS 5.1, use repo-
     assert.ok(installBlock.includes(relPath), `Install command must include repo-relative path for ${label}`)
     assert.ok(installBlock.includes(hash), `Install command must pin exact SHA-256 for ${label}`)
   }
+  assert.match(installBlock, /-SourceScriptsDir\s+\$scriptsSrc/, 'Install command must stage updated scripts via -SourceScriptsDir')
   assert.ok(runbookText.includes('scripts/nukie-pr68-reconcile/Rollback-NUKie-PR68.ps1') && runbookText.includes(rollbackSha), 'Runbook must pin Rollback-NUKie-PR68.ps1 repo path & SHA-256')
   assert.ok(runbookText.includes('scripts/nukie-pr68-reconcile/disabled.cjs') && runbookText.includes(fallbackSha), 'Runbook must pin untouched PR #69 fallback path & SHA-256')
   assert.ok(runbookText.includes('node --test tests/nukie-dual-mode-launcher/disabled.test.mjs'), 'Runbook must document clean-checkout test command')

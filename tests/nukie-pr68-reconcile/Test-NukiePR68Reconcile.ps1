@@ -165,10 +165,10 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $mockCodeRoot 'disabled.cjs'), '// old launcher bytes', $utf8NoBom)
 
     $pins = @{
-        'release-dispatcher.mjs'      = 'eaeeb407e98009d40029c1628fcd35e937c0a538d5b4f5ecc2fc784b3c08b91d'
+        'release-dispatcher.mjs'      = '67fdad5f2548a8f80c691b0c6affffba464beffaaeb9a9bfe2dc58c432289fb7'
         'release-identities.mjs'      = '53a0d2cc6ee04f9ee40f6d62c0ed67908d28d9e73484a4fc943504fcaa5cd3fa'
         'release-credentials.mjs'     = 'f34470277bb4158d3940e2f5d99f1f236ed1e8b05701c3bab80d21d1f0d4c4aa'
-        'release-adapters.mjs'        = 'fe112695743ea750ddbb7d434b972d8e3396ab2ab4eb7fda144e443e38f446db'
+        'release-adapters.mjs'        = '9cd23d75fa999f263caad40620aa259336751302c10011cb47d8a86f07877319'
         'release-runner.mjs'          = 'f9e7b610619864425f2c8a7e84678f70024dff465cb604fb0378e769a9f057c8'
         'release-bootstrap-specs.mjs' = 'd5c19030c5c41bebf0e309715b3a13db5c2c50329c40955bbec1d99ed3905433'
         'release-runner-cli.mjs'      = 'a20a829a52eea9370678c6b495198724316819d24356880acd303523f7153f04'
@@ -536,6 +536,77 @@ try {
         launcherModified = $true; taskModified = 'false'
     } | ConvertTo-Json), $utf8NoBom)
     Assert-Throws { Invoke-ManualBackupRestore -BackupDir $rbBadBoolDir -ApprovedLauncherPath $ncLauncher -SkipAclLock } 'taskModified.*actual Boolean' 'Manual rollback rejects string taskModified before mutation'
+
+    # 3B.8 Safe staging, automatic rollback, and manual rollback for BOTH updated PR #73 scripts (release-dispatcher.mjs & release-adapters.mjs) + disabled.cjs
+    $repoScriptsDir = Join-Path (Split-Path -Parent (Split-Path -Parent $PackageDir)) 'scripts'
+    $stCodeRoot   = Join-Path $tmpRoot 'st_host\rblvnt-release-runner'
+    $stScriptsDir = Join-Path $stCodeRoot 'scripts'
+    New-Item -ItemType Directory -Path $stScriptsDir -Force | Out-Null
+    $stLauncher = Join-Path $stCodeRoot 'disabled.cjs'
+    [System.IO.File]::WriteAllText($stLauncher, $origLauncherContent, $utf8NoBom)
+    $oldDispContent = '// prior PR #68 release-dispatcher.mjs'
+    $oldAdapContent = '// prior PR #68 release-adapters.mjs'
+    $stDispTarget = Join-Path $stScriptsDir 'release-dispatcher.mjs'
+    $stAdapTarget = Join-Path $stScriptsDir 'release-adapters.mjs'
+    [System.IO.File]::WriteAllText($stDispTarget, $oldDispContent, $utf8NoBom)
+    [System.IO.File]::WriteAllText($stAdapTarget, $oldAdapContent, $utf8NoBom)
+    $oldDispSha = (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $stDispTarget -Algorithm SHA256).Hash.ToLowerInvariant()
+    $oldAdapSha = (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $stAdapTarget -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    # DryRun with -SourceScriptsDir leaves both target scripts and launcher untouched
+    $script:taskMutationCalls = 0
+    $stDry = Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+        -SourceScriptsDir $repoScriptsDir -DryRun -CodeRoot $stCodeRoot -LauncherPath $stLauncher -AuditTokenPath $mockTokenFile -HostOverrides $recBaseOverrides
+    Assert-True ($stDry.ok -and $stDry.dryRun -and (-not $stDry.scriptsModified) -and (-not $stDry.launcherModified) -and (-not $stDry.taskModified)) 'Staged-scripts DryRun succeeds with zero mutations'
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $stDispTarget -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $oldDispSha) 'Staged-scripts DryRun left release-dispatcher.mjs untouched'
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $stAdapTarget -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $oldAdapSha) 'Staged-scripts DryRun left release-adapters.mjs untouched'
+
+    # Live staged install updates BOTH changed .mjs scripts + disabled.cjs with 0 task mutations and records stagedScripts in manifest
+    $script:taskMutationCalls = 0
+    $stInst = Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+        -SourceScriptsDir $repoScriptsDir -CodeRoot $stCodeRoot -LauncherPath $stLauncher -AuditTokenPath $mockTokenFile -HostOverrides $recBaseOverrides
+    Assert-True ($stInst.ok -and $stInst.reconciliationScope -eq 'launcher-and-scripts' -and $stInst.scriptsModified -and $stInst.launcherModified -and (-not $stInst.taskModified) -and $script:taskMutationCalls -eq 0) 'Staged-scripts live install updated both scripts + launcher with 0 task mutations'
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $stDispTarget -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $pins['release-dispatcher.mjs']) 'Staged-scripts live install wrote exact PR #73 release-dispatcher.mjs SHA-256'
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $stAdapTarget -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $pins['release-adapters.mjs']) 'Staged-scripts live install wrote exact PR #73 release-adapters.mjs SHA-256'
+    $stMan = [System.IO.File]::ReadAllText((Join-Path $stInst.backupDir 'backup-manifest.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-True ($stMan.reconciliationScope -eq 'launcher-and-scripts' -and @($stMan.stagedScripts).Count -eq 2 -and $stMan.stagedScripts[0].modified -and $stMan.stagedScripts[1].modified) 'Staged-scripts manifest records both modified scripts with completed state'
+
+    # Manual rollback restores BOTH changed .mjs scripts AND disabled.cjs with 0 task mutations
+    $stRbTaskCalls = 0
+    $stRbRoCalls = 0
+    $stRbRes = Invoke-ManualBackupRestore -BackupDir $stInst.backupDir -ApprovedLauncherPath $stLauncher -ApprovedScriptsDir $stScriptsDir -SkipAclLock `
+        -ApplyTaskXml { param($x) $script:stRbTaskCalls++; throw 'FORBIDDEN_TASK_MUT' } `
+        -VerifyTaskReadOnly { $script:stRbRoCalls++ }
+    Assert-True ($stRbRes.ok -and $stRbTaskCalls -eq 0 -and $stRbRoCalls -eq 1 -and $stRbRes.taskAction -eq 'skipped_not_modified') 'Manual rollback restored staged scripts + launcher with 0 task mutations'
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $stLauncher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $origLauncherSha) 'Manual rollback restored original disabled.cjs'
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $stDispTarget -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $oldDispSha) 'Manual rollback restored original release-dispatcher.mjs'
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $stAdapTarget -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $oldAdapSha) 'Manual rollback restored original release-adapters.mjs'
+
+    # Automatic rollback on post-install failure restores BOTH staged scripts AND disabled.cjs with 0 task mutations
+    $script:taskMutationCalls = 0
+    $script:launcherRestoreCalls = 0
+    Assert-Throws {
+        Invoke-LauncherOnlyReconciliation -ExpectedLauncherSha256 $approvedLauncherSha -SourceLauncherPath $launcherPath `
+            -SourceScriptsDir $repoScriptsDir -CodeRoot $stCodeRoot -LauncherPath $stLauncher -AuditTokenPath $mockTokenFile -HostOverrides $failCheckOverrides
+    } 'simulated_postcheck_failure' 'Staged-scripts post-install failure triggers automatic rollback and rethrows'
+    Assert-True ($script:taskMutationCalls -eq 0 -and $script:launcherRestoreCalls -eq 3) "Staged-scripts auto-rollback restored launcher + 2 scripts (calls=$($script:launcherRestoreCalls)) with 0 task mutations"
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $stLauncher -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $origLauncherSha) 'Staged-scripts auto-rollback restored original disabled.cjs'
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $stDispTarget -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $oldDispSha) 'Staged-scripts auto-rollback restored original release-dispatcher.mjs'
+    Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $stAdapTarget -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $oldAdapSha) 'Staged-scripts auto-rollback restored original release-adapters.mjs'
+
+    # Manual rollback rejects non-allowlisted script name in stagedScripts before any mutation
+    $stBadDir = Join-Path $tmpRoot 'st_bad_allowlist'
+    New-Item -ItemType Directory -Path $stBadDir -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $stInst.backupDir 'RBLVNT-Disabled-Runner.xml') -Destination $stBadDir -Force
+    $stBadXmlSha = (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath (Join-Path $stBadDir 'RBLVNT-Disabled-Runner.xml') -Algorithm SHA256).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText((Join-Path $stBadDir 'backup-manifest.json'), (@{
+        schemaVersion = 2; taskName = 'RBLVNT-Disabled-Runner'; launcherPath = $stLauncher;
+        launcherExistedBefore = $false; launcherBackupFile = $null; launcherBackupSha256 = $null;
+        taskXmlBackupFile = 'RBLVNT-Disabled-Runner.xml'; taskXmlBackupSha256 = $stBadXmlSha;
+        launcherMutationState = 'not_attempted'; launcherModified = $false; taskModified = $false;
+        stagedScripts = @(@{ name = 'release-runner.mjs'; targetPath = (Join-Path $stScriptsDir 'release-runner.mjs'); backupFile = 'release-runner.mjs.bak'; backupSha256 = $pins['release-runner.mjs']; approvedSha256 = $pins['release-runner.mjs']; modified = $true; mutationState = 'completed' })
+    } | ConvertTo-Json -Depth 6), $utf8NoBom)
+    Assert-Throws { Invoke-ManualBackupRestore -BackupDir $stBadDir -ApprovedLauncherPath $stLauncher -ApprovedScriptsDir $stScriptsDir -SkipAclLock } 'not in allowlist' 'Manual rollback rejects non-allowlisted script name before mutation'
 
     # --- 4. Multi-Failure Single-Pass Collection Test (6+ Simultaneous Failures + Permission Block) ---
     $script:mockTokenAcl = [pscustomobject]@{
