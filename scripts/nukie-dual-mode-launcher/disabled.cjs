@@ -18,8 +18,8 @@
  * - Requestor (geministeve) self-activation is unconditionally rejected (SELF_ACTIVATION_FORBIDDEN).
  * - Nonce is atomically burned in state.sqlite (BEGIN IMMEDIATE) and release-window.json
  *   is deleted BEFORE calling startReleaseRunnerCli() in enabled mode.
- * - Hard-pins PR #68 commit 1ef66ec64bf97523c0456a1264c0e51626180a46, all 7 .mjs SHA-256
- *   hashes, and 6-file Manifest6 077530f7890f5102... BEFORE dynamic import().
+ * - Hard-pins PR #73 commit b0888649b222d474969bf567a8311ea16284f3de, all 7 .mjs SHA-256
+ *   hashes, and 6-file Manifest6 f112dc77102274cf... BEFORE dynamic import().
  * - Scrubs process.env in-place BEFORE import(); passes *_FILE paths only (zero inline secrets).
  * - 100% compatible with accepted PR #69 Reconcile-NUKie-PR68.ps1 & Verify-NUKie-Disabled.ps1
  *   (--print-manifest, --check-config, and default disabled mode).
@@ -44,15 +44,15 @@ const MAX_WINDOW_TTL_MS = 15 * 60 * 1000
 const MAX_CLOCK_SKEW_MS = 60 * 1000
 const DEFAULT_SHUTDOWN_GRACE_MS = 10 * 1000
 
-const PINNED_COMMIT_SHA = '1ef66ec64bf97523c0456a1264c0e51626180a46'
-const PINNED_MANIFEST_SHA256 = '077530f7890f510210eddc5b4f3fc1ea5733c18b7366bc1459fe63d006b85bd1'
+const PINNED_COMMIT_SHA = 'b0888649b222d474969bf567a8311ea16284f3de'
+const PINNED_MANIFEST_SHA256 = 'f112dc77102274cfff24860a16958ee4453b63e0f3b66ecdfe291402a388c6ce'
 const PINNED_CLI_SHA256 = 'a20a829a52eea9370678c6b495198724316819d24356880acd303523f7153f04'
 
 const TRUSTED_RUNNER_PINS = Object.freeze([
-  ['release-dispatcher.mjs', 'eaeeb407e98009d40029c1628fcd35e937c0a538d5b4f5ecc2fc784b3c08b91d'],
+  ['release-dispatcher.mjs', '67fdad5f2548a8f80c691b0c6affffba464beffaaeb9a9bfe2dc58c432289fb7'],
   ['release-identities.mjs', '53a0d2cc6ee04f9ee40f6d62c0ed67908d28d9e73484a4fc943504fcaa5cd3fa'],
   ['release-credentials.mjs', 'f34470277bb4158d3940e2f5d99f1f236ed1e8b05701c3bab80d21d1f0d4c4aa'],
-  ['release-adapters.mjs', 'fe112695743ea750ddbb7d434b972d8e3396ab2ab4eb7fda144e443e38f446db'],
+  ['release-adapters.mjs', '9cd23d75fa999f263caad40620aa259336751302c10011cb47d8a86f07877319'],
   ['release-runner.mjs', 'f9e7b610619864425f2c8a7e84678f70024dff465cb604fb0378e769a9f057c8'],
   ['release-bootstrap-specs.mjs', 'd5c19030c5c41bebf0e309715b3a13db5c2c50329c40955bbec1d99ed3905433'],
 ])
@@ -167,7 +167,7 @@ function verifyCodePins(codeRoot = DEFAULT_CODE_ROOT) {
   }
   const computedManifest = crypto.createHash('sha256').update(JSON.stringify(manifestEntries), 'utf8').digest('hex')
   if (computedManifest !== PINNED_MANIFEST_SHA256) {
-    throw launcherError('CODE_PIN_MISMATCH', 'Computed 6-file manifest SHA-256 does not match pinned PR #68 hash')
+    throw launcherError('CODE_PIN_MISMATCH', 'Computed 6-file manifest SHA-256 does not match pinned PR #73 hash')
   }
 
   const cliPath = path.join(realScripts, 'release-runner-cli.mjs')
@@ -329,7 +329,7 @@ function verifyAndConsumeWindowTicket({
     throw launcherError('WINDOW_PORT_MISMATCH', 'Live release window must target port 8788')
   }
   if (ticket.codeCommitSha !== PINNED_COMMIT_SHA || ticket.manifestSha256 !== PINNED_MANIFEST_SHA256) {
-    throw launcherError('WINDOW_PIN_MISMATCH', 'Window ticket codeCommitSha or manifestSha256 does not match pinned PR #68 release')
+    throw launcherError('WINDOW_PIN_MISMATCH', 'Window ticket codeCommitSha or manifestSha256 does not match pinned PR #73 release')
   }
 
   const issuedMs = Date.parse(String(ticket.issuedAt || ''))

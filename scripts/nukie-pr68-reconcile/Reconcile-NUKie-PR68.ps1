@@ -4,8 +4,9 @@ Coordinated NUKie PR #68 launcher-only reconciliation script with scheduled-task
 
 .DESCRIPTION
 Validates scheduled task RBLVNT-Disabled-Runner against the approved configuration and performs
-launcher-only reconciliation of C:\opt\rblvnt-release-runner\disabled.cjs against merged PR #68
-(1ef66ec64bf97523c0456a1264c0e51626180a46):
+disabled-mode reconciliation of C:\opt\rblvnt-release-runner\disabled.cjs (and optionally the
+allowlisted updated runner scripts release-dispatcher.mjs and release-adapters.mjs via
+-SourceScriptsDir) against merged PR #73 (b0888649b222d474969bf567a8311ea16284f3de):
 - Requires a valid, independently approved 64-hex -ExpectedLauncherSha256 before installation.
 - Verifies pinned Node 24 Authenticode signature and version (v24.x).
 - Independently verifies all 7 staged .mjs script SHA-256 pins + 6-file manifest hash.
@@ -33,6 +34,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ExpectedLauncherSha256,
     [string]$SourceLauncherPath = '',
+    [string]$SourceScriptsDir = '',
     [switch]$DryRun
 )
 
@@ -53,13 +55,13 @@ $AuditTokenPath = 'C:\ProgramData\rblvnt-release-runner\secrets\lab-audit-token.
 $TaskName       = 'RBLVNT-Disabled-Runner'
 $ExpectedUser   = 'rblvnt-runner'
 
-$ExpectedCommit   = '1ef66ec64bf97523c0456a1264c0e51626180a46'
-$ExpectedManifest = '077530f7890f510210eddc5b4f3fc1ea5733c18b7366bc1459fe63d006b85bd1'
+$ExpectedCommit   = 'b0888649b222d474969bf567a8311ea16284f3de'
+$ExpectedManifest = 'f112dc77102274cfff24860a16958ee4453b63e0f3b66ecdfe291402a388c6ce'
 $ExpectedPins = [ordered]@{
-    'release-dispatcher.mjs'      = 'eaeeb407e98009d40029c1628fcd35e937c0a538d5b4f5ecc2fc784b3c08b91d'
+    'release-dispatcher.mjs'      = '67fdad5f2548a8f80c691b0c6affffba464beffaaeb9a9bfe2dc58c432289fb7'
     'release-identities.mjs'      = '53a0d2cc6ee04f9ee40f6d62c0ed67908d28d9e73484a4fc943504fcaa5cd3fa'
     'release-credentials.mjs'     = 'f34470277bb4158d3940e2f5d99f1f236ed1e8b05701c3bab80d21d1f0d4c4aa'
-    'release-adapters.mjs'        = 'fe112695743ea750ddbb7d434b972d8e3396ab2ab4eb7fda144e443e38f446db'
+    'release-adapters.mjs'        = '9cd23d75fa999f263caad40620aa259336751302c10011cb47d8a86f07877319'
     'release-runner.mjs'          = 'f9e7b610619864425f2c8a7e84678f70024dff465cb604fb0378e769a9f057c8'
     'release-bootstrap-specs.mjs' = 'd5c19030c5c41bebf0e309715b3a13db5c2c50329c40955bbec1d99ed3905433'
     'release-runner-cli.mjs'      = 'a20a829a52eea9370678c6b495198724316819d24356880acd303523f7153f04'
@@ -606,6 +608,7 @@ function Invoke-LauncherOnlyReconciliation {
         [string]$ExpectedLauncherSha256,
         [Parameter(Mandatory = $true)]
         [string]$SourceLauncherPath,
+        [string]$SourceScriptsDir = '',
         [switch]$DryRun,
         [string]$CodeRoot = 'C:\opt\rblvnt-release-runner',
         [string]$LauncherPath = 'C:\opt\rblvnt-release-runner\disabled.cjs',
@@ -614,8 +617,8 @@ function Invoke-LauncherOnlyReconciliation {
         [string]$AuditTokenPath = 'C:\ProgramData\rblvnt-release-runner\secrets\lab-audit-token.txt',
         [string]$TaskName = 'RBLVNT-Disabled-Runner',
         [string]$ExpectedUser = 'rblvnt-runner',
-        [string]$ExpectedCommit = '1ef66ec64bf97523c0456a1264c0e51626180a46',
-        [string]$ExpectedManifest = '077530f7890f510210eddc5b4f3fc1ea5733c18b7366bc1459fe63d006b85bd1',
+        [string]$ExpectedCommit = 'b0888649b222d474969bf567a8311ea16284f3de',
+        [string]$ExpectedManifest = 'f112dc77102274cfff24860a16958ee4453b63e0f3b66ecdfe291402a388c6ce',
         [System.Collections.IDictionary]$ExpectedPins = $null,
         [string]$ExpectedTaskNodeExe = 'C:\Program Files\RBLVNT-Node24\node.exe',
         [string]$ExpectedTaskLauncherPath = 'C:\opt\rblvnt-release-runner\disabled.cjs',
@@ -633,16 +636,18 @@ function Invoke-LauncherOnlyReconciliation {
 
     if ($null -eq $ExpectedPins) {
         $ExpectedPins = [ordered]@{
-            'release-dispatcher.mjs'      = 'eaeeb407e98009d40029c1628fcd35e937c0a538d5b4f5ecc2fc784b3c08b91d'
+            'release-dispatcher.mjs'      = '67fdad5f2548a8f80c691b0c6affffba464beffaaeb9a9bfe2dc58c432289fb7'
             'release-identities.mjs'      = '53a0d2cc6ee04f9ee40f6d62c0ed67908d28d9e73484a4fc943504fcaa5cd3fa'
             'release-credentials.mjs'     = 'f34470277bb4158d3940e2f5d99f1f236ed1e8b05701c3bab80d21d1f0d4c4aa'
-            'release-adapters.mjs'        = 'fe112695743ea750ddbb7d434b972d8e3396ab2ab4eb7fda144e443e38f446db'
+            'release-adapters.mjs'        = '9cd23d75fa999f263caad40620aa259336751302c10011cb47d8a86f07877319'
             'release-runner.mjs'          = 'f9e7b610619864425f2c8a7e84678f70024dff465cb604fb0378e769a9f057c8'
             'release-bootstrap-specs.mjs' = 'd5c19030c5c41bebf0e309715b3a13db5c2c50329c40955bbec1d99ed3905433'
             'release-runner-cli.mjs'      = 'a20a829a52eea9370678c6b495198724316819d24356880acd303523f7153f04'
         }
     }
 
+    $UpdatedScriptNames = @('release-dispatcher.mjs', 'release-adapters.mjs')
+    $stagingScripts = -not [string]::IsNullOrWhiteSpace($SourceScriptsDir)
     $ScriptsDir = Join-Path $CodeRoot 'scripts'
     $resolveSidOverride = if ($HostOverrides.ContainsKey('ResolveSid')) { $HostOverrides['ResolveSid'] } else { $null }
     $skipAclLock = ($HostOverrides.ContainsKey('SkipAclLock') -and [bool]$HostOverrides['SkipAclLock'])
@@ -653,7 +658,7 @@ function Invoke-LauncherOnlyReconciliation {
         Assert-Admin
     }
 
-    Write-ReconcileLog "=== Phase 1: Read-Only Pre-Flight Verification (PR #68 @ $ExpectedCommit) ==="
+    Write-ReconcileLog "=== Phase 1: Read-Only Pre-Flight Verification (PR #73 @ $ExpectedCommit) ==="
 
     if (-not ($HostOverrides.ContainsKey('SkipRuntimeAndPinChecks') -and [bool]$HostOverrides['SkipRuntimeAndPinChecks'])) {
         # 1. Verify Node 24 binary & Authenticode signature
@@ -670,24 +675,75 @@ function Invoke-LauncherOnlyReconciliation {
         }
         Write-ReconcileLog "OK  Node runtime: $NodeExe $nodeVer (Signature=$($sig.Status), Subject=$($sig.SignerCertificate.Subject))"
 
-        # 2. Verify all 7 staged .mjs files + 6-file manifest hash
-        foreach ($name in $ExpectedPins.Keys) {
-            $fp = Join-Path $ScriptsDir $name
-            if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) {
-                throw "Missing staged script: $fp"
+        # 2. Verify staged .mjs script SHA-256 pins (+ Manifest6 when not staging updated scripts)
+        if ($stagingScripts) {
+            foreach ($name in $ExpectedPins.Keys) {
+                if ($UpdatedScriptNames -contains $name) { continue }
+                $fp = Join-Path $ScriptsDir $name
+                if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) {
+                    throw "Missing unchanged installed script: $fp"
+                }
+                $actual = (Get-FileHash -LiteralPath $fp -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($actual -ne $ExpectedPins[$name]) {
+                    throw "Hash mismatch on unchanged script $name (expected $($ExpectedPins[$name]), got $actual)"
+                }
             }
-            $actual = (Get-FileHash -LiteralPath $fp -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actual -ne $ExpectedPins[$name]) {
-                throw "Hash mismatch on $name (expected $($ExpectedPins[$name]), got $actual)"
+            Write-ReconcileLog 'OK  All 5 unchanged installed .mjs script SHA-256 pins verified'
+        } else {
+            foreach ($name in $ExpectedPins.Keys) {
+                $fp = Join-Path $ScriptsDir $name
+                if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) {
+                    throw "Missing staged script: $fp"
+                }
+                $actual = (Get-FileHash -LiteralPath $fp -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($actual -ne $ExpectedPins[$name]) {
+                    throw "Hash mismatch on $name (expected $($ExpectedPins[$name]), got $actual)"
+                }
+            }
+            $env:RELEASE_TRUSTED_CODE_ROOT = $CodeRoot
+            $manifestOut = (& $NodeExe (Join-Path $ScriptsDir 'release-runner-cli.mjs') --print-manifest) | ConvertFrom-Json
+            Remove-Item Env:RELEASE_TRUSTED_CODE_ROOT -ErrorAction SilentlyContinue
+            if ($manifestOut.manifestSha256 -ne $ExpectedManifest) {
+                throw "Manifest6 mismatch (expected $ExpectedManifest, got $($manifestOut.manifestSha256))"
+            }
+            Write-ReconcileLog "OK  All 7 .mjs script SHA-256 pins + Manifest6 ($ExpectedManifest) verified"
+        }
+    }
+
+    if ($stagingScripts) {
+        if (-not (Test-Path -LiteralPath $SourceScriptsDir -PathType Container)) {
+            throw "Source scripts directory missing: $SourceScriptsDir"
+        }
+        $srcDirItem = Get-Item -LiteralPath $SourceScriptsDir -Force
+        if (($srcDirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refusing source scripts directory '$SourceScriptsDir': reparse points/symlinks are prohibited."
+        }
+        if (-not (Test-Path -LiteralPath $ScriptsDir -PathType Container)) {
+            throw "Target scripts directory missing: $ScriptsDir"
+        }
+        foreach ($sName in $UpdatedScriptNames) {
+            $sSrc = Join-Path $SourceScriptsDir $sName
+            if (-not (Test-Path -LiteralPath $sSrc -PathType Leaf)) {
+                throw "Missing source updated script: $sSrc"
+            }
+            $sSrcItem = Get-Item -LiteralPath $sSrc -Force
+            if (($sSrcItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Refusing source script '$sSrc': reparse points/symlinks are prohibited."
+            }
+            $sSrcHash = (Get-FileHash -LiteralPath $sSrc -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($sSrcHash -ne $ExpectedPins[$sName]) {
+                throw "Source script SHA-256 mismatch on $sName (expected $($ExpectedPins[$sName]), got $sSrcHash)"
+            }
+            $sDst = Join-Path $ScriptsDir $sName
+            if (-not (Test-Path -LiteralPath $sDst -PathType Leaf)) {
+                throw "Existing target script missing (refusing blind create): $sDst"
+            }
+            $sDstItem = Get-Item -LiteralPath $sDst -Force
+            if (($sDstItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Refusing target script '$sDst': reparse points/symlinks are prohibited."
             }
         }
-        $env:RELEASE_TRUSTED_CODE_ROOT = $CodeRoot
-        $manifestOut = (& $NodeExe (Join-Path $ScriptsDir 'release-runner-cli.mjs') --print-manifest) | ConvertFrom-Json
-        Remove-Item Env:RELEASE_TRUSTED_CODE_ROOT -ErrorAction SilentlyContinue
-        if ($manifestOut.manifestSha256 -ne $ExpectedManifest) {
-            throw "Manifest6 mismatch (expected $ExpectedManifest, got $($manifestOut.manifestSha256))"
-        }
-        Write-ReconcileLog "OK  All 7 .mjs script SHA-256 pins + Manifest6 ($ExpectedManifest) verified"
+        Write-ReconcileLog "OK  Verified allowlisted source scripts in ${SourceScriptsDir}: $($UpdatedScriptNames -join ', ')"
     }
 
     # 3. Verify staged source disabled.cjs against MANDATORY approved SHA-256
@@ -774,6 +830,7 @@ function Invoke-LauncherOnlyReconciliation {
                 taskCompliant         = $true
                 launcherMutationState = 'not_attempted'
                 launcherModified      = $false
+                scriptsModified       = $false
                 taskModified          = $false
                 backupDir             = $null
                 installedSha256       = $null
@@ -783,7 +840,7 @@ function Invoke-LauncherOnlyReconciliation {
         return
     }
 
-    Write-ReconcileLog '=== Phase 2: Atomic Launcher Backup + Explicit Mutation-Tracking Manifest ==='
+    Write-ReconcileLog '=== Phase 2: Atomic Backup + Explicit Mutation-Tracking Manifest ==='
     $ts = (Get-Date).ToString('yyyyMMdd-HHmmss-fff')
     $BackupDir = Join-Path $CodeRoot "backup-launcher-pr68-$ts"
     New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
@@ -803,6 +860,27 @@ function Invoke-LauncherOnlyReconciliation {
         Write-ReconcileLog "OK  Recorded prior state: disabled.cjs did NOT previously exist at $LauncherPath"
     }
 
+    $stagedScriptRecords = New-Object System.Collections.ArrayList
+    if ($stagingScripts) {
+        foreach ($sName in $UpdatedScriptNames) {
+            $sTarget = Join-Path $ScriptsDir $sName
+            $sBakFile = "$sName.bak"
+            $sBakPath = Join-Path $BackupDir $sBakFile
+            Copy-Item -LiteralPath $sTarget -Destination $sBakPath -Force
+            $sOrigHash = (Get-FileHash -LiteralPath $sBakPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            [void]$stagedScriptRecords.Add([ordered]@{
+                name           = $sName
+                targetPath     = $sTarget
+                backupFile     = $sBakFile
+                backupSha256   = $sOrigHash
+                approvedSha256 = $ExpectedPins[$sName]
+                mutationState  = 'not_attempted'
+                modified       = $false
+            })
+            Write-ReconcileLog "OK  Backed up existing $sName -> $sBakPath (SHA256=$sOrigHash)"
+        }
+    }
+
     [System.IO.File]::WriteAllText($backupTaskXmlPath, $taskXmlBefore, $utf8NoBom)
     $taskXmlBackupSha256 = (Get-FileHash -LiteralPath $backupTaskXmlPath -Algorithm SHA256).Hash.ToLowerInvariant()
 
@@ -812,12 +890,13 @@ function Invoke-LauncherOnlyReconciliation {
     $mutations = [ordered]@{
         launcherMutationState = 'not_attempted'
         launcherModified      = $false
+        scriptsModified       = $false
         taskModified          = $false
     }
 
     $backupManifest = [ordered]@{
         schemaVersion          = 2
-        reconciliationScope    = 'launcher-only'
+        reconciliationScope    = if ($stagingScripts) { 'launcher-and-scripts' } else { 'launcher-only' }
         createdAtUtc           = (Get-Date).ToUniversalTime().ToString('o')
         taskName               = $TaskName
         launcherPath           = $LauncherPath
@@ -830,24 +909,101 @@ function Invoke-LauncherOnlyReconciliation {
         launcherModified       = $false
         taskModified           = $false
         approvedCommitSha      = $ExpectedCommit
+        approvedManifestSha256 = $ExpectedManifest
         approvedLauncherSha256 = $ApprovedLauncherSha256
+    }
+    if ($stagingScripts) {
+        $backupManifest['stagedScripts'] = @($stagedScriptRecords)
     }
 
     function Save-BackupManifest([string]$stageLabel) {
+        if ($stagingScripts) {
+            $backupManifest['stagedScripts'] = @($stagedScriptRecords)
+        }
         if ($HostOverrides.ContainsKey('WriteManifest')) {
             & $HostOverrides['WriteManifest'] $backupManifestPath $backupManifest $stageLabel
         } else {
-            [System.IO.File]::WriteAllText($backupManifestPath, ($backupManifest | ConvertTo-Json -Depth 4), $utf8NoBom)
+            [System.IO.File]::WriteAllText($backupManifestPath, ($backupManifest | ConvertTo-Json -Depth 6), $utf8NoBom)
         }
     }
 
     Save-BackupManifest 'not_attempted'
-    Write-ReconcileLog "OK  Recorded read-only task XML snapshot ($taskXmlBackupSha256) and wrote $backupManifestPath (launcherMutationState=not_attempted, launcherModified=False, taskModified=False)"
+    Write-ReconcileLog "OK  Recorded read-only task XML snapshot ($taskXmlBackupSha256) and wrote $backupManifestPath (scope=$($backupManifest.reconciliationScope), launcherMutationState=not_attempted, launcherModified=False, taskModified=False)"
 
-    Write-ReconcileLog '=== Phase 3: Launcher-Only Installation + Validation (Mutation-Tracked Auto-Rollback) ==='
+    Write-ReconcileLog '=== Phase 3: Atomic Installation + Validation (Mutation-Tracked Auto-Rollback) ==='
     $stagedPath = "$LauncherPath.staging.$ts"
     $prevTmpPath = "$LauncherPath.prev.$ts"
+    $scriptTmpFiles = New-Object System.Collections.Generic.List[string]
     try {
+        # 0. Optionally stage allowlisted updated .mjs scripts atomically with per-file mutation tracking
+        if ($stagingScripts) {
+            foreach ($rec in $stagedScriptRecords) {
+                $sSrcPath = Join-Path $SourceScriptsDir $rec.name
+                $sDstPath = $rec.targetPath
+                $sStagedPath = "$sDstPath.staging.$ts"
+                $sPrevTmpPath = "$sDstPath.prev.$ts"
+                $scriptTmpFiles.Add($sStagedPath)
+                $scriptTmpFiles.Add($sPrevTmpPath)
+
+                $sBytes = [System.IO.File]::ReadAllBytes($sSrcPath)
+                if ($HostOverrides.ContainsKey('WriteScriptStagingFile')) {
+                    & $HostOverrides['WriteScriptStagingFile'] $sStagedPath $sBytes $rec.name
+                } else {
+                    [System.IO.File]::WriteAllBytes($sStagedPath, $sBytes)
+                }
+
+                $rec.mutationState = 'attempted'
+                $rec.modified = $false
+                Save-BackupManifest "script_attempted:$($rec.name)"
+
+                try {
+                    if ($HostOverrides.ContainsKey('ReplaceStagedScript')) {
+                        & $HostOverrides['ReplaceStagedScript'] $sStagedPath $sDstPath $sPrevTmpPath $rec.name
+                    } else {
+                        [System.IO.File]::Replace($sStagedPath, $sDstPath, $sPrevTmpPath)
+                        Remove-Item -LiteralPath $sPrevTmpPath -Force -ErrorAction SilentlyContinue
+                    }
+                } catch {
+                    $rec.mutationState = 'indeterminate'
+                    $rec.modified = $false
+                    try { Save-BackupManifest "script_indeterminate:$($rec.name)" } catch { Write-Warning "Unable to persist indeterminate script manifest state for $($rec.name): $($_.Exception.Message)" }
+                    throw
+                }
+
+                $rec.mutationState = 'completed'
+                $rec.modified = $true
+                $mutations.scriptsModified = $true
+                Save-BackupManifest "script_completed:$($rec.name)"
+
+                if (-not $skipAclLock) {
+                    & icacls $sDstPath /inheritance:r /grant:r 'Administrators:(F)' 'SYSTEM:(F)' "${ExpectedUser}:(RX)" | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "icacls failed on $sDstPath" }
+                }
+
+                $sInstalledHash = (Get-FileHash -LiteralPath $sDstPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($sInstalledHash -ne $rec.approvedSha256) {
+                    throw "Installed script SHA-256 mismatch on $($rec.name) ($sInstalledHash != $($rec.approvedSha256))"
+                }
+                Write-ReconcileLog "OK  Installed $sDstPath (SHA256=$sInstalledHash; mutationState=completed, modified=True)"
+            }
+
+            if (-not ($HostOverrides.ContainsKey('SkipRuntimeAndPinChecks') -and [bool]$HostOverrides['SkipRuntimeAndPinChecks'])) {
+                foreach ($name in $ExpectedPins.Keys) {
+                    $fp = Join-Path $ScriptsDir $name
+                    $actual = (Get-FileHash -LiteralPath $fp -Algorithm SHA256).Hash.ToLowerInvariant()
+                    if ($actual -ne $ExpectedPins[$name]) {
+                        throw "Post-stage script SHA-256 mismatch on $name (expected $($ExpectedPins[$name]), got $actual)"
+                    }
+                }
+                $env:RELEASE_TRUSTED_CODE_ROOT = $CodeRoot
+                $postManifestOut = (& $NodeExe (Join-Path $ScriptsDir 'release-runner-cli.mjs') --print-manifest) | ConvertFrom-Json
+                Remove-Item Env:RELEASE_TRUSTED_CODE_ROOT -ErrorAction SilentlyContinue
+                if ($postManifestOut.manifestSha256 -ne $ExpectedManifest) {
+                    throw "Post-stage Manifest6 mismatch (expected $ExpectedManifest, got $($postManifestOut.manifestSha256))"
+                }
+                Write-ReconcileLog "OK  Post-stage verification: all 7 .mjs pins + Manifest6 ($ExpectedManifest) verified"
+            }
+        }
         # 1. Stage new disabled.cjs bytes (launcher target NOT yet attempted or modified)
         $launcherBytes = [System.IO.File]::ReadAllBytes($SourceLauncherPath)
         if ($HostOverrides.ContainsKey('WriteStagingFile')) {
@@ -959,7 +1115,7 @@ function Invoke-LauncherOnlyReconciliation {
         }
 
         Write-ReconcileLog 'OK  Post-installation validation PASSED:'
-        Write-ReconcileLog "    Scope        : launcher-only (launcherModified=True, taskModified=False)"
+        Write-ReconcileLog "    Scope        : $($backupManifest.reconciliationScope) (launcherModified=True, scriptsModified=$($mutations.scriptsModified), taskModified=False)"
         Write-ReconcileLog "    Task State   : Disabled (untouched; S4U / $($taskCheck.runLevel) / $($taskCheck.userId) / Actions=$($taskCheck.actionCount))"
         Write-ReconcileLog "    Task Exec    : $($taskCheck.command)"
         Write-ReconcileLog "    Task Args    : $($taskCheck.arguments)"
@@ -971,8 +1127,10 @@ function Invoke-LauncherOnlyReconciliation {
                 ok                    = $true
                 dryRun                = $false
                 taskCompliant         = $true
+                reconciliationScope   = $backupManifest.reconciliationScope
                 launcherMutationState = $mutations.launcherMutationState
                 launcherModified      = $true
+                scriptsModified       = [bool]$mutations.scriptsModified
                 taskModified          = $false
                 backupDir             = $BackupDir
                 installedSha256       = $installedHash
@@ -982,12 +1140,12 @@ function Invoke-LauncherOnlyReconciliation {
         return
     } catch {
         $primaryErr = $_.Exception.Message
-        Write-Warning "Launcher installation or validation FAILED: $primaryErr"
-        Write-Warning "Executing MUTATION-TRACKED AUTOMATIC ROLLBACK from $BackupDir (launcherMutationState=$($mutations.launcherMutationState), launcherModified=$($mutations.launcherModified), taskModified=$($mutations.taskModified), launcherExistedBefore=$hadExistingLauncher) ..."
+        Write-Warning "Installation or validation FAILED: $primaryErr"
+        Write-Warning "Executing MUTATION-TRACKED AUTOMATIC ROLLBACK from $BackupDir (launcherMutationState=$($mutations.launcherMutationState), launcherModified=$($mutations.launcherModified), scriptsModified=$($mutations.scriptsModified), taskModified=$($mutations.taskModified), launcherExistedBefore=$hadExistingLauncher) ..."
         $rollbackErrors = New-Object System.Collections.Generic.List[string]
         $manualInterventionErr = $null
         try {
-            foreach ($tmp in @($stagedPath, $prevTmpPath)) {
+            foreach ($tmp in (@($stagedPath, $prevTmpPath) + @($scriptTmpFiles))) {
                 if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
             }
             $rbDecision = Resolve-LauncherRollbackDecision `
@@ -1017,6 +1175,37 @@ function Invoke-LauncherOnlyReconciliation {
             $rollbackErrors.Add("Launcher rollback failed: $($_.Exception.Message)")
         }
 
+        if ($stagingScripts -and $stagedScriptRecords.Count -gt 0) {
+            for ($i = $stagedScriptRecords.Count - 1; $i -ge 0; $i--) {
+                $rec = $stagedScriptRecords[$i]
+                try {
+                    $sRbDec = Resolve-LauncherRollbackDecision `
+                        -LauncherPath $rec.targetPath `
+                        -ExistedBefore $true `
+                        -OriginalSha256 $rec.backupSha256 `
+                        -ApprovedSha256 $rec.approvedSha256 `
+                        -MutationState $rec.mutationState
+                    Write-Warning "Rollback script inspection ($($rec.name)): decision=$($sRbDec.decision) actualState=$($sRbDec.actualState) -- $($sRbDec.detail)"
+                    if ($sRbDec.decision -eq 'manual_intervention_required') {
+                        $rollbackErrors.Add("MANUAL INTERVENTION REQUIRED ($($rec.name)): $($sRbDec.detail)")
+                    } elseif ($sRbDec.requiresAction) {
+                        $sRbRes = Restore-LauncherFromBackupState `
+                            -LauncherPath $rec.targetPath `
+                            -ExistedBefore $true `
+                            -BackupLauncherPath (Join-Path $BackupDir $rec.backupFile) `
+                            -ExpectedBackupSha256 $rec.backupSha256 `
+                            -RunnerAccount $ExpectedUser `
+                            -SkipAclLock:$skipAclLock
+                        Write-Warning "Rollback script action ($($rec.name)): $($sRbRes.action)"
+                    } else {
+                        Write-Warning "Rollback skipped script write ($($rec.name): $($sRbDec.decision))."
+                    }
+                } catch {
+                    $rollbackErrors.Add("Script rollback failed ($($rec.name)): $($_.Exception.Message)")
+                }
+            }
+        }
+
         # Task was never modified; rollback MUST NOT attempt task registration or mutation.
         Write-Warning 'Rollback skipped scheduled-task restoration (taskModified=False; task was never mutated).'
         try {
@@ -1043,6 +1232,7 @@ function Invoke-LauncherOnlyReconciliation {
 Invoke-LauncherOnlyReconciliation `
     -ExpectedLauncherSha256 $ExpectedLauncherSha256 `
     -SourceLauncherPath $SourceLauncherPath `
+    -SourceScriptsDir $SourceScriptsDir `
     -DryRun:$DryRun `
     -CodeRoot $CodeRoot `
     -LauncherPath $LauncherPath `
