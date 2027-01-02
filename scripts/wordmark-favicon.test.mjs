@@ -113,4 +113,6 @@ test('all 16 rblvnt.com HTML pages link /favicon.svg and preserve home links, ac
 
   const home = read('index.html');
   assert.match(home, /<a href="#toolbox">Toolbox ↓<\/a><button type="button" id="key-trigger" class="key-button"/);
+  assert.match(home, /<div class="brand-group"><a href="\/" class="brand" aria-label="rblvnt home"><b class="rv-mark">rblvnt<span aria-hidden="true">\.<\/span><\/b><\/a><span class="site-tagline">THE WAY FORWARD<\/span><\/div>/);
+  assert.match(home, /@media\(max-width:860px\)\{\.site-tagline\{display:none\}\}/);
 });
