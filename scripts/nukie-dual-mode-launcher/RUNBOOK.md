@@ -3,7 +3,7 @@
 ## 1. Architecture & Independent Timeout / Crash Containment
 - **Zero new scheduled tasks, zero password resets, zero `SYSTEM` bootstrap, zero ACL mutations.**
 - Reuses existing `\RBLVNT-Disabled-Runner` (`rblvnt-runner`, `S4U`/`Limited`, Node 24, `MultipleInstances=IgnoreNew`, `Triggers=0`).
-- Dual-mode launcher `scripts/nukie-dual-mode-launcher/disabled.cjs` (SHA-256 `c19d0a14e508c200e15ec22725e8f92e07fc1d57f6e505fe98366421f79369a9`) calls PR `#68` `scripts/release-runner-cli.mjs`'s exported `startReleaseRunnerCli()` and `shutdown()` **directly in-process** (zero child `spawn()`).
+- Dual-mode launcher `scripts/nukie-dual-mode-launcher/disabled.cjs` (SHA-256 `f37823af4a7919f281627dabf9099ff3ca5ac9936bc2649c7d68151998e2711c`, pinned to merged PR `#73` `b0888649b222d474969bf567a8311ea16284f3de` / Manifest6 `f112dc77102274cfff24860a16958ee4453b63e0f3b66ecdfe291402a388c6ce`) calls `scripts/release-runner-cli.mjs`'s exported `startReleaseRunnerCli()` and `shutdown()` **directly in-process** (zero child `spawn()`).
 - Preserves the original PR `#69` disabled-only fallback launcher untouched at `scripts/nukie-pr68-reconcile/disabled.cjs` (SHA-256 `ab80e36760c5ce0e53c7224f062c1e95d663e15c1a9284abfe0aa3ca71f55737`).
 - **Independent Timeout & Crash Containment (accounting for existing task `ExecutionTimeLimit=PT0S`):**
   1. **Zero orphaned children:** HTTP listener, SQLite handles, and in-memory tokens live in the single `node.exe` process managed by Task Scheduler.
@@ -49,24 +49,29 @@ Existing protected secret and token-ID files under `C:\opt\rblvnt-release-runner
 
 ## 3. Rebuild / One-Time Installation Procedure (Run From Clean Repo Checkout Root)
 
-Run elevated from the root of a clean checkout (`$repoRoot = (Get-Location).Path`) after independent review approval. Verifies SHA-256 of every repo artifact before use, stages the local non-secret `provider-config.json` into `C:\opt\rblvnt-release-runner\provider-config.json` preserving existing protected ACLs (zero `icacls` or `Set-Acl` mutations), reconciles `disabled.cjs` via PR `#69` `Reconcile-NUKie-PR68.ps1` with automatic backup/rollback, and runs `Verify-NUKie-Disabled.ps1` with **both** mandatory S4U drill authorization parameters and explicit `$LASTEXITCODE` checks:
+Run elevated from the root of a clean checkout (`$repoRoot = (Get-Location).Path`) after independent review approval. Verifies SHA-256 of every repo artifact (including both changed PR `#73` scripts `release-dispatcher.mjs` and `release-adapters.mjs`, plus `disabled.cjs`, `Reconcile-NUKie-PR68.ps1`, and `Verify-NUKie-Disabled.ps1`) before use, stages the local non-secret `provider-config.json` into `C:\opt\rblvnt-release-runner\provider-config.json` preserving existing protected ACLs (zero `icacls` or `Set-Acl` mutations), atomically reconciles `release-dispatcher.mjs`, `release-adapters.mjs`, and `disabled.cjs` via `Reconcile-NUKie-PR68.ps1 -SourceScriptsDir` with per-file backup/ACL verification/`--print-manifest`/`--check-config`/automatic rollback (leaving `\RBLVNT-Disabled-Runner` untouched & disabled), and runs `Verify-NUKie-Disabled.ps1` with **both** mandatory S4U drill authorization parameters (verifying all 7 `.mjs` pins, Manifest6, `--print-manifest`, `--check-config`, protected ACLs, durable `state.sqlite`, 2 disabled S4U cycles, and closed `127.0.0.1:8788`) and explicit `$LASTEXITCODE` checks:
 
 ```powershell
 # INSTALL_BLOCK_START
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$repoRoot     = (Get-Location).Path
-$launcherSrc  = Join-Path $repoRoot 'scripts\nukie-dual-mode-launcher\disabled.cjs'
-$exampleCfg   = Join-Path $repoRoot 'scripts\nukie-dual-mode-launcher\provider-config.example.json'
-$reconcilePs1 = Join-Path $repoRoot 'scripts\nukie-pr68-reconcile\Reconcile-NUKie-PR68.ps1'
-$verifyPs1    = Join-Path $repoRoot 'scripts\nukie-pr68-reconcile\Verify-NUKie-Disabled.ps1'
+$repoRoot      = (Get-Location).Path
+$scriptsSrc    = Join-Path $repoRoot 'scripts'
+$dispatcherSrc = Join-Path $repoRoot 'scripts\release-dispatcher.mjs'
+$adaptersSrc   = Join-Path $repoRoot 'scripts\release-adapters.mjs'
+$launcherSrc   = Join-Path $repoRoot 'scripts\nukie-dual-mode-launcher\disabled.cjs'
+$exampleCfg    = Join-Path $repoRoot 'scripts\nukie-dual-mode-launcher\provider-config.example.json'
+$reconcilePs1  = Join-Path $repoRoot 'scripts\nukie-pr68-reconcile\Reconcile-NUKie-PR68.ps1'
+$verifyPs1     = Join-Path $repoRoot 'scripts\nukie-pr68-reconcile\Verify-NUKie-Disabled.ps1'
 
 $expectedHashes = [ordered]@{
-    $launcherSrc  = 'c19d0a14e508c200e15ec22725e8f92e07fc1d57f6e505fe98366421f79369a9'
-    $exampleCfg   = '78d3319fe228ecea95c502ef474512c0447e2a00358f52e7d536b74eb65f3727'
-    $reconcilePs1 = '7d5e6f18c952d6f2ef2231ef928e4b4d587d3505fe75cf7d80eecb4e885cc4b3'
-    $verifyPs1    = 'e3266e7466171e46731531cb5c2340bb647d4b28488200df4694cef25da826a3'
+    $dispatcherSrc = '67fdad5f2548a8f80c691b0c6affffba464beffaaeb9a9bfe2dc58c432289fb7'
+    $adaptersSrc   = '9cd23d75fa999f263caad40620aa259336751302c10011cb47d8a86f07877319'
+    $launcherSrc   = 'f37823af4a7919f281627dabf9099ff3ca5ac9936bc2649c7d68151998e2711c'
+    $exampleCfg    = '78d3319fe228ecea95c502ef474512c0447e2a00358f52e7d536b74eb65f3727'
+    $reconcilePs1  = 'ee6ef1afd378818c2604cf342f64ca78dbabdb757e74d03d93b8e1414b136369'
+    $verifyPs1     = '5cfa70b9cb1a6ddf4f06d62ba57c2f494fe3c6d7ea1419ec645be0fb3938cde0'
 }
 foreach ($file in $expectedHashes.Keys) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing pinned repo artifact: $file" }
@@ -155,9 +160,10 @@ if (($runnerAllowBits -band $reqReadBits) -ne $reqReadBits) {
 
 $approvedLauncherSha = $expectedHashes[$launcherSrc]
 
-# Step 2: Atomic launcher-only reconciliation with backup, ACL verification, --check-config & automatic rollback on failure
+# Step 2: Atomic reconciliation of both changed PR #73 .mjs scripts + disabled.cjs with backup, ACL verification, --print-manifest/--check-config & automatic rollback on failure
 & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $reconcilePs1 `
     -SourceLauncherPath $launcherSrc `
+    -SourceScriptsDir $scriptsSrc `
     -ExpectedLauncherSha256 $approvedLauncherSha
 if ($LASTEXITCODE -ne 0) { throw "Reconcile-NUKie-PR68.ps1 failed (exit $LASTEXITCODE); review automatic rollback output before proceeding." }
 
@@ -178,11 +184,11 @@ Write-Output 'DUAL_MODE_LAUNCHER_INSTALL_AND_DISABLED_S4U_VERIFIED'
 
 ### Authorization Prerequisites (Required Before Running)
 1. **Explicit Owner release-window authorization** for the target release.
-2. **Short-lived (`<= 15 min`), single-use signed window ticket** placed at `C:\ProgramData\rblvnt-release-runner\staging\release-window.json`, signed by an active `approver` or `owner` identity in `state.sqlite`, pinned to PR `#68` (`1ef66ec64bf97523c0456a1264c0e51626180a46` / `077530f7890f510210eddc5b4f3fc1ea5733c18b7366bc1459fe63d006b85bd1`) and port `8788`.
+2. **Short-lived (`<= 15 min`), single-use signed window ticket** placed at `C:\ProgramData\rblvnt-release-runner\staging\release-window.json`, signed by an active `approver` or `owner` identity in `state.sqlite`, pinned to PR `#73` (`b0888649b222d474969bf567a8311ea16284f3de` / `f112dc77102274cfff24860a16958ee4453b63e0f3b66ecdfe291402a388c6ce`) and port `8788`.
 3. **Independent per-release authorization:** Approver submits signed `POST /v1/authorizations` + fresh zero-bypass `POST /v1/ruleset-verifications` during the active window; a window ticket NEVER authorizes any PR or deploy on its own.
 
 ### Fail-Closed Activation, Health, Shutdown & Cleanup Command
-Independently verifies (A) restricted `rblvnt-runner` SID + `S4U`/`Limited` task identity, (B) scheduled-task `Running` execution, (C) consumption of the intended `windowId` ticket, (D) healthy enabled loopback `/healthz` (`HTTP 200`, `ok=true`, `enabled=true`, `status=ready`, `durableState=true`, pinned PR `#68` `codePin`), (E) matching clean `shutdown-receipt.json`, AND (F) all fail-closed cleanup invariants (`State=Disabled`, `Settings.Enabled=$false`, ticket absent, `127.0.0.1:8788` `ConnectionRefused`). **A failed startup followed by successful cleanup ALWAYS exits non-zero and reports `ACTIVATION_FAILURE`.**
+Independently verifies (A) restricted `rblvnt-runner` SID + `S4U`/`Limited` task identity, (B) scheduled-task `Running` execution, (C) consumption of the intended `windowId` ticket, (D) healthy enabled loopback `/healthz` (`HTTP 200`, `ok=true`, `enabled=true`, `status=ready`, `durableState=true`, pinned PR `#73` `codePin`), (E) matching clean `shutdown-receipt.json`, AND (F) all fail-closed cleanup invariants (`State=Disabled`, `Settings.Enabled=$false`, ticket absent, `127.0.0.1:8788` `ConnectionRefused`). **A failed startup followed by successful cleanup ALWAYS exits non-zero and reports `ACTIVATION_FAILURE`.**
 
 ```powershell
 # OWNER_WINDOW_BLOCK_START
@@ -193,8 +199,8 @@ $ticketSrc   = 'C:\ProgramData\rblvnt-release-runner\staging\release-window.json
 $ticketDst   = 'C:\ProgramData\rblvnt-release-runner\release-window.json'
 $receiptPath = 'C:\ProgramData\rblvnt-release-runner\shutdown-receipt.json'
 $taskName    = 'RBLVNT-Disabled-Runner'
-$expectedCommit   = '1ef66ec64bf97523c0456a1264c0e51626180a46'
-$expectedManifest = '077530f7890f510210eddc5b4f3fc1ea5733c18b7366bc1459fe63d006b85bd1'
+$expectedCommit   = 'b0888649b222d474969bf567a8311ea16284f3de'
+$expectedManifest = 'f112dc77102274cfff24860a16958ee4453b63e0f3b66ecdfe291402a388c6ce'
 
 function Resolve-PrincipalSid {
     param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Identity)
@@ -412,8 +418,8 @@ try {
 
 ## 5. Rollback Procedures
 
-### Option A — Restore Prior Launcher Backup (`Rollback-NUKie-PR68.ps1`)
-From the clean checkout root, verify `scripts/nukie-pr68-reconcile/Rollback-NUKie-PR68.ps1` SHA-256 (`c96aa34a98c6f1b672e491c65f7a985012cb977d9fa9a50fbda19ff344c925bd`) and run it against the backup directory created by `Reconcile-NUKie-PR68.ps1`, verifying `$LASTEXITCODE -eq 0`.
+### Option A — Restore Prior Launcher & Staged Scripts Backup (`Rollback-NUKie-PR68.ps1`)
+From the clean checkout root, verify `scripts/nukie-pr68-reconcile/Rollback-NUKie-PR68.ps1` SHA-256 (`6be5082bd4a77bd3b37139589223bdbf4a0e0343722a6cbdf8c58d004c3e37dc`) and run it against the backup directory created by `Reconcile-NUKie-PR68.ps1`, verifying `$LASTEXITCODE -eq 0`. This restores BOTH the prior `disabled.cjs` AND the prior `release-dispatcher.mjs` and `release-adapters.mjs` files (verifying backup SHA-256s and RX ACLs) without modifying `\RBLVNT-Disabled-Runner` (`State=Disabled`).
 
 ### Option B — Direct Fallback to Untouched PR `#69` Disabled-Only Launcher
-To revert directly to the disabled-only launcher without enabled-window support, verify `scripts/nukie-pr68-reconcile/disabled.cjs` SHA-256 (`ab80e36760c5ce0e53c7224f062c1e95d663e15c1a9284abfe0aa3ca71f55737`) and reconcile it using `scripts/nukie-pr68-reconcile/Reconcile-NUKie-PR68.ps1` (`7d5e6f18c952d6f2ef2231ef928e4b4d587d3505fe75cf7d80eecb4e885cc4b3`), followed by `scripts/nukie-pr68-reconcile/Verify-NUKie-Disabled.ps1` (`e3266e7466171e46731531cb5c2340bb647d4b28488200df4694cef25da826a3`) with `-ExpectedLauncherSha256 ab80e36760c5ce0e53c7224f062c1e95d663e15c1a9284abfe0aa3ca71f55737 -RunS4uDrill -AuthorizeS4uDrill 'AUTHORIZED-DISABLED-S4U-DRILL'`, and confirm `C:\ProgramData\rblvnt-release-runner\release-window.json` is absent and `127.0.0.1:8788` returns `ConnectionRefused`.
+`scripts/nukie-pr68-reconcile/disabled.cjs` (SHA-256 `ab80e36760c5ce0e53c7224f062c1e95d663e15c1a9284abfe0aa3ca71f55737`) remains untouched as the original PR `#69` disabled-only fallback (pinned to PR `#68` `1ef66ec6`). If reverting to it after a PR `#73` upgrade, first restore the prior PR `#68` `.mjs` scripts via Option A (`Rollback-NUKie-PR68.ps1`), then confirm `C:\ProgramData\rblvnt-release-runner\release-window.json` is absent, `\RBLVNT-Disabled-Runner` is `Disabled`, and `127.0.0.1:8788` returns `ConnectionRefused` (or verify with the PR `#68` revision of `Reconcile-NUKie-PR68.ps1` / `Verify-NUKie-Disabled.ps1`).
