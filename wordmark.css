@@ -1,14 +1,28 @@
 .rv-mark {
   display:inline-block;
-  font:700 23px/1 Arial,Helvetica,sans-serif;
-  letter-spacing:-.05652em;
-  color:#fff;
+  font:800 23px/1 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  letter-spacing:-.05em;
+  color:var(--rv-mark-ink,#fff);
   text-transform:none;
   white-space:nowrap;
 }
-.rv-mark > span {color:#ffaf56}
-.masthead .rv-mark {font-size:32px}
-[data-theme="light"] .rv-mark {color:var(--text)}
-[data-theme="light"] .rv-mark > span {color:#dc6b0d}
+.rv-mark > span {
+  display:inline-block;
+  width:.22em;
+  height:.22em;
+  margin-left:.055em;
+  border-radius:50%;
+  background:var(--rv-mark-dot,#ffaf56);
+  color:transparent;
+  overflow:hidden;
+  vertical-align:baseline;
+}
+.brand .rv-mark,.logo .rv-mark {font-size:28px;color:var(--rv-mark-ink,#fff)}
+.masthead .rv-mark,.masthead .brand .rv-mark {font-size:32px}
+[data-theme="light"] .rv-mark,[data-theme="light"] .brand .rv-mark,[data-theme="light"] .logo .rv-mark {color:var(--text)}
+[data-theme="light"] .rv-mark > span {background:#dc6b0d}
+[data-rv-theme="auto"] .rv-mark,[data-rv-theme="auto"] .brand .rv-mark {color:var(--ink,#1d302c)}
+[data-rv-theme="auto"] .rv-mark > span {background:#dc6b0d}
+@media(prefers-color-scheme:dark){[data-rv-theme="auto"] .rv-mark,[data-rv-theme="auto"] .brand .rv-mark{color:#fff}[data-rv-theme="auto"] .rv-mark > span{background:#ffaf56}}
 footer .rv-mark,.kicker .rv-mark,.command .rv-mark {font-size:16px}
-@media(max-width:650px){.masthead .rv-mark{font-size:26px}}
+@media(max-width:650px){.brand .rv-mark,.logo .rv-mark{font-size:23px}.masthead .rv-mark,.masthead .brand .rv-mark{font-size:23px}}
