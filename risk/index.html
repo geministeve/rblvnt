@@ -4,7 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cross-Asset Risk Monitor | rblvnt.</title>
 <meta name="description" content="Experimental cross-asset risk appetite dashboard, six risk pillars, 27 transparent indicator inputs with government-data substitutes.">
-<link rel="icon" href="/favicon.svg"><link rel="canonical" href="https://rblvnt.com/risk/">
+<link rel="icon" href="/favicon.svg?v=3"><link rel="canonical" href="https://rblvnt.com/risk/">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem('rblvnt-color-mode')||'dim'}catch{}</script>
 <style>
 :root{color-scheme:dark;--bg:#111517;--panel:#1a2023;--raised:#212a2e;--line:#343d41;--text:#f2f3f1;--muted:#a3abad;--amber:#f7be68;--up:#7ac49e;--down:#ef897a;--neutral:#c2aa7a;font:14px Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
@@ -24,8 +24,8 @@
 .bounds{display:flex;justify-content:space-between;margin-bottom:8px}
 @media(max-width:680px){.thrust-card{grid-template-columns:1fr;gap:10px}}
 </style>
-</head><body>
-<header><a class="brand" href="/">rblvnt<span>.</span></a><nav aria-label="Back to rblvnt"><a href="/#toolbox">← Toolbox</a></nav></header>
+<link rel="stylesheet" href="/wordmark.css?v=2"></head><body>
+<header><a class="brand" href="/" aria-label="rblvnt home"><b class="rv-mark">rblvnt<span aria-hidden="true">.</span></b></a><nav aria-label="Back to rblvnt"><a href="/#toolbox">← Toolbox</a></nav></header>
 <main>
 <div class="intro"><div><div class="eyebrow">Market intelligence / experimental v0.3</div><h1>Cross-Asset Risk Monitor</h1><p>Six perspectives on capital's willingness to take risk. Inspired by Jordi Visser; independently constructed.</p></div><div class="status"><strong id="mode">Loading public data…</strong><span id="riskStatusBadge" class="fresh-badge muted" role="status">Checking freshness…</span><span id="asof">Risk model as of —</span><span id="riskRefresh">Risk feed refresh —</span><button id="refresh" type="button">Refresh readings</button></div></div>
 <section class="panel thrust-card" aria-labelledby="thrust-title">
