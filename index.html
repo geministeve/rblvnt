@@ -438,7 +438,7 @@ const card=document.querySelector('.gmt-card'),ns='http://www.w3.org/2000/svg';
 const $=id=>card.querySelector('#'+id);
 function svg(tag,attrs,text){const el=document.createElementNS(ns,tag);for(const [k,v]of Object.entries(attrs))el.setAttribute(k,v);if(text)el.textContent=text;return el}
 for(let i=0;i<60;i++){const a=i*Math.PI/30,r=i%5?163:153;$('ticks').append(svg('line',{x1:220+Math.sin(a)*r,y1:220-Math.cos(a)*r,x2:220+Math.sin(a)*170,y2:220-Math.cos(a)*170,'stroke-width':i%5?1.5:5}));}
-for(let i=1;i<=12;i++){if(i===3)continue;const a=i*Math.PI/6;$('hour-numbers').append(svg('text',{x:220+Math.sin(a)*132,y1:220-Math.cos(a)*132},String(i)))}
+for(let i=1;i<=12;i++){if(i===3)continue;const a=i*Math.PI/6;$('hour-numbers').append(svg('text',{x:220+Math.sin(a)*132,y:220-Math.cos(a)*132},String(i)))}
 for(let i=2;i<24;i+=2){$('gmt-numbers').append(svg('text',{x:220+Math.sin(i*Math.PI/12)*195,y:220-Math.cos(i*Math.PI/12)*195},String(i)))}
 for(let i=0;i<48;i++){if(i%4===0)continue;const a=i*Math.PI/24;$('bezel-ticks').append(svg('line',{x1:220+Math.sin(a)*181,y1:220-Math.cos(a)*181,x2:220+Math.sin(a)*(i%2?184:187),y2:220-Math.cos(a)*(i%2?184:187),'stroke-width':1}))}
 
